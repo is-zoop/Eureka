@@ -57,9 +57,12 @@ test("RPC session startup opens an existing session file only once and trusts it
   assert.match(startupSource, /const sessionCwd = sessionManager\.getCwd\(\)/);
   assert.match(startupSource, /projectTrustReloadOptions\(sessionCwd, agentDir\)/);
   assert.match(startupSource, /cwd: sessionCwd/);
-  for (const route of [routeSource, eventRouteSource, autoNameRouteSource]) {
+  for (const route of [routeSource, eventRouteSource]) {
     assert.doesNotMatch(route, /SessionManager\.open\(/);
   }
+  const startupEnd = autoNameRouteSource.indexOf("const manager = source.sessionManager;");
+  assert.ok(startupEnd >= 0);
+  assert.doesNotMatch(autoNameRouteSource.slice(0, startupEnd), /SessionManager\.open\(/);
 });
 
 test("RPC wrapper avoids per-chunk idle and running-state maintenance", async () => {

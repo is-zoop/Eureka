@@ -30,7 +30,7 @@ test("首条消息发出时标题栏先显示本地临时标题", () => {
   assert.match(submit, /onNewSessionFirstMessage\?\.\(newSessionDraftKey, wireMessage\)[\s\S]*?await ensureNewSession\(\)/);
   assert.match(submit, /if \(!definitivelyRejected && sentSessionId\)[\s\S]*?onNewSessionFirstMessage\?\.\(newSessionDraftKey, null\)/);
   assert.match(source, /pendingSessionTitle\?\.draftKey === newSessionDraftKey/);
-  assert.match(source, /!isMobile && sessionTitle === null/);
+  assert.match(source, /if \(!mobile && \(!showChat \|\| sessionTitle === null\)\) return null/);
 });
 
 test("新任务确认后在后台自动命名，加载会话记录时保留已返回的标题", () => {
