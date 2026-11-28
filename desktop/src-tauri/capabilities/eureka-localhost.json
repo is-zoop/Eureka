@@ -8,6 +8,7 @@
   },
   "permissions": [
     "allow-desktop-updater",
+    "allow-desktop-remote-access",
     "allow-desktop-automation-browser",
     "allow-set-desktop-theme",
     "allow-set-desktop-navigation-state",
@@ -17,6 +18,7 @@
     "allow-desktop-select-attachments",
     "allow-desktop-select-directory",
     "allow-desktop-save-file",
+    "allow-desktop-file-action",
     "allow-open-external-url",
     "core:event:allow-listen",
     "core:event:allow-unlisten",

@@ -7,7 +7,10 @@ import { OrganizationCapabilityIcon } from "../../extensions/ui/OrganizationCapa
 import { cn } from "@/lib/utils";
 
 export function AutomationAppIcon({ app, identity, size = 18, className }: {
-  app: Pick<AutomationAppInstall, "id" | "managedPlugin" | "presentation">;
+  app: Pick<AutomationAppInstall, "id"> & {
+    managedPlugin?: Pick<NonNullable<AutomationAppInstall["managedPlugin"]>, "source" | "capabilityId">;
+    presentation?: Pick<NonNullable<AutomationAppInstall["presentation"]>, "icon">;
+  };
   identity?: Pick<AutomationAppIndex, "ownerKey" | "runtimeId">; size?: number; className?: string;
 }) {
   const [failed, setFailed] = useState("");

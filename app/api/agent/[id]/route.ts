@@ -7,7 +7,7 @@ import { authorizeCreationSessionId } from "@/features/automation/authoring/auto
 import { NextResponse } from "next/server";
 import { resolveSessionPath } from "@/features/sessions/server/session-reader";
 import { readSessionArchives } from "@/features/sessions/server/session-archives";
-import { startRpcSession, getRpcSession, sendSessionToolCommand, readSessionCommands } from "@/server/agent/rpc-manager";
+import { peekRpcSession } from "@/server/agent/rpc-session-registry";
 
 // POST /api/agent/[id] - Send a command to an existing session
 export async function POST(
@@ -32,6 +32,7 @@ export async function POST(
     const archived = archiveRejection();
     if (archived) return archived;
 
+    const { startRpcSession, getRpcSession, sendSessionToolCommand, readSessionCommands, appendSessionRecording } = await import("@/server/agent/rpc-manager");
     // Fast path: already-running session
     const existing = getRpcSession(id);
     if (existing?.isAlive()) {
@@ -52,6 +53,10 @@ export async function POST(
 
     const archivedAfterLookup = archiveRejection();
     if (archivedAfterLookup) return archivedAfterLookup;
+
+    if (body.type === "append_browser_recording") {
+      return NextResponse.json({ success: true, data: await appendSessionRecording(id, filePath, body) });
+    }
 
     if (body.type === "get_tools" || body.type === "set_tools") {
       const result = await sendSessionToolCommand(id, filePath, body);
@@ -89,12 +94,15 @@ export async function GET(
 
   try {
     try{await authorizeCreationSessionId(id);}catch{return NextResponse.json({error:"本地自动化创建目录不可用"},{status:403});}
-    const session = getRpcSession(id);
-    if (!session || !session.isAlive()) {
+    const session = peekRpcSession(id);
+    if (!session) {
       return NextResponse.json({ running: false });
     }
 
-    if (new URL(_req.url).searchParams.has("observations")) return NextResponse.json({ running: true, state: session.getObservationSnapshot() });
+    const query = new URL(_req.url).searchParams;
+    if (query.has("observations")) return NextResponse.json({ running: true, state: session.getObservationSnapshot() });
+    const recordingClient = query.get("recordingReplayClient");
+    if (recordingClient) return NextResponse.json({ request: session.getPendingRecordingBrowserTask?.(recordingClient) ?? null }, { headers: { "Cache-Control": "no-store" } });
     const state = await session.send({ type: "get_state" });
     return NextResponse.json({ running: true, state });
   } catch (error) {

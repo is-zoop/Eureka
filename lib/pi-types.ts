@@ -1,10 +1,13 @@
 import type {
+  AgentSession,
   AgentSessionEvent,
   SessionManager,
   SettingsManager,
   SlashCommandInfo,
   Theme,
   ModelRuntime,
+  ResourceLoader,
+  ToolInfo as SdkToolInfo,
 } from "@earendil-works/pi-coding-agent";
 import type { Agent, AgentMessage as PiAgentMessage } from "@earendil-works/pi-agent-core";
 
@@ -20,10 +23,7 @@ export interface ModelLike {
   provider: string;
 }
 
-export interface ToolInfo {
-  name: string;
-  description: string;
-}
+export type ToolInfo = Pick<SdkToolInfo, "name" | "description" | "namespace">;
 
 export interface NavigateTreeResult {
   editorText?: string;
@@ -68,6 +68,7 @@ interface SkillLike {
 
 interface ResourceLoaderLike {
   getSkills(): { skills: SkillLike[] };
+  extendResources?: ResourceLoader["extendResources"];
 }
 
 interface ExtensionRunnerLike {
@@ -153,6 +154,7 @@ export interface AgentSessionLike {
   dispose(): void;
   reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void>;
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
+  sendCustomMessage: AgentSession["sendCustomMessage"];
   prompt(text: string, options?: {
     images?: Array<{ type: "image"; data: string; mimeType: string }>;
     streamingBehavior?: "steer" | "followUp";
@@ -165,6 +167,7 @@ export interface AgentSessionLike {
   readonly isBashRunning: boolean;
   setModel(model: ModelLike): Promise<void>;
   navigateTree(targetId: string, options?: { summarize?: boolean }): Promise<NavigateTreeResult>;
+  getAvailableThinkingLevels?(): readonly string[];
   setThinkingLevel(level: string): void;
   compact(customInstructions?: string): Promise<unknown>;
   setSessionName(name: string): void;

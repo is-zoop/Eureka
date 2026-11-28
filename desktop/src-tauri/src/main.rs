@@ -10,6 +10,7 @@ mod tray_dismissal;
 mod clipboard_files;
 mod attachment_dialog;
 mod save_file;
+mod file_actions;
 mod webview_layout;
 mod window_preferences;
 mod automation_browser;
@@ -20,6 +21,7 @@ mod automation_accounts;
 mod app_updater;
 mod updater_network;
 mod session_secret;
+mod remote_access;
 
 use std::{
     fs::{create_dir_all, File},
@@ -682,7 +684,8 @@ fn start_eureka(app: tauri::AppHandle) {
 
 fn spawn_bundled_sidecar(app: &tauri::AppHandle, startup_id: &str) -> Result<u32, String> {
     // Haze OAuth requires the exact 127.0.0.1:8080 callback.
-    let session_secret = session_secret::load_or_create(&app.path().app_config_dir().map_err(|error| error.to_string())?)?;
+    let config_dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    let session_secret = session_secret::load_or_create(&config_dir)?;
     let resources = app.path().resource_dir().map_err(|error| error.to_string())?.join("resources");
     let node = resources.join("node").join(if cfg!(windows) { "node.exe" } else { "node" });
     let log_dir = app.path().app_log_dir().map_err(|error| error.to_string())?;
@@ -700,6 +703,8 @@ fn spawn_bundled_sidecar(app: &tauri::AppHandle, startup_id: &str) -> Result<u32
         .env("EUREKA_AUTH_SESSION_SECRET", session_secret)
         .env("EUREKA_DESKTOP_UPDATE_TOKEN", &app.state::<app_updater::UpdaterState>().token)
         .env("EUREKA_DESKTOP_STARTUP_ID", startup_id)
+        .env("EUREKA_REMOTE_ACCESS_FILE", config_dir.join("remote-access.json"))
+        .env("EUREKA_REMOTE_ACCESS_ADMIN", &app.state::<remote_access::RemoteAccessState>().token)
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
     #[cfg(windows)]
@@ -756,11 +761,13 @@ fn main() {
             app_updater::desktop_update_check,
             app_updater::desktop_update_download,
             app_updater::desktop_update_install,
+            remote_access::desktop_remote_access,
             open_external_url,
             automation_browser::desktop_automation_browser,
             automation_browser::desktop_automation_observe,
             automation_browser::desktop_automation_control,
             automation_browser::desktop_automation_app,
+            automation_browser::recording::desktop_browser_recording,
             automation_browser::desktop_automation_accounts,
             automation_credentials::desktop_automation_credentials,
             desktop_window_action,
@@ -776,6 +783,7 @@ fn main() {
             desktop_select_directory,
             save_file::desktop_save_file,
             save_file::desktop_save_artifact,
+            file_actions::desktop_file_action,
             set_desktop_tray_state,
             desktop_tray_snapshot,
             desktop_tray_action,
@@ -795,6 +803,7 @@ fn main() {
         .setup(|app| {
             app.manage(desktop_startup::StartupState::new(app.handle()));
             app.manage(app_updater::UpdaterState::new(app.package_info().version.to_string()));
+            app.manage(remote_access::RemoteAccessState::new());
             let path = app.path().app_config_dir()?.join("window-state.json");
             let preferences = WindowPreferences::read(&path);
             app.manage(desktop_tray::TrayState::default());

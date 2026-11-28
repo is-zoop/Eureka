@@ -5,7 +5,9 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const {
+  getProvidersForSave,
   hasModelCostDraftValue,
+  isLegacyCustomProviderDraft,
   modelCostToDraft,
   parseCompleteModelCost,
   serializeHeaderRows,
@@ -14,6 +16,69 @@ const {
 } = await jiti.import("../../features/settings/ui/models-config-helpers.ts");
 
 const source = await readFile(new URL("../../features/settings/ui/ModelsConfig.tsx", import.meta.url), "utf8");
+
+test("model settings messages are available in both languages", async () => {
+  const { getLocalePlugin } = await jiti.import("../../lib/i18n/registry.ts");
+  const english = getLocalePlugin("en").messages;
+  const chinese = getLocalePlugin("zh-CN").messages;
+  const keys = new Set(Array.from(source.matchAll(/"((?:models|i18n|common)\.[\w.]+)"/g), ([, key]) => key));
+  for (const level of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+    keys.add(`models.thinkingLevel.${level}`);
+  }
+
+  const params = (message) => (message.match(/\{\w+\}/g) ?? []).sort();
+  for (const key of keys) {
+    assert.ok(english[key]?.trim(), `Missing English message for ${key}`);
+    assert.ok(chinese[key]?.trim(), `Missing Chinese message for ${key}`);
+    assert.deepEqual(params(english[key]), params(chinese[key]), key);
+  }
+});
+
+test("new provider drafts stay out of saves until a Base URL is present", () => {
+  const saved = { builtin: { apiKey: "existing-credential", modelOverrides: { fixture: { name: "Fixture" } } } };
+  const draft = { api: "openai-completions" };
+  const addedProviders = new Set(["new-provider", "custom"]);
+
+  assert.deepEqual(getProvidersForSave({ ...saved, "new-provider": draft }, addedProviders, saved), saved);
+
+  const updated = { builtin: { ...saved.builtin, apiKey: "updated-credential" } };
+  const withModel = { ...draft, baseUrl: "  ", models: [{ id: "fixture" }] };
+  const ready = { ...withModel, baseUrl: "https://example.test/v1" };
+  assert.deepEqual(getProvidersForSave({ ...updated, custom: withModel }, addedProviders, saved), updated);
+  assert.deepEqual(getProvidersForSave({ ...updated, custom: ready }, addedProviders, saved), {
+    ...updated,
+    custom: ready,
+  });
+});
+
+test("a new provider keeps its saved configuration while its Base URL is cleared", () => {
+  const ready = { api: "openai-completions", baseUrl: "https://example.test/v1", models: [{ id: "fixture" }] };
+  const addedProviders = new Set(["custom"]);
+  const saved = { custom: ready };
+
+  assert.deepEqual(getProvidersForSave({ custom: { ...ready, baseUrl: undefined } }, addedProviders, saved), saved);
+  assert.deepEqual(getProvidersForSave({}, addedProviders, saved), {});
+});
+
+test("only empty placeholders from the old provider form are recovered as drafts", () => {
+  const emptyPlaceholder = { api: "openai-completions" };
+  const configuredProvider = { ...emptyPlaceholder, apiKey: "existing-credential" };
+  const saved = {
+    "new-provider": emptyPlaceholder,
+    "new-provider-2": configuredProvider,
+    "renamed-provider": emptyPlaceholder,
+  };
+  const drafts = new Set(Object.entries(saved)
+    .filter(([name, provider]) => isLegacyCustomProviderDraft(name, provider))
+    .map(([name]) => name));
+
+  assert.deepEqual([...drafts], ["new-provider"]);
+  assert.equal(isLegacyCustomProviderDraft("new-provider-3", emptyPlaceholder), true);
+  assert.deepEqual(getProvidersForSave(saved, drafts, saved), {
+    "new-provider-2": configuredProvider,
+    "renamed-provider": emptyPlaceholder,
+  });
+});
 
 test("custom model config exposes provider-level request headers", () => {
   const providerDetail = source.slice(
@@ -157,9 +222,9 @@ test("thinking level overrides keep explicit default, disabled, and custom contr
   );
 
   assert.match(editor, /THINKING_LEVELS\.map/);
-  assert.match(editor, />\s*Default\s*</);
-  assert.match(editor, />\s*Disabled\s*</);
-  assert.match(editor, />\s*Custom\s*</);
+  assert.match(editor, /t\("i18n\.default"\)/);
+  assert.match(editor, /t\("i18n\.disabled"\)/);
+  assert.match(editor, /t\("i18n\.custom"\)/);
   assert.match(editor, /state === "omit"/);
   assert.match(editor, /state === "null"/);
   assert.match(editor, /state === "string"/);

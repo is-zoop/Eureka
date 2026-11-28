@@ -6,11 +6,35 @@ import {
 import { AUTH_SESSION_COOKIE } from "@/lib/auth/config";
 import { readAuthSessionValue } from "@/lib/auth/session-value";
 import { GUEST_SESSION_COOKIE, isGuestSessionValue } from "@/lib/auth/guest";
+import {
+  isRemoteDesktopRequest, isReservedRemoteHost, remoteServeRequest,
+  REMOTE_API_PREFIX, REMOTE_DESKTOP_PATH, REMOTE_PAGE_PATH,
+} from "./features/remote-access/server/request";
 
 export function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
   const isApiRequest = pathname === "/api"
     || pathname.startsWith("/api/");
+  const remoteApi = pathname.startsWith(REMOTE_API_PREFIX);
+  if (pathname === REMOTE_DESKTOP_PATH) {
+    return isRemoteDesktopRequest(request) ? NextResponse.next() : new NextResponse(null, { status: 403 });
+  }
+  if (remoteApi || pathname === REMOTE_PAGE_PATH || isReservedRemoteHost(request)) {
+    const remote = remoteServeRequest(request);
+    if (!remote) return new NextResponse(null, { status: 403 });
+    const navigation = request.method === "GET" || request.method === "HEAD";
+    if (navigation && (pathname === "/" || pathname === "/login")) {
+      return NextResponse.redirect(new URL(REMOTE_PAGE_PATH, remote.origin), { headers: { "Cache-Control": "no-store" } });
+    }
+    if (remoteApi || (navigation && (pathname === REMOTE_PAGE_PATH || pathname === "/offline.html"))) {
+      return NextResponse.next();
+    }
+    return new NextResponse(null, { status: 403 });
+  }
+  // Extra Tailscale-host matching below covers files with image-like suffixes.
+  // Unenrolled hosts keep the original static-route exclusions.
+  if (isApiRequest && /\.(?:png|jpg|jpeg|gif|svg|ico|webp)$/.test(pathname)
+    && !pathname.startsWith("/api/organization-extensions/")) return NextResponse.next();
   // OAuth redirects are necessarily cross-site. The callback verifies its
   // encrypted, short-lived state cookie and PKCE code verifier itself, so only
   // this exact navigation may bypass the generic Origin/Sec-Fetch-Site check.
@@ -62,4 +86,9 @@ export function proxy(request: NextRequest) {
   return NextResponse.next();
 }
 
-export const config = { matcher: ["/api/organization-extensions/:path*", "/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|icons/|sw.js|workbox-|.*\\.(?:png|jpg|jpeg|gif|svg|ico|webp)$).*)"] };
+export const config = { matcher: [
+  "/api/organization-extensions/:path*",
+  "/api/remote-access/:path*",
+  { source: "/api/:path*", has: [{ type: "header", key: "host", value: ".+\\.[tT][sS]\\.[nN][eE][tT]\\.?(?::\\d+)?" }] },
+  "/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|icons/|sw.js|workbox-|.*\\.(?:png|jpg|jpeg|gif|svg|ico|webp)$).*)",
+] };

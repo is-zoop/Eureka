@@ -17,7 +17,7 @@ import {
   readSessionHeader,
 } from "@/features/sessions/server/session-reader";
 import { sessionPathKey } from "@/features/sessions/server/session-path";
-import { getRpcSession } from "@/server/agent/rpc-manager";
+import { peekRpcSession } from "@/server/agent/rpc-session-registry";
 import { projectTreeForResponse } from "@/features/sessions/shared/project-tree";
 import { computeSessionTotalActiveMs } from "@/features/sessions/shared/session-timing";
 import { readPlanState } from "@/features/chat/shared/plan-mode";
@@ -31,8 +31,7 @@ export async function GET(
   if (new URL(req.url).searchParams.get("reload") === "1") { invalidateSessionPathCache(id); invalidateSessionListCache(); }
   try{await authorizeCreationSessionId(id);}catch{return NextResponse.json({error:"请登录创建该自动化的 Haze 账号"},{status:403});}
   try {
-    const rpc = getRpcSession(id);
-    const liveRpc = rpc?.isAlive() ? rpc : undefined;
+    const liveRpc = peekRpcSession(id);
     const resolvedPath = liveRpc ? null : await resolveSessionPath(id);
     if (!liveRpc && !resolvedPath) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
@@ -168,7 +167,7 @@ export async function DELETE(
     } catch { /* skip if dir unreadable */ }
 
     await closeSessionBrowsers(id);
-    await getRpcSession(id)?.shutdown();
+    await peekRpcSession(id)?.shutdown();
     unlinkSync(filePath);
     try { unlinkSync(`${filePath}.context-usage.json`); } catch { /* Optional numeric snapshot. */ }
     invalidateSessionPathCache(id);

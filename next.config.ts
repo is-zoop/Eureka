@@ -21,6 +21,8 @@ const nextConfig: NextConfig = {
   // The desktop packaging script opts in to a self-contained Node server.
   // Keep normal web development unchanged.
   ...(process.env.EUREKA_DESKTOP_BUILD === "1" ? { output: "standalone" } : {}),
+  // Reuse route compilations between interactions during a development test run.
+  ...(process.env.NODE_ENV === "development" ? { onDemandEntries: { maxInactiveAge: 5 * 60 * 1000 } } : {}),
   outputFileTracingRoot: configDir,
   outputFileTracingExcludes: { "*": desktopTraceExcludes },
   outputFileTracingIncludes: { "/api/subscription-quotas": ["./node_modules/@specode/pi-subscription-usage/**/*"] },
@@ -29,8 +31,12 @@ const nextConfig: NextConfig = {
     proxyClientMaxBodySize: APP_BROWSER_POST_MAX_BYTES,
     webpackBuildWorker: true,
     optimizePackageImports: ["date-fns/locale", "es-toolkit", "react-day-picker"],
+    // A phone on Tailscale may not have access to the development HMR socket.
+    // The desktop development launcher still needs the remote page to hydrate.
+    ...(process.env.NODE_ENV === "development" && process.env.EUREKA_DEV_URL && process.env.EUREKA_REMOTE_ACCESS_FILE
+      ? { reactDebugChannel: false } : {}),
   },
-  // Dev-only cache/font settings and safe stylesheet replacement on hot reload.
+  // Dev-only compiler memory limits, font aliases and safe stylesheet replacement.
   webpack(config, { dev }) { return configureDevWebpackMemory(config, dev, configDir); },
   serverExternalPackages: [
     "playwright",

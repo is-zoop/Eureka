@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { authorizeCreationSessionId } from "@/features/automation/authoring/automation-creation-auth";
-import { getRpcSession } from "@/server/agent/rpc-manager";
+import { peekRpcSession } from "@/server/agent/rpc-session-registry";
 import { resolveSessionPath } from "@/features/sessions/server/session-reader";
 
 export async function GET(
@@ -10,8 +10,8 @@ export async function GET(
   const { id } = await params;
   try{await authorizeCreationSessionId(id);}catch{return NextResponse.json({error:"请登录创建该自动化的 Haze 账号"},{status:403});}
   try {
-    const rpc = getRpcSession(id);
-    if (rpc?.isAlive()) {
+    const rpc = peekRpcSession(id);
+    if (rpc) {
       const state = await rpc.send({ type: "get_state" });
       return NextResponse.json({ running: true, state });
     }

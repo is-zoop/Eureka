@@ -131,7 +131,7 @@ test("new-session promotion rekeys drafts before publishing the real session", (
     promoteSource.indexOf("input.rekeyDraft(provisionalDraftKey, sid)")
       < promoteSource.indexOf("onSessionCreated?.({"),
   );
-  assert.match(promoteSource, /}, provisionalDraftKey\)/);
+  assert.match(promoteSource, /}, provisionalDraftKey, generateTitle\)/);
   assert.match(chatWindowSource, /draftKey=\{session\?\.id \?\? newSessionDraftKey \?\? undefined\}/);
 });
 

@@ -26,20 +26,22 @@ test("session listing merges live registry snapshots and honors force refresh", 
 
 test("session reads use the live SessionManager before requiring a JSONL path", () => {
   for (const source of [detailRoute, contextRoute]) {
-    const liveLookup = source.indexOf("getRpcSession(id)");
+    const liveLookup = source.indexOf("peekRpcSession(id)");
     const pathLookup = source.indexOf("resolveSessionPath(id)");
     assert.ok(liveLookup >= 0);
     assert.ok(pathLookup > liveLookup);
     assert.match(source, /liveRpc\?\.inner\.sessionManager \?\? SessionManager\.open/);
+    assert.doesNotMatch(source, /rpc-manager/);
   }
 });
 
 test("live agent state is available before the session file is persisted", () => {
-  const liveLookup = stateRoute.indexOf("getRpcSession(id)");
+  const liveLookup = stateRoute.indexOf("peekRpcSession(id)");
   const pathLookup = stateRoute.indexOf("resolveSessionPath(id)");
   assert.ok(liveLookup >= 0);
   assert.ok(pathLookup > liveLookup);
-  assert.match(stateRoute, /if \(rpc\?\.isAlive\(\)\)/);
+  assert.match(stateRoute, /if \(rpc\)/);
+  assert.doesNotMatch(stateRoute, /rpc-manager/);
 });
 
 test("live detail and state routes work without a persisted JSONL file", async (t) => {

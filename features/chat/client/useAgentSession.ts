@@ -38,7 +38,14 @@ import { userMessageKey, appendDeliveredUserMessage } from "@/server/agent/promp
 import { AgentEventConnection } from "@/features/chat/shared/agent-event-connection";
 import { CommandRequestCache } from "@/features/chat/shared/command-request-cache";
 import { chatMessageFromEvent } from "@/features/chat/shared/streaming-message";
+import { getCachedModelCatalog, getCatalogDefaultModel, getCatalogThinkingPin, loadModelCatalog, type ModelCatalog, type SelectedModel } from "./model-catalog-cache";
+import { assistantRevealKey, ChatTextReveals, recordingRevealKey } from "@/features/chat/shared/stream-reveal";
+import { BROWSER_RECORDING_MESSAGE } from "@/features/browser-recording/shared/recording-transcript";
 import type { ClientAssistantMessageEvent } from "@/features/chat/shared/streaming-message";
+import type { RecordingDesktopDispatch, RecordingReplayReply } from "@/features/browser-recording/shared/recording-replay-bridge";
+import type { RecordingBrowserTaskResult } from "@/features/browser-recording/shared/recording-archive";
+import { isRecordReplayCommand } from "@/features/browser-recording/shared/recording-command";
+import { RecordingReplaySubmissions } from "@/features/browser-recording/shared/recording-replay-submissions";
 
 export interface SessionData {
   sessionId: string;
@@ -160,7 +167,8 @@ export interface UseAgentSessionOptions {
   newSessionDraftKey: string | null;
   onAgentEnd?: () => void;
   onAttentionNeeded?: (request: BlockingExtensionUiRequest) => void;
-  onSessionCreated?: (session: SessionInfo, sourceDraftKey: string) => void;
+  onSessionCreated?: (session: SessionInfo, sourceDraftKey: string, generateTitle?: boolean) => void;
+  onNewSessionFirstMessage?: (sourceDraftKey: string, message: string | null) => void;
   onSessionForked?: (newSessionId: string) => void;
   modelsRefreshKey?: number;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
@@ -170,6 +178,7 @@ export interface UseAgentSessionOptions {
   onSystemPromptLoaderChange?: (loader: (() => Promise<void>) | null) => void;
   onSessionStatsPanelOpen?: () => void;
   setToolPreset?: (preset: ToolPreset) => void;
+  recordingReplayHandler?: React.RefObject<((request: RecordingDesktopDispatch, sessionId: string, signal: AbortSignal) => Promise<RecordingReplayReply | RecordingBrowserTaskResult>) | null>;
 }
 
 export type ThinkingLevelOption = "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -211,17 +220,8 @@ export interface AttachedImage {
   previewUrl: string;
 }
 
-type SelectedModel = { provider: string; modelId: string };
-type ModelEntry = { id: string; name: string; provider: string };
-type ModelsResponse = {
-  models: Record<string, string>;
-  modelList?: ModelEntry[];
-  defaultModel?: SelectedModel | null;
-  thinkingLevels?: Record<string, string[]>;
-  thinkingLevelMaps?: Record<string, Record<string, string | null>>;
-  thinkingLevelPins?: Record<string, string>;
-  modelError?: string;
-  modelScopeWarnings?: string[];
+const EMPTY_MODEL_CATALOG: Required<Pick<ModelCatalog, "models" | "modelList" | "thinkingLevels" | "thinkingLevelMaps" | "modelScopeWarnings">> = {
+  models: {}, modelList: [], thinkingLevels: {}, thinkingLevelMaps: {}, modelScopeWarnings: [],
 };
 
 type SlashCommandsResponse = {
@@ -231,11 +231,22 @@ type SlashCommandsResponse = {
 export function useAgentSession(opts: UseAgentSessionOptions) {
   const noticeScope = useId();
   const {
-    session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked,
-    modelsRefreshKey, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsPanelOpen,
+    session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onNewSessionFirstMessage,
+    modelsRefreshKey, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsPanelOpen, recordingReplayHandler,
   } = opts;
+  const recordingReplays = useRef(new RecordingReplaySubmissions());
+  const recordedSessionId = session?.id;
+  useEffect(() => {
+    const submissions = recordingReplays.current;
+    return () => submissions.clear();
+  }, []);
+  useEffect(() => {
+    // Promotion publishes the same identity that ensure_session already assigned to the submission.
+    if (recordedSessionId) recordingReplays.current.retainSession(recordedSessionId);
+  }, [recordedSessionId]);
 
   const isNew = session === null && newSessionCwd !== null;
+  const modelCwd = newSessionCwd ?? session?.cwd ?? "";
 
   const [data, setData] = useState<SessionData | null>(null);
   const [loading, setLoading] = useState(!isNew);
@@ -244,20 +255,31 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [entryIds, setEntryIds] = useState<string[]>([]);
   const [streamState, dispatch] = useStreamingState();
+  const [textReveals] = useState(() => new ChatTextReveals());
   const [agentRunning, setAgentRunning] = useState(false);
   const [bashRunning, setBashRunning] = useState(false);
   const [pendingBash, setPendingBash] = useState<{ command: string; excludeFromContext: boolean } | null>(null);
-  const [modelNames, setModelNames] = useState<Record<string, string>>({});
-  const [modelList, setModelList] = useState<ModelEntry[]>([]);
-  const [modelError, setModelError] = useState<string | null>(null);
-  const [modelScopeWarnings, setModelScopeWarnings] = useState<string[]>([]);
-  const [modelThinkingLevels, setModelThinkingLevels] = useState<Record<string, string[]>>({});
-  const [modelThinkingLevelMaps, setModelThinkingLevelMaps] = useState<Record<string, Record<string, string | null>>>({});
+  const [catalogSnapshot, setCatalogSnapshot] = useState(() => ({ cwd: modelCwd, data: getCachedModelCatalog(modelCwd) }));
+  const [catalogFailure, setCatalogFailure] = useState<{ cwd: string; message: string } | null>(null);
+  const modelCatalog = catalogSnapshot.cwd === modelCwd ? catalogSnapshot.data : getCachedModelCatalog(modelCwd);
+  const catalogDefaultModel = useMemo(() => getCatalogDefaultModel(modelCatalog), [modelCatalog]);
+  const modelError = (catalogFailure?.cwd === modelCwd ? catalogFailure.message : undefined) ?? modelCatalog?.modelError ?? null;
+  const modelsLoading = !modelCatalog && !modelError;
+  const modelNames = modelCatalog?.models ?? EMPTY_MODEL_CATALOG.models;
+  const modelList = modelCatalog?.modelList ?? EMPTY_MODEL_CATALOG.modelList;
+  const modelScopeWarnings = modelCatalog?.modelScopeWarnings ?? EMPTY_MODEL_CATALOG.modelScopeWarnings;
+  const modelThinkingLevels = modelCatalog?.thinkingLevels ?? EMPTY_MODEL_CATALOG.thinkingLevels;
+  const modelThinkingLevelMaps = modelCatalog?.thinkingLevelMaps ?? EMPTY_MODEL_CATALOG.thinkingLevelMaps;
+  const activeModelCwdRef = useRef(modelCwd);
+  const modelRequestRef = useRef(0);
+  activeModelCwdRef.current = modelCwd;
   const [newSessionModel, setNewSessionModel] = useState<SelectedModel | null>(null);
   const [newSessionDefaultModel, setNewSessionDefaultModel] = useState<SelectedModel | null>(null);
   const [toolPreset, setToolPreset] = useState<ToolPreset>("default");
   const toolPermissionsRevisionRef = useRef(0);
-  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevelOption>("auto");
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevelOption>(() =>
+    isNew ? (getCatalogThinkingPin(modelCatalog, catalogDefaultModel) as ThinkingLevelOption | undefined) ?? "auto" : "auto",
+  );
   const [retryInfo, setRetryInfo] = useState<{ attempt: number; maxAttempts: number; errorMessage?: string } | null>(null);
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
   const [systemPrompt, setSystemPrompt] = useState<string | null>(null);
@@ -367,7 +389,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [isNew, setToolPresetState]);
 
   const currentModel = currentModelOverride ?? data?.context.model ?? pendingModel ?? null;
-  const displayModel = isNew ? (newSessionModel ?? newSessionDefaultModel) : currentModel;
+  const displayModel = isNew ? (newSessionModel ?? newSessionDefaultModel ?? catalogDefaultModel) : currentModel;
   const composerDraftKey = session?.id ?? newSessionDraftKey ?? undefined;
 
   const resolveComposerDraftKey = useCallback((key: string | undefined) => {
@@ -447,7 +469,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } satisfies SessionStatsInfo;
   }, [messages, sessionStatsOverride, contextUsage, data?.filePath, data?.totalActiveMs, session?.id, session?.name]);
 
-  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, reload = false): Promise<{ running: boolean; state?: AgentStateResponse } | null> => {
+  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, reload = false, recordingRefresh = false): Promise<{ running: boolean; state?: AgentStateResponse } | null> => {
     const historyRequest = beginHistorySnapshot();
     const messageRevision = liveMessageRevisionRef.current;
     const requestedRun = promptRunIdRef.current;
@@ -456,9 +478,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (showLoading) setLoading(true);
       const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1", includeHistory: "1" });
       if (reload) params.set("reload", "1");
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`, { cache: "no-store", signal: AbortSignal.timeout(30000) });
+      const url = `/api/sessions/${encodeURIComponent(sid)}?${params}`;
+      const res = recordingRefresh ? await fetchLocalRead(url, { timeoutMs: 30000 })
+        : await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(30000) });
       if (sessionIdRef.current !== sid || !isCurrentHistorySnapshot(historyRequest)) return null;
       if (res.status === 404) {
+        if (recordingRefresh) throw new Error("录制会话暂时无法读取。");
         if (showLoading) {
           setData(null);
           setActiveLeafId(null);
@@ -474,7 +499,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (messageRevision !== liveMessageRevisionRef.current) {
         if (historyRetryTimerRef.current === null) historyRetryTimerRef.current = setTimeout(() => {
           historyRetryTimerRef.current = null;
-          if (sessionIdRef.current === sid && isCurrentHistorySnapshot(historyRequest)) void loadSession(sid, showLoading, includeState);
+          if (sessionIdRef.current === sid && isCurrentHistorySnapshot(historyRequest)) void loadSession(sid, showLoading, includeState, reload, recordingRefresh);
         }, 150);
         return null;
       }
@@ -531,7 +556,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         return null;
       }
     } catch (e) {
-      if (sessionIdRef.current === sid && isCurrentHistorySnapshot(historyRequest)) setError(e instanceof DOMException && e.name === "TimeoutError" ? "会话读取超时，请稍后重新读取。" : e instanceof Error ? e.message : String(e));
+      if (sessionIdRef.current === sid && isCurrentHistorySnapshot(historyRequest)) {
+        const message = e instanceof DOMException && e.name === "TimeoutError" ? "会话读取超时，请稍后重新读取。" : e instanceof Error ? e.message : String(e);
+        if (recordingRefresh) notify({ type: "warning", message: `录制消息已保存。读取会话历史时遇到问题。${message}` });
+        else setError(message);
+      }
       return null;
     } finally {
       if (showLoading && !messagesLoaded && sessionIdRef.current === sid && isCurrentHistorySnapshot(historyRequest)) setLoading(false);
@@ -589,7 +618,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [setToolPresetState]);
 
-  const promoteNewSession = useCallback((messageCount = 0, firstMessage = "(no messages)") => {
+  const promoteNewSession = useCallback((messageCount = 0, firstMessage = "(no messages)", path = "", generateTitle = false) => {
     const sid = sessionIdRef.current;
     if (!isNew || !newSessionCwd || !sid || newSessionPromotedRef.current) return;
     newSessionPromotedRef.current = true;
@@ -603,15 +632,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
     onSessionCreated?.({
       id: sid,
-      path: "",
+      path,
       cwd: newSessionCwd,
       name: undefined,
       created: new Date().toISOString(),
       modified: new Date().toISOString(),
       messageCount,
       firstMessage,
-      transient: true,
-    }, provisionalDraftKey);
+      transient: !path,
+    }, provisionalDraftKey, generateTitle);
   }, [isNew, newSessionCwd, newSessionDraftKey, onSessionCreated, opts.chatInputRef]);
 
   const ensureNewSession = useCallback(async () => {
@@ -955,6 +984,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (promptRunIdRef.current !== runId) return;
       const promptWasPending = rpcPromptPendingRef.current;
       const agentWasActive = sdkAgentActiveRef.current;
+      recordingReplays.current.clear();
       rpcPromptPendingRef.current = false;
       sdkAgentActiveRef.current = false;
       optimisticUserMessageKeyRef.current = null;
@@ -1092,6 +1122,51 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     agentRunningRef.current = agentRunning;
   }, [updateClarification, agentRunning]);
 
+  const acceptRecordingTask = useCallback((request: Extract<ExtensionUiRequest, { method: "recordingApiReplay" }>) => {
+    const handler = recordingReplayHandler?.current;
+    const sid = sessionIdRef.current;
+    if (!handler || !sid || (request.expiresAt ?? 0) <= Date.now()) return;
+    const submissions = recordingReplays.current;
+    const controller = submissions.claim(request.clientId, sid, request.id);
+    if (!controller) return;
+    void (async () => {
+      let acknowledged = false;
+      try {
+        acknowledged = await sendAgentCommand<boolean>(sid, { type: "extension_ui_response", id: request.id, acknowledged: true });
+        if (!acknowledged || controller.signal.aborted || sessionIdRef.current !== sid) return;
+        const reply = await handler(request.request, sid, controller.signal);
+        if (!controller.signal.aborted && sessionIdRef.current === sid) {
+          await sendAgentCommand(sid, { type: "extension_ui_response", id: request.id, value: JSON.stringify(reply) });
+        }
+      } catch {
+        if (!acknowledged) submissions.release(request.clientId, request.id, controller);
+        else if (!controller.signal.aborted && sessionIdRef.current === sid) addNotice({ type: "error", message: "桌面端与回放服务通信失败，请回到当前会话后重试。" });
+      }
+    })();
+  }, [recordingReplayHandler, addNotice]);
+
+  useEffect(() => {
+    if (!agentRunning || !recordingReplayHandler?.current) return;
+    let pending = false;
+    const abort = new AbortController();
+    const recover = async () => {
+      const sid = sessionIdRef.current;
+      const clientId = sid && recordingReplays.current.clientFor(sid);
+      if (!sid || !clientId || pending) return;
+      pending = true;
+      try {
+        const query = new URLSearchParams({ recordingReplayClient: clientId });
+        const response = await fetch(`/api/agent/${encodeURIComponent(sid)}?${query}`, { cache: "no-store", signal: abort.signal });
+        if (!response.ok) return;
+        const { request } = await response.json() as { request?: Extract<ExtensionUiRequest, { method: "recordingApiReplay" }> };
+        if (!abort.signal.aborted && sessionIdRef.current === sid && request?.method === "recordingApiReplay" && request.clientId === clientId) acceptRecordingTask(request);
+      } catch { /* SSE remains primary; retry the lookup on the next tick. */ }
+      finally { pending = false; }
+    };
+    const interval = setInterval(() => void recover(), 3000);
+    return () => { abort.abort(); clearInterval(interval); };
+  }, [agentRunning, recordingReplayHandler, acceptRecordingTask]);
+
   const handleAgentEvent = useCallback((event: AgentEvent) => {
     switch (event.type) {
       case "clarification_state":
@@ -1159,6 +1234,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       case "prompt_done":
         {
+          if (typeof event.recordingReplayClient === "string") recordingReplays.current.remove(event.recordingReplayClient);
           const runId = promptRunIdRef.current;
           const promptWasPending = rpcPromptPendingRef.current;
           rpcPromptPendingRef.current = false;
@@ -1199,6 +1275,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (msg?.role === "user") break;
           if (msg?.role === "assistant") {
             thinkingMessageTimestampRef.current = msg.timestamp;
+            textReveals.observe(assistantRevealKey(msg.timestamp), event.recoveredSnapshot !== true);
             observeThinkingSnapshot(sessionIdRef.current ?? undefined, msg, Date.now());
             rememberMessageThinkingPreviews(sessionIdRef.current ?? undefined, msg, undefined, true);
             dispatch({ type: "snapshot", message: msg });
@@ -1230,6 +1307,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (!completed) break;
         const completionObservedAt = Date.now();
         if (completed?.role === "assistant") {
+          const key = assistantRevealKey(completed.timestamp);
+          textReveals.alias(assistantRevealKey(thinkingMessageTimestampRef.current), key);
+          textReveals.observe(key);
           const now = completionObservedAt;
           const sid = sessionIdRef.current ?? undefined;
           finishMessageThinking(sid, thinkingMessageTimestampRef.current, now);
@@ -1237,6 +1317,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           transferThinkingPreviews(sid, thinkingMessageTimestampRef.current, completed.timestamp);
           rememberMessageThinkingPreviews(sid, completed);
           finishMessageThinking(sid, completed.timestamp, now);
+        } else if (completed.role === "toolResult") {
+          textReveals.observe(`tool:${completed.toolCallId}`);
+        } else if (completed.role === "custom" && completed.customType === BROWSER_RECORDING_MESSAGE) {
+          const recordingId = (completed.details as { recordingId?: unknown } | undefined)?.recordingId;
+          textReveals.observe(recordingRevealKey(recordingId));
         }
         if (completed && completed.role === "user") {
           // Delivered steering/follow-up messages surface here as user
@@ -1324,15 +1409,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       case "extension_ui_closed":
         setExtensionDialog(current => current?.id === event.id ? null : current);
+        if (typeof event.id === "string") recordingReplays.current.closeRequest(event.id);
         break;
       case "ui_wait_state":
         setWaitingForUser(event.waitingForUser === true);
         break;
       case "extension_ui_request":
+        if (event.method === "recordingApiReplay") {
+          acceptRecordingTask(event as Extract<ExtensionUiRequest, { method: "recordingApiReplay" }>);
+          break;
+        }
         handleExtensionUiRequest(event as ExtensionUiRequest);
         break;
     }
-  }, [dispatch, updateClarification, addNotice, cancelEventStreamGrace, handleExtensionUiRequest, loadSession, notifyPromptStage, onAgentEnd, scheduleEventStreamClose, scheduleLiveFollow, settleUiStage, updateLiveMessages]);
+  }, [dispatch, updateClarification, addNotice, cancelEventStreamGrace, handleExtensionUiRequest, loadSession, notifyPromptStage, onAgentEnd, acceptRecordingTask, scheduleEventStreamClose, scheduleLiveFollow, settleUiStage, textReveals, updateLiveMessages]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const handleSend = useCallback(async (message: string, images?: AttachedImage[], references?: ChatDraftReference[], options?: SelectedPlugin[] | { bypassPlanQuestionGuard?: boolean; executePlan?: boolean }) => {
@@ -1344,7 +1434,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const wireMessage = [...composerReferenceText(references), message.trim()].filter(Boolean).join(" ");
     const trimmedMessage = wireMessage.trim();
     if (!trimmedMessage && !images?.length) return;
-    if (agentRunningRef.current || bashRunningRef.current) {
+    if (agentRunningRef.current || rpcPromptPendingRef.current || bashRunningRef.current) {
       restoreSubmission(message, images, references, composerDraftKey, selectedPlugins);
       return;
     }
@@ -1358,7 +1448,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       restoreSubmission(message, images, references, composerDraftKey, selectedPlugins);
       return;
     }
-    const isSlashCommandPrompt = !images?.length && trimmedMessage.startsWith("/");
+    const isSlashCommandPrompt = !images?.length && trimmedMessage.startsWith("/") && !isRecordReplayCommand(trimmedMessage);
+    const replayClientId = recordingReplayHandler?.current && !automationTask && !options?.executePlan && !planMode.planModeActive
+      && (!isSlashCommandPrompt || /^\/skill:/i.test(trimmedMessage)) ? crypto.randomUUID() : undefined;
 
     const isBashCommand = !images?.length && trimmedMessage.startsWith("!");
     if (isBashCommand) {
@@ -1391,6 +1483,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         : selectionEnvelope(wireMessage, selectedPlugins),
       timestamp: Date.now(),
     };
+    if (isNew && newSessionDraftKey) onNewSessionFirstMessage?.(newSessionDraftKey, wireMessage);
     updateLiveMessages((prev) => [...prev, userMsg]);
     optimisticUserMessageKeyRef.current = userMessageKey(userMsg);
     promptRunIdRef.current = promptRunId;
@@ -1419,6 +1512,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           }
         }
         await ensureEventsConnected(sid);
+        if (replayClientId) recordingReplays.current.add(replayClientId, sid);
         promptRequestStarted = true;
         await sendAgentCommand(sid, {
           type: options?.executePlan ? "execute_plan" : "prompt",
@@ -1426,13 +1520,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           message: wireMessage,
           selectedPlugins: selectedPlugins.length ? selectedPlugins : undefined,
           clarificationEnabled,
+          ...(replayClientId ? { recordingReplayClient: replayClientId } : {}),
           ...(options?.executePlan ? {} : piImages?.length ? { images: piImages } : {}),
         });
         automation.accepted(sid);
-        promoteNewSession(1, wireMessage);
+        promoteNewSession(1, wireMessage, "", true);
       } else if (session) {
         sentSessionId = session.id;
         await ensureEventsConnected(session.id);
+        if (replayClientId) recordingReplays.current.add(replayClientId, session.id);
         promptRequestStarted = true;
         await sendAgentCommand(session.id, {
           type: options?.executePlan ? "execute_plan" : "prompt",
@@ -1440,6 +1536,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           message: wireMessage,
           selectedPlugins: selectedPlugins.length ? selectedPlugins : undefined,
           clarificationEnabled,
+          ...(replayClientId ? { recordingReplayClient: replayClientId } : {}),
           ...(options?.executePlan ? {} : piImages?.length ? { images: piImages } : {}),
         });
       } else {
@@ -1459,6 +1556,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         void waitForPromptSettlement(sentSessionId, promptRunId);
         return;
       }
+      if (replayClientId) recordingReplays.current.remove(replayClientId);
+      if (isNew && newSessionDraftKey) onNewSessionFirstMessage?.(newSessionDraftKey, null);
       rememberClarificationSubmission(resolveComposerDraftKey(composerDraftKey), message, clarificationEnabled);
       rpcPromptPendingRef.current = false;
       updateLiveMessages((prev) => {
@@ -1483,7 +1582,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setAgentPhase(null);
       dispatch({ type: "end" });
     }
-  }, [dispatch, resolveComposerDraftKey, clarification, isNew, newSessionCwd, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, closeEvents, composerDraftKey, reconcileAgentState, restoreSubmission, planMode, updateLiveMessages, automation.submission, automation.accepted]);
+  }, [dispatch, resolveComposerDraftKey, clarification, isNew, newSessionCwd, newSessionDraftKey, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, onNewSessionFirstMessage, waitForPromptSettlement, addNotice, cancelEventStreamGrace, closeEvents, composerDraftKey, reconcileAgentState, recordingReplayHandler, restoreSubmission, planMode, updateLiveMessages, automation.submission, automation.accepted]);
 
   const executeBash = useCallback(async (command: string, excludeFromContext: boolean) => {
     if (agentRunningRef.current || bashRunningRef.current) return;
@@ -1649,33 +1748,27 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [isCompacting, loadSession]);
 
-  const loadModels = useCallback(async (signal?: AbortSignal) => {
-    const modelCwd = newSessionCwd ?? session?.cwd ?? "";
-    const modelsUrl = modelCwd ? `/api/models?cwd=${encodeURIComponent(modelCwd)}` : "/api/models";
-    const res = await fetch(modelsUrl, signal ? { signal } : undefined);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const d = await res.json() as ModelsResponse;
-    setModelNames(d.models);
-    setModelError(d.modelError ?? null);
-    setModelScopeWarnings(d.modelScopeWarnings ?? []);
-    setModelThinkingLevels(d.thinkingLevels ?? {});
-    setModelThinkingLevelMaps(d.thinkingLevelMaps ?? {});
-    const nextModelList = d.modelList ?? [];
-    setModelList(nextModelList);
-    if (isNew && !sessionIdRef.current) {
-      const match = d.defaultModel
-        ? nextModelList.find((m) => m.id === d.defaultModel?.modelId && m.provider === d.defaultModel?.provider)
-        : undefined;
-      const displayModel = match ?? nextModelList[0];
-      setNewSessionDefaultModel(displayModel ? { provider: displayModel.provider, modelId: displayModel.id } : null);
-      // An `enabledModels` pattern may pin a thinking level (`anthropic/*:high`).
-      // Like pi, apply it to the model a new session starts with.
-      const pinned = displayModel && d.thinkingLevelPins?.[`${displayModel.provider}/${displayModel.id}`];
-      if (thinkingLevelOverrideRef.current === null) {
-        setThinkingLevel((pinned as ThinkingLevelOption | undefined) ?? "auto");
+  const loadModels = useCallback(async (signal?: AbortSignal, force = false) => {
+    const request = ++modelRequestRef.current;
+    const isCurrent = () => sessionHookMountedRef.current && !signal?.aborted
+      && activeModelCwdRef.current === modelCwd && modelRequestRef.current === request;
+    try {
+      const catalog = await loadModelCatalog(modelCwd, force);
+      if (!isCurrent()) return;
+      setCatalogSnapshot({ cwd: modelCwd, data: catalog });
+      setCatalogFailure(null);
+      if (isNew && !sessionIdRef.current) {
+        // Only the selected catalog's implicit thinking pin is refreshed.
+        const pinned = getCatalogThinkingPin(catalog, getCatalogDefaultModel(catalog));
+        if (thinkingLevelOverrideRef.current === null) {
+          setThinkingLevel((pinned as ThinkingLevelOption | undefined) ?? "auto");
+        }
       }
+    } catch (error) {
+      if (isCurrent()) setCatalogFailure({ cwd: modelCwd, message: error instanceof Error ? error.message : String(error) });
+      throw error;
     }
-  }, [isNew, newSessionCwd, session?.cwd]);
+  }, [isNew, modelCwd]);
 
   const handleBuiltinSlashCommand = useCallback(async (text: string): Promise<BuiltinSlashCommandResult> => {
     let compactStarted = false;
@@ -1727,7 +1820,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             loadSession(sid, false, true),
             loadTools(sid),
             loadSlashCommands(true),
-            loadModels(),
+            loadModels(undefined, true),
           ]);
           return complete({ handled: true, message: "Reloaded session resources" });
         }
@@ -2076,7 +2169,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     sessionHookMountedRef.current = true;
     if (session) {
       if (newSessionPromotedRef.current && sessionIdRef.current === session.id) return;
-      if (sessionIdRef.current !== session.id) { setWaitingForUser(false); closeEvents(); promptRunIdRef.current++; agentRunningRef.current = false; sdkAgentActiveRef.current = false; rpcPromptPendingRef.current = false; setAgentRunning(false); setData(null); setMessages([]); setEntryIds([]); setCurrentModelOverride(null); }
+      if (sessionIdRef.current !== session.id) { textReveals.clear(); setWaitingForUser(false); closeEvents(); promptRunIdRef.current++; agentRunningRef.current = false; sdkAgentActiveRef.current = false; rpcPromptPendingRef.current = false; setAgentRunning(false); setData(null); setMessages([]); setEntryIds([]); setCurrentModelOverride(null); }
       resetHistory();
       sessionIdRef.current = session.id;
       loadSession(session.id, true, true).then((agentState) => {
@@ -2169,11 +2262,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [messages.length, agentRunning, bashRunning, followTail, isNearBottomRef, scrollToBottom]);
 
   // Load model list
+  const previousModelsRefreshKey = useRef(modelsRefreshKey);
   useEffect(() => {
     const controller = new AbortController();
-    loadModels(controller.signal).catch((e) => {
-      if (e instanceof DOMException && e.name === "AbortError") return;
-    });
+    const force = previousModelsRefreshKey.current !== modelsRefreshKey;
+    previousModelsRefreshKey.current = modelsRefreshKey;
+    void loadModels(controller.signal, force).catch(() => {});
     return () => controller.abort();
   }, [loadModels, modelsRefreshKey]);
 
@@ -2184,13 +2278,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const refresh = () => {
       if (document.visibilityState === "visible") void loadModels(controller.signal).catch(() => {});
     };
+    const refreshAfterCatalogUpdate = () => {
+      if (document.visibilityState === "visible") void loadModels(controller.signal, true).catch(() => {});
+    };
     const timer = window.setInterval(refresh, 60_000);
-    window.addEventListener("eureka-models-updated", refresh);
+    window.addEventListener("eureka-models-updated", refreshAfterCatalogUpdate);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       controller.abort();
       window.clearInterval(timer);
-      window.removeEventListener("eureka-models-updated", refresh);
+      window.removeEventListener("eureka-models-updated", refreshAfterCatalogUpdate);
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [loadModels]);
@@ -2234,9 +2331,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   return {
     // State
-    data, loading, error, activeLeafId, messages, entryIds, streamState,
+    data, loading, error, activeLeafId, messages, entryIds, streamState, textReveals,
     historyDisplay, historyHasMore, historyLoading, historyError, loadEarlierHistory,
-    agentRunning, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, thinkingLevel,
+    agentRunning, modelNames, modelList, modelsLoading, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, newSessionModel, toolPreset, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting: isCompacting || (pendingCompactSession !== null && pendingCompactSession === sessionIdRef.current), compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages, planMode, clarification, handleClarificationAction, automation,
@@ -2255,7 +2352,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     handleBuiltinSlashCommand,
     handleToolPresetChange, loadToolPermissions, handleThinkingLevelChange, loadTools, loadSlashCommands, setActiveLeafId, setData, setMessages,
     handlePlanModeChange, handleSubmitPlan, handlePlanQuestionAnswer, handlePlanReviewUpdate, handleReturnPlanForRevision, handleApprovePlan, handleAbandonPlan,
-    scrollToBottom, followTail,
+    scrollToBottom, followTail, addNotice,
     dispatch, setAgentRunning, setForkingEntryId,
     bashRunning, pendingBash,
     // Subscriptions

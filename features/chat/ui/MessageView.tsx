@@ -1,6 +1,7 @@
 "use client";
 import { NotificationNotice } from "../../workspace/ui/Notifications";
 import { MessageResourceTags } from "./MessageResourceTags";
+import { UserMessageBubble } from "./UserMessageBubble";
 import { parseLeadingFileReferences, type DisplayReference } from "@/features/chat/shared/message-resources";
 import { composerReferenceText } from "@/features/chat/shared/composer-references";
 export { parseLeadingFileReferences } from "@/features/chat/shared/message-resources";
@@ -8,7 +9,12 @@ export { parseLeadingFileReferences } from "@/features/chat/shared/message-resou
 import { memo, useState, useRef, useEffect, useMemo, useId, type ReactNode } from "react";
 import { Collapse } from "../../../components/content/Collapse";
 import { CopyFeedbackIcon } from "../../workspace/ui/CopyFeedbackIcon";
-import { MarkdownBody } from "../../../components/content/MarkdownBody";
+import { MarkdownBody, RevealedPlainText } from "../../../components/content/MarkdownBody";
+import { BROWSER_RECORDING_MESSAGE, RECORDING_ID_PATTERN, RECORDING_INSTRUCTIONS, type RecordingFileRef } from "@/features/browser-recording/shared/recording-transcript";
+import { RecordingFileLink } from "@/features/browser-recording/ui/RecordingFileLink";
+import { parseComposerCommand, restoreComposerCommand } from "@/features/chat/shared/composer-command";
+import { BUILTIN_SLASH_COMMANDS, type SlashCommandPaletteItem } from "./CommandChip";
+import type { SlashCommandInfo } from "@/features/chat/client/useAgentSession";
 import { LabelTooltip } from "../../workspace/ui/LabelTooltip";
 import { ImagePreview } from "../../../components/content/ImagePreview";
 import { AgentActivityIndicator, ThinkingActivityIndicator } from "./AgentActivity";
@@ -16,12 +22,14 @@ import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
 import { parseCompactionSummary } from "@/features/chat/shared/compaction-summary";
 import { getAssistantErrorMessage, isEmptyThinkingBlock } from "@/features/chat/shared/message-display";
+import { assistantRevealKey, recordingRevealKey } from "@/features/chat/shared/stream-reveal";
+import { getFileIcon } from "../../files/ui/FileIcons";
 import { PatchDiffView } from "../../files/ui/PatchDiffView";
 import { isEditToolName, isWriteToolName } from "@/features/chat/shared/tool-names";
 import { TurnWrittenFiles } from "../../files/ui/TurnWrittenFiles";
 import { haveSameWrittenFiles, type OpenTurnChanges, type WrittenFile } from "@/features/files/shared/turn-written-files";
 import { splitPluginSelection, selectionEnvelope } from "@/features/extensions/shared/plugin-selection";
-import { skillExpansionToCommand, skillExpansionLocation } from "@/features/chat/shared/slash-display";
+import { skillExpansionLocation, skillExpansionToCommand } from "@/features/chat/shared/slash-display";
 import type { TaskBlockReference } from "@/features/chat/shared/task-phases";
 import { estimateThinkingSeconds, getMessageThinkingTiming, isThinkingActive, thinkingTimingKey, startThinkingTiming, finishThinkingTiming, rememberThinkingDuration, aliasThinkingTiming } from "@/features/chat/shared/thinking-timing";
 import { getThinkingPreview } from "@/features/chat/shared/thinking-preview";
@@ -169,17 +177,19 @@ function SafeMarkdownBody({ children, className, ...props }: React.ComponentProp
 
 // Cap the user "sent" bubble's height so an abnormally long message does not
 // push the conversation off screen; overflow scrolls inside the bubble.
-const USER_BUBBLE_MAX_HEIGHT = 300;
 
 
 interface Props {
   message: AgentMessage;
+  slashCommands?: readonly SlashCommandInfo[];
   isStreaming?: boolean;
+  sourceBlockIndices?: number[];
   toolResults?: Map<string, ToolResultMessage>;
   runningToolIds?: ReadonlySet<string>;
   modelNames?: Record<string, string>;
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
+  onPreviewRecording?: (recording: RecordingFileRef) => void;
   onOpenReference?: (reference: { path: string; isDir: boolean }) => void;
   entryId?: string;
   onFork?: (entryId: string) => void;
@@ -198,6 +208,7 @@ interface Props {
    */
   writtenFiles?: WrittenFile[];
   onOpenChanges?: OpenTurnChanges;
+  replyAppendix?: ReactNode;
 }
 
 function formatTime(ts?: number): string | null {
@@ -246,24 +257,31 @@ function haveSameRelevantToolResults(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, runningToolIds, modelNames, cwd, onOpenFile, onOpenReference, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent, showTimestamp, prevTimestamp, sessionId, writtenFiles, onOpenChanges }: Props) {
+export const MessageView = memo(function MessageView({ message, slashCommands, isStreaming, sourceBlockIndices, toolResults, runningToolIds, modelNames, cwd, onOpenFile, onPreviewRecording, onOpenReference, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent, showTimestamp, prevTimestamp, sessionId, writtenFiles, onOpenChanges, replyAppendix }: Props) {
   if (message.role === "user") {
-    return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} onOpenReference={onOpenReference} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} prevAssistantEntryId={prevAssistantEntryId} onEditContent={onEditContent} />;
+    return <UserMessageView message={message as UserMessage} slashCommands={slashCommands} cwd={cwd} onOpenFile={onOpenFile} onOpenReference={onOpenReference} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} prevAssistantEntryId={prevAssistantEntryId} onEditContent={onEditContent} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} runningToolIds={runningToolIds} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} writtenFiles={writtenFiles} onOpenChanges={onOpenChanges} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} sourceBlockIndices={sourceBlockIndices} toolResults={toolResults} runningToolIds={runningToolIds} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} writtenFiles={writtenFiles} onOpenChanges={onOpenChanges} replyAppendix={replyAppendix} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
     return null;
   }
   if (message.role === "custom") {
+    if (message.customType === BROWSER_RECORDING_MESSAGE && typeof message.content === "string") {
+      const id = (message.details as { recordingId?: unknown } | undefined)?.recordingId;
+      const file = sessionId && typeof id === "string" && RECORDING_ID_PATTERN.test(id) ? { sessionId, recordingId: id } : null;
+      return <div className={file ? "markdown-body recording-receipt py-2" : "min-w-0 py-2"}><SafeMarkdownBody remote revealStructured revealKey={recordingRevealKey(id, entryId)}>{message.content}</SafeMarkdownBody>
+        {file && <>{" "}<RecordingFileLink key={`${file.sessionId}:${file.recordingId}`} {...file} onPreview={onPreviewRecording && (() => onPreviewRecording(file))} /></>}
+      </div>;
+    }
     if ((message as CustomMessage).customType === "compaction") {
       return <CompactionMessageView message={message as CustomMessage} />;
     }
     // These messages only frame the runtime's plan/clarification behavior. They must
     // remain in the session for the agent, but add no user-facing content.
-    if (["eureka-plan-mode-exit", "eureka-plan-framing", "eureka-plan-execution-framing", "eureka-clarification-framing", "eureka-plugin-selection-framing"].includes((message as CustomMessage).customType)) {
+    if ([RECORDING_INSTRUCTIONS, "eureka-plan-mode-exit", "eureka-plan-framing", "eureka-plan-execution-framing", "eureka-clarification-framing", "eureka-plugin-selection-framing"].includes(message.customType)) {
       return null;
     }
     return <CustomMessageView message={message as CustomMessage} cwd={cwd} onOpenFile={onOpenFile} />;
@@ -275,14 +293,19 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
 }, (prev, next) => {
   return prev.message === next.message
     && prev.isStreaming === next.isStreaming
+    && prev.sourceBlockIndices?.length === next.sourceBlockIndices?.length
+    && (prev.sourceBlockIndices?.every((index, part) => index === next.sourceBlockIndices?.[part]) ?? true)
     && haveSameRelevantToolResults(prev.message, prev.toolResults, next.toolResults)
     && (prev.message.role !== "assistant" || ((prev.message as AssistantMessage).content ?? []).every((block) =>
       block.type !== "toolCall" || Boolean(prev.runningToolIds?.has(block.toolCallId)) === Boolean(next.runningToolIds?.has(block.toolCallId))))
     && prev.modelNames === next.modelNames
+    && (prev.message.role !== "user" || prev.slashCommands === next.slashCommands)
     && prev.cwd === next.cwd
     && prev.onOpenFile === next.onOpenFile
+    && prev.onPreviewRecording === next.onPreviewRecording
     && prev.onOpenChanges === next.onOpenChanges
     && haveSameWrittenFiles(prev.writtenFiles, next.writtenFiles)
+    && prev.replyAppendix === next.replyAppendix
     && prev.onOpenReference === next.onOpenReference
     && prev.entryId === next.entryId
     && prev.onFork === next.onFork
@@ -295,8 +318,9 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     && prev.sessionId === next.sessionId;
 });
 
-function UserMessageView({ message, cwd, onOpenFile, onOpenReference, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent }: {
+function UserMessageView({ message, slashCommands, cwd, onOpenFile, onOpenReference, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent }: {
   message: UserMessage;
+  slashCommands?: readonly SlashCommandInfo[];
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
   onOpenReference?: (reference: DisplayReference) => void;
@@ -329,25 +353,23 @@ function UserMessageView({ message, cwd, onOpenFile, onOpenReference, entryId, o
   content = selection.text;
 
   const leading = parseLeadingFileReferences(content);
-  const commandInput = leading.body;
-  const commandText = skillExpansionToCommand(commandInput) ?? (/^\/skill:[^\s]+(?:\s|$)/.test(commandInput) ? commandInput : null);
-  const commandSeparator = commandText?.search(/\s/) ?? -1;
-  const commandName = commandText
-    ? commandSeparator === -1 ? commandText : commandText.slice(0, commandSeparator)
-    : "";
-  const commandArgs = commandText && commandSeparator !== -1
-    ? commandText.slice(commandSeparator + 1)
-    : "";
-
-  const argumentsDisplay = parseLeadingFileReferences(commandText ? commandArgs : "");
+  const commandInput = leading.body.trimStart();
+  const skillExpansion = skillExpansionToCommand(commandInput);
+  const invocation = skillExpansion ?? commandInput;
+  const name = /^\/([^\s]+)/.exec(invocation)?.[1];
+  const catalogCommand = name && (BUILTIN_SLASH_COMMANDS.find(command => command.name === name)
+    ?? slashCommands?.find(command => command.name === name));
+  const knownCommands = catalogCommand ? [catalogCommand.name] : [];
+  const parsed = parseComposerCommand(restoreComposerCommand(invocation, knownCommands), knownCommands);
+  const command: SlashCommandPaletteItem | undefined = parsed ? catalogCommand || { name: parsed.name, source: "skill" } : undefined;
+  const argumentsDisplay = parseLeadingFileReferences(parsed?.arguments ?? "");
   const references = [...leading.references, ...argumentsDisplay.references];
-  const displayContent = commandText ? argumentsDisplay.body : leading.body;
-  const skill = commandText ? { name: commandName.replace(/^\/skill:/, ""), command: commandName, location: skillExpansionLocation(commandInput) } : undefined;
+  const displayContent = command ? argumentsDisplay.body : leading.body;
 
   const time = formatTime(message.timestamp);
   const canFork = !!entryId && !!onFork;
-  const copyTarget = commandText ? [...composerReferenceText(leading.references), commandText].join(" ") : content;
-  const editTarget = commandText ? replaceUserMessageText(message, selectionEnvelope(copyTarget, selection.plugins)) : message;
+  const copyTarget = command ? [...composerReferenceText(leading.references), invocation].join(" ") : content;
+  const editTarget = command ? replaceUserMessageText(message, selectionEnvelope(copyTarget, selection.plugins)) : message;
 
   const imageBlocksNode = imageBlocks.length > 0 && (
     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: content ? 8 : 0 }}>
@@ -391,27 +413,12 @@ function UserMessageView({ message, cwd, onOpenFile, onOpenReference, entryId, o
       onMouseLeave={() => setHovered(false)}
     >
       <div style={{ display: "flex", alignItems: "flex-end", gap: 6, maxWidth: "85%" }}>
-        <div
-          style={{
-            flex: 1,
-            minWidth: 0,
-            background: "var(--user-bg)",
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-card)",
-            padding: "8px 12px",
-            fontSize: 15,
-            lineHeight: 1.6,
-            color: "var(--text)",
-            wordBreak: "break-word",
-            maxHeight: USER_BUBBLE_MAX_HEIGHT,
-            overflowY: "auto",
-          }}
-        >
-          <MessageResourceTags plugins={selection.plugins} references={references} skill={skill} cwd={cwd} expanded={expanded} onToggleSkill={() => setExpanded(value => !value)} onOpenReference={reference => { if (onOpenReference) onOpenReference(reference); else if (!reference.isDir) onOpenFile?.(reference.path); }} />
+        <UserMessageBubble>
+          <MessageResourceTags plugins={selection.plugins} references={references} command={command} skillLocation={skillExpansion ? skillExpansionLocation(commandInput) : undefined} cwd={cwd} expanded={expanded} onToggleSkill={() => setExpanded(value => !value)} onOpenReference={reference => { if (onOpenReference) onOpenReference(reference); else if (!reference.isDir) onOpenFile?.(reference.path); }} />
           {imageBlocksNode}
           {displayContent && <SafeMarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile}>{displayContent}</SafeMarkdownBody>}
-          {commandText && expanded && <MarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile}>{content}</MarkdownBody>}
-        </div>
+          {command?.source === "skill" && expanded && <MarkdownBody className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile}>{content}</MarkdownBody>}
+        </UserMessageBubble>
 
       </div>
 
@@ -517,6 +524,7 @@ function UserMessageView({ message, cwd, onOpenFile, onOpenReference, entryId, o
 function AssistantMessageView({
   message,
   isStreaming,
+  sourceBlockIndices,
   toolResults,
   runningToolIds,
   modelNames,
@@ -527,9 +535,11 @@ function AssistantMessageView({
   entryId,
   writtenFiles,
   onOpenChanges,
+  replyAppendix,
 }: {
   message: AssistantMessage;
   isStreaming?: boolean;
+  sourceBlockIndices?: number[];
   toolResults?: Map<string, ToolResultMessage>;
   runningToolIds?: ReadonlySet<string>;
   modelNames?: Record<string, string>;
@@ -541,6 +551,7 @@ function AssistantMessageView({
   entryId?: string;
   writtenFiles?: WrittenFile[];
   onOpenChanges?: OpenTurnChanges;
+  replyAppendix?: ReactNode;
 }) {
   const { t } = useI18n();
   const time = showTimestamp ? formatTime(message.timestamp) : null;
@@ -665,7 +676,7 @@ function AssistantMessageView({
     return () => clearInterval(id);
   }, [isStreaming]);
 
-  if (blocks.length === 0 && !isStreaming && !providerError) return null;
+  if (blocks.length === 0 && !isStreaming && !providerError) return replyAppendix ?? null;
 
   return (
     <div
@@ -717,7 +728,7 @@ function AssistantMessageView({
 
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {blockItems.map(({ block, originalIndex }) => (
-          <BlockView key={`${entryId ?? "stream"}-${originalIndex}`} block={block} toolResults={toolResults} runningToolIds={runningToolIds} isStreaming={isStreaming} isActiveThinking={originalIndex === activeThinkingIndex} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} timingKey={thinkingTimingKey(sessionId, message.timestamp, originalIndex, entryId)} messageTimestamp={message.timestamp} durationEstimated={!isStreaming} toolCallDurations={toolCallDurations} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />
+          <BlockView key={`${entryId ?? "stream"}-${originalIndex}`} block={block} toolResults={toolResults} runningToolIds={runningToolIds} isStreaming={isStreaming} isActiveThinking={originalIndex === activeThinkingIndex} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} timingKey={thinkingTimingKey(sessionId, message.timestamp, originalIndex, entryId)} messageTimestamp={message.timestamp} durationEstimated={!isStreaming} toolCallDurations={toolCallDurations} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} revealPart={sourceBlockIndices?.[originalIndex]} />
         ))}
       </div>
 
@@ -741,6 +752,8 @@ function AssistantMessageView({
           Error: {providerError}
         </div>
       )}
+
+      {replyAppendix}
 
       {writtenFiles && writtenFiles.length > 0 && (
         <TurnWrittenFiles files={writtenFiles} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile} onOpenChanges={onOpenChanges} />
@@ -785,9 +798,10 @@ function AssistantMessageView({
   );
 }
 
-function BlockView({ block, toolResults, runningToolIds, isStreaming, isActiveThinking, streamingDuration, toolCallDurations, cwd, onOpenFile, sessionId, entryId, blockIndex, metadata, timingKey, messageTimestamp, durationEstimated }: { block: AssistantContentBlock; toolResults?: Map<string, ToolResultMessage>; runningToolIds?: ReadonlySet<string>; isStreaming?: boolean; isActiveThinking?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string) => void; sessionId?: string; entryId?: string; blockIndex: number; metadata?: ReactNode; timingKey?: string; messageTimestamp?: number; durationEstimated?: boolean }) {
+function BlockView({ block, toolResults, runningToolIds, isStreaming, isActiveThinking, streamingDuration, toolCallDurations, cwd, onOpenFile, sessionId, entryId, blockIndex, revealPart = blockIndex, metadata, timingKey, messageTimestamp, durationEstimated }: { block: AssistantContentBlock; toolResults?: Map<string, ToolResultMessage>; runningToolIds?: ReadonlySet<string>; isStreaming?: boolean; isActiveThinking?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string) => void; sessionId?: string; entryId?: string; blockIndex: number; revealPart?: number; metadata?: ReactNode; timingKey?: string; messageTimestamp?: number; durationEstimated?: boolean }) {
   if (block.type === "text") {
-    return <TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} />;
+    return <SafeMarkdownBody isStreaming={isStreaming} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile}
+      revealKey={assistantRevealKey(messageTimestamp)} revealPart={revealPart}>{formatPlanCompletionMarkers(block.text)}</SafeMarkdownBody>;
   }
   if (block.type === "thinking") {
     return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} durationEstimated={durationEstimated} timingKey={timingKey} messageTimestamp={messageTimestamp} isActive={isActiveThinking} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} metadata={metadata} />;
@@ -830,10 +844,6 @@ export function ProcessMessageMetadata({ message, modelNames }: { message: Assis
     {message.usage && <span>{formatUsage(message.usage)}</span>}
     {message.timestamp && <span>{formatTime(message.timestamp)}</span>}
   </div>;
-}
-
-function TextBlock({ block, isStreaming, cwd, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; onOpenFile?: (filePath: string) => void }) {
-  return <SafeMarkdownBody isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>{formatPlanCompletionMarkers(block.text)}</SafeMarkdownBody>;
 }
 
 function ThinkingBlock({ block, duration, isActive, sessionId, entryId, blockIndex, metadata, timingKey, messageTimestamp, durationEstimated }: {
@@ -991,10 +1001,15 @@ function ToolCallBlock({ block, result, duration, isRunning = false, metadata }:
           </svg>}
           <span className="sr-only">{statusLabel}: </span>
           <span className="tool-activity-label">{label}</span>
-          {summary && <>
-            {!isFile && <span className="tool-activity-separator" aria-hidden="true">·</span>}
-            <span className={isFile ? "tool-activity-file" : "tool-activity-preview"}>{summary}</span>
-          </>}
+          {summary && (isFile ? (
+            <span className="tool-activity-file">
+              {getFileIcon(summary, 12)}
+              <span className="tool-activity-filename">{summary}</span>
+            </span>
+          ) : <>
+            <span className="tool-activity-separator" aria-hidden="true">·</span>
+            <span className="tool-activity-preview">{summary}</span>
+          </>)}
           <span className="tool-activity-trailing">
             {duration !== undefined && <span className="tool-activity-duration">{duration}s</span>}
             <svg className="tool-activity-chevron" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1009,7 +1024,7 @@ function ToolCallBlock({ block, result, duration, isRunning = false, metadata }:
           {toolName === "request_user_input" && isRecord(result?.details) && result.details.eurekaClarification ? null : isEditTool ? <details className="task-phase-metadata"><summary>{t("toolActivity.arguments")}</summary>
             <pre className="tool-activity-input">{JSON.stringify(block.input, null, 2)}</pre>
           </details> : <pre className="tool-activity-input">{JSON.stringify(block.input, null, 2)}</pre>}
-          {result && (resultDiff ? <PairedDiffResult diff={resultDiff} /> : <PairedResult text={resultText} isEmpty={resultIsEmpty} isError={isError} />)}
+          {result && (resultDiff ? <PairedDiffResult diff={resultDiff} /> : <PairedResult text={resultText} isEmpty={resultIsEmpty} isError={isError} revealKey={`tool:${block.toolCallId}`} />)}
           {resultDiff && <details className="task-phase-metadata"><summary>{t("toolActivity.output")}</summary>
             <PairedResult text={resultText} isEmpty={resultIsEmpty} isError={isError} />
           </details>}
@@ -1055,10 +1070,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function PairedResult({ text, isEmpty, isError }: {
+function PairedResult({ text, isEmpty, isError, revealKey }: {
   text: string;
   isEmpty: boolean;
   isError: boolean;
+  revealKey?: string;
 }) {
   const { t } = useI18n();
   return (
@@ -1084,7 +1100,7 @@ function PairedResult({ text, isEmpty, isError }: {
           opacity: isEmpty ? 0.6 : 1,
         }}
       >
-         {isEmpty ? t("i18n.noOutput") : text}
+         {isEmpty ? t("i18n.noOutput") : <RevealedPlainText revealKey={revealKey}>{text}</RevealedPlainText>}
       </pre>
     </div>
   );

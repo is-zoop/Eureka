@@ -8,7 +8,7 @@ import { createJiti } from "jiti";
 const fixtures = await mkdtemp(path.join(tmpdir(), "eureka-guest-auth-test-"));
 after(() => rm(fixtures, { recursive: true, force: true }));
 await mkdir(path.join(fixtures, "lib/auth"), { recursive: true });
-for (const name of ["session", "session-value", "guest", "crypto", "types"]) {
+for (const name of ["session", "session-value", "guest", "crypto", "types", "avatar"]) {
   await writeFile(path.join(fixtures, `lib/auth/${name}.ts`), await readFile(`lib/auth/${name}.ts`));
 }
 await writeFile(path.join(fixtures, "lib/request-security.ts"), await readFile("lib/request-security.ts"));
@@ -30,7 +30,7 @@ exports.readRuntimeHazeSession = () => { globalThis.__guestRuntimeRead = true; r
 `);
 await writeFile(path.join(fixtures, "lib/auth/provider.ts"), "exports.getIdentityProvider = () => { throw new Error('guest must not contact Haze'); };");
 await writeFile(path.join(fixtures, "lib/auth/marketplace.ts"), `
-exports.refreshMarketplaceSession = async () => { if (globalThis.__guestAuthExpired) return null; throw new Error("guest must not refresh Haze"); };
+exports.refreshMarketplaceSession = exports.verifyMarketplaceSession = async () => { if (globalThis.__guestAuthExpired) return null; throw new Error("guest must not refresh Haze"); };
 exports.hasMarketplaceAccess = () => false;
 `);
 await mkdir(path.join(fixtures, "server/browser"), { recursive: true });
@@ -102,6 +102,15 @@ test("ordinary pages and APIs accept guests; requests without an explicit choice
   assert.equal(proxy(request("/")).status, 307);
   assert.equal(proxy(request("/api/sessions")).status, 401);
   assert.equal(proxy(request("/api/sessions", { headers: { cookie: `${GUEST_SESSION_COOKIE}=0` } })).status, 401);
+});
+
+test("desktop file actions require the same Eureka session as their WebView", () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  for (const path of [`/api/sessions/${id}/recordings/${id}`, "/api/files/C%3A/report.json?type=meta"]) {
+    assert.equal(proxy(request(path)).status, 401, path);
+    const authorized = proxy(request(path, { headers: { cookie: `${GUEST_SESSION_COOKIE}=1` } }));
+    assert.equal(authorized.headers.get("x-middleware-next"), "1", path);
+  }
 });
 
 test("guests cannot access any enterprise route, including resources and local installation management", async () => {

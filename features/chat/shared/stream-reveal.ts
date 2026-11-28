@@ -1,13 +1,14 @@
 import type { Element, Root, RootContent, Text } from "hast";
 
-export const STREAM_REVEAL_DURATION = 120;
-export const STREAM_REVEAL_STAGGER = 30;
-const MAX_DELAY = 90;
-const MAX_CHARACTERS = 24;
+export const STREAM_REVEAL_DURATION = 140;
+export const STREAM_REVEAL_MAX_DELAY = 112;
+const BATCH_INTERVAL = 16;
+const MAX_BATCHES = 24;
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-interface RevealCharacter {
-  offset: number;
+interface RevealBatch {
+  start: number;
+  end: number;
   bornAt: number;
   delay: number;
 }
@@ -15,66 +16,162 @@ interface RevealCharacter {
 export interface StreamRevealState {
   source: string;
   streaming: boolean;
-  characters: RevealCharacter[];
+  batches: RevealBatch[];
 }
 
-/** Existing snapshots and rewritten Markdown are immediately readable. */
+/** Pace the visible suffix while leaving the canonical Markdown intact. */
 export function advanceStreamReveal(
   previous: StreamRevealState | null,
   source: string,
   streaming: boolean,
   now: number = Date.now(),
+  animateArrival = false,
 ): StreamRevealState {
-  if (!streaming || !previous?.streaming || !source.startsWith(previous.source)) {
-    return { source, streaming, characters: [] };
+  if (previous && !source.startsWith(previous.source)) {
+    return { source, streaming, batches: [] };
   }
-  const characters = previous.characters.filter((character) => (
-    now < character.bornAt + character.delay + STREAM_REVEAL_DURATION
+  const batches = (previous?.batches ?? []).filter((batch) => (
+    now < batch.bornAt + batch.delay + STREAM_REVEAL_DURATION
   ));
-  // Bound both segmentation work and animated DOM even for a large snapshot.
-  const start = Math.max(previous.source.length, source.length - 256);
-  const added = [...segmenter.segment(source.slice(start))].slice(-MAX_CHARACTERS);
-  added.forEach(({ index }, order) => characters.push({
-    offset: start + index,
-    bornAt: now,
-    delay: Math.min(order * STREAM_REVEAL_STAGGER, MAX_DELAY),
-  }));
-  return { source, streaming, characters: characters.slice(-MAX_CHARACTERS) };
+  const start = previous?.source.length ?? 0;
+  if (start === source.length || !(animateArrival || (previous && (streaming || previous.streaming)))) {
+    return { source, streaming, batches };
+  }
+
+  const bornAt = now;
+  const last = batches.at(-1);
+  const lead = last ? Math.min(STREAM_REVEAL_MAX_DELAY, Math.max(0, last.bornAt + last.delay - bornAt)) : 0;
+  const length = source.length - start;
+  const count = Math.min(8, Math.ceil(length / 4));
+  const interval = count > 1 ? Math.min(BATCH_INTERVAL, Math.max(0, STREAM_REVEAL_MAX_DELAY - lead) / (count - 1)) : 0;
+  const segments = segmenter.segment(source);
+  // An appended joiner or combining mark can extend the previous grapheme.
+  const initial = segments.containing(start);
+  let cursor = initial && initial.index < start ? initial.index + initial.segment.length : start;
+  for (let i = 0; i < count && cursor < source.length; i++) {
+    const boundary = start + Math.ceil(length * (i + 1) / count);
+    if (boundary <= cursor) continue;
+    const segment = segments.containing(boundary - 1);
+    const end = segment ? segment.index + segment.segment.length : boundary;
+    batches.push({ start: cursor, end, bornAt, delay: lead + i * interval });
+    cursor = end;
+  }
+  return { source, streaming, batches: batches.slice(-MAX_BATCHES) };
 }
 
-const excludedTags = new Set(["code", "pre", "table", "svg", "math", "script", "style", "textarea"]);
+interface LiveReveal {
+  animateOnMount: boolean;
+  parts: Map<number, StreamRevealState>;
+}
+
+/** Presentation state only, scoped to the mounted conversation. */
+export class ChatTextReveals {
+  private readonly records = new Map<string, LiveReveal>();
+
+  private store(key: string, record: LiveReveal): void {
+    this.records.set(key, record);
+    if (this.records.size > 48) this.records.delete(this.records.keys().next().value!);
+  }
+
+  observe(key: string | undefined, animateOnMount = true): void {
+    if (key && !this.records.has(key)) this.store(key, { animateOnMount, parts: new Map() });
+  }
+
+  alias(from: string | undefined, to: string | undefined): void {
+    const record = from ? this.records.get(from) : undefined;
+    if (record && to && from !== to) this.store(to, record);
+  }
+
+  get(key: string | undefined): LiveReveal | undefined {
+    return key ? this.records.get(key) : undefined;
+  }
+
+  clear(): void {
+    this.records.clear();
+  }
+}
+
+export function assistantRevealKey(timestamp: number | undefined): string | undefined {
+  return timestamp === undefined ? undefined : `assistant:${timestamp}`;
+}
+
+export function recordingRevealKey(recordingId: unknown, entryId?: string): string | undefined {
+  return typeof recordingId === "string" ? `recording:${recordingId}`
+    : entryId ? `recording-entry:${entryId}` : undefined;
+}
+
+const excludedTags = new Set(["code", "pre", "svg", "math", "script", "style", "textarea"]);
+
+export function streamRevealParts(state: StreamRevealState, start = 0, end = state.source.length) {
+  const parts: { text: string; offset: number; batch?: RevealBatch }[] = [];
+  let offset = start;
+  for (const batch of state.batches) {
+    const left = Math.max(offset, batch.start);
+    const right = Math.min(end, batch.end);
+    if (left >= right) continue;
+    if (offset < left) parts.push({ text: state.source.slice(offset, left), offset });
+    parts.push({ text: state.source.slice(left, right), offset: left, batch });
+    offset = right;
+  }
+  if (offset < end) parts.push({ text: state.source.slice(offset, end), offset });
+  return parts;
+}
+
+function batchProperties(batch: RevealBatch, offset: number, delay = batch.delay) {
+  return { dataStreamBornAt: batch.bornAt, dataStreamDelay: delay, dataStreamOffset: offset };
+}
 
 /** Runs after sanitization/KaTeX, so animation never changes Markdown syntax. */
-export function rehypeStreamReveal(state: StreamRevealState) {
-  const characters = new Map(state.characters.map((character) => [character.offset, character]));
-  const firstOffset = state.characters[0]?.offset ?? Infinity;
-  const lastOffset = state.characters.at(-1)?.offset ?? -Infinity;
+export function rehypeStreamReveal(state: StreamRevealState, revealStructured = false) {
+  const firstOffset = state.batches[0]?.start ?? Infinity;
+  const lastOffset = state.batches.at(-1)?.end ?? -Infinity;
   return (tree: Root) => {
-    if (!characters.size) return;
+    if (!state.batches.length) return;
+
+    function decorateTable(table: Element) {
+      let previousStart = -Infinity;
+      for (const section of table.children) {
+        if (section.type !== "element" || (section.tagName !== "thead" && section.tagName !== "tbody")) continue;
+        for (const row of section.children) {
+          if (row.type !== "element" || row.tagName !== "tr") continue;
+          const start = row.position?.start.offset;
+          const end = row.position?.end.offset;
+          if (start === undefined || end === undefined) continue;
+          const batch = state.batches.find((item) => item.start < end && item.end > start);
+          if (!batch) continue;
+          const delay = Math.min(STREAM_REVEAL_MAX_DELAY, Math.max(batch.delay, previousStart + BATCH_INTERVAL - batch.bornAt));
+          Object.assign(row.properties, batchProperties(batch, start, delay));
+          previousStart = batch.bornAt + delay;
+        }
+      }
+    }
+
     function decorateText(node: Text): RootContent[] {
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
-      if (start === undefined || end === undefined || end <= firstOffset || start > lastOffset) return [node];
-      // Escapes/entities and generated formula text do not have a 1:1 source map.
-      if (state.source.slice(start, end) !== node.value) return [node];
-      const result: RootContent[] = [];
-      let plainStart = 0;
-      for (const { segment, index } of segmenter.segment(node.value)) {
-        const character = characters.get(start + index);
-        if (!character || !segment.trim()) continue;
-        if (index > plainStart) result.push({ type: "text", value: node.value.slice(plainStart, index) });
-        result.push({
-          type: "element", tagName: "span",
-          properties: { dataStreamBornAt: character.bornAt, dataStreamDelay: character.delay, dataStreamOffset: character.offset },
-          children: [{ type: "text", value: segment }],
-        });
-        plainStart = index + segment.length;
+      if (start === undefined || end === undefined || end <= firstOffset || start >= lastOffset) return [node];
+      // Escaped recording labels may not have a 1:1 source map. Fade the
+      // decoded label as a unit, leaving its content and link target intact.
+      if (state.source.slice(start, end) !== node.value) {
+        const batch = revealStructured && node.value.trim()
+          ? state.batches.find((item) => item.start < end && item.end > start)
+          : undefined;
+        return batch ? [{ type: "element", tagName: "span", properties: batchProperties(batch, start), children: [node] }] : [node];
       }
-      if (plainStart < node.value.length) result.push({ type: "text", value: node.value.slice(plainStart) });
-      return result;
+      return streamRevealParts(state, start, end).map(({ text, offset, batch }): RootContent => (
+        batch && text.trim() ? {
+          type: "element", tagName: "span",
+          properties: batchProperties(batch, offset),
+          children: [{ type: "text", value: text }],
+        } : { type: "text", value: text }
+      ));
     }
     function visit(parent: Root | Element) {
       if (parent.type === "element") {
+        if (parent.tagName === "table") {
+          if (revealStructured) decorateTable(parent);
+          return;
+        }
         const classes = parent.properties.className;
         if (excludedTags.has(parent.tagName) || (Array.isArray(classes) && classes.some((name) => /katex|math/.test(String(name))))) return;
       }

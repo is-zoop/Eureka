@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { createMcpExtension, createCodemodeExtension, createToolSearchExtension, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createMcpExtension, createCodemodeExtension, createToolSearchExtension, type ExtensionAPI, type ExtensionContext, type McpServerConfig, type McpServerEntry } from "@earendil-works/pi-coding-agent";
 import { StdioTransport, StreamableHttpTransport, type McpFetch, type McpTransport } from "@earendil-works/pi-mcp";
 import { getHazeNativeMcpBinding, clearHazeNativeMcpBindings } from "./haze-native-mcp-bindings";
 import { HazeMcpAuthError, resolveHazeNativeMcpHeaders } from "./haze-native-mcp-auth";
@@ -8,6 +8,8 @@ import { persistentPluginSelectionError } from "../extensions/plugin-selection-r
 import { isSessionPromptSuppressed } from "../agent/session-prompt-policy";
 import { clarificationRuntime } from "../agent/clarification-runtime";
 import { readPlanState } from "../../features/chat/shared/plan-mode";
+import { isRemotePrompt } from "../../features/remote-access/server/action-scope";
+import { loadNativeMcpConfig, mcpServerKey, sessionMcpPreferences } from "./session-mcp";
 
 export const NATIVE_MCP_STATUS_EVENT = "eureka:mcp-status/v1";
 type Options = NonNullable<Parameters<typeof createMcpExtension>[0]>;
@@ -38,11 +40,32 @@ function address(value: string | URL): string { const url = new URL(value); url.
 /** Public SDK extension and transports; Haze credentials are resolved at the final HTTP boundary. */
 export function installNativeMcpRuntime(pi: ExtensionAPI): void {
   let context: ExtensionContext | undefined;
+  let configured: McpServerEntry[] = [];
+  let preferences = new Map<string, boolean>();
   let generation = 0;
   const statuses = new Map<string, ServerStatus>();
   const transports = new Set<McpTransport>();
+  const hideMcpTool = new Map<string, { server: string; hide: () => void }>();
   let stop: (() => void) | undefined;
   const publish = () => pi.events.emit(NATIVE_MCP_STATUS_EVENT, { servers: [...statuses.values()] });
+  const applyPreference = (name: string, config: McpServerConfig): McpServerConfig =>
+    preferences.has(name) ? { ...config, enabled: preferences.get(name) } : config;
+  const registeredServers = () => pi.getMcpServers().map((entry) => ({
+    ...entry, config: applyPreference(entry.name, entry.config),
+  }));
+  const syncStatuses = () => {
+    const fromConfig = new Set(configured.map((entry) => mcpServerKey(entry.name)));
+    const servers = [...configured, ...registeredServers().filter((entry) => !fromConfig.has(mcpServerKey(entry.name)))];
+    const names = new Set(servers.map((entry) => entry.name));
+    for (const name of statuses.keys()) if (!names.has(name)) statuses.delete(name);
+    for (const { name, config } of servers) {
+      const disabled = config.enabled === false;
+      if (statuses.get(name)?.disabled !== disabled) {
+        statuses.set(name, { name, status: disabled ? "disabled" : "not-connected", disabled, toolCount: 0 });
+      }
+    }
+    publish();
+  };
   pi.on("session_start", (_event, ctx) => {
     disposals.get(ctx.sessionManager)?.dispose(false);
     context = ctx; generation++; statuses.clear();
@@ -56,10 +79,19 @@ export function installNativeMcpRuntime(pi: ExtensionAPI): void {
     };
     disposals.set(ctx.sessionManager, { sessionId, dispose: cleanup });
     stop = () => cleanup(false);
-    for (const server of pi.getMcpServers()) statuses.set(server.name, { name: server.name, status: server.config.enabled === false ? "disabled" : "not-connected", disabled: server.config.enabled === false, toolCount: 0 });
-    publish();
+    preferences = sessionMcpPreferences(ctx.sessionManager);
   });
-  pi.on("session_shutdown", () => { stop?.(); stop = undefined; });
+  pi.on("mcp_servers_change", () => { if (context) syncStatuses(); });
+  pi.on("session_shutdown", (event, ctx) => {
+    if (event.reason === "reload") {
+      // The SDK can preserve registered definitions through reload. Hide a
+      // newly disabled server's old definitions before it restores the loadout.
+      const next = sessionMcpPreferences(ctx.sessionManager);
+      for (const tool of hideMcpTool.values()) if (next.get(tool.server) === false) tool.hide();
+    }
+    stop?.();
+    stop = undefined;
+  });
   const createTransport: NonNullable<Options["createTransport"]> = (entry, cwd, authProvider) => {
     const ctx = context;
     if (!ctx) throw new Error("MCP 会话尚未启动。");
@@ -118,6 +150,7 @@ export function installNativeMcpRuntime(pi: ExtensionAPI): void {
     }
     const headers = binding ? {} : Object.fromEntries(Object.entries(entry.config.headers ?? {}).map(([key, value]) => [key, envValue(value)]));
     const request: McpFetch = async (input, init = {}) => {
+      if (binding && isRemotePrompt(ctx.sessionManager)) throw new Error("Haze MCP is not available to remote phone requests.");
       let method: string | undefined;
       try { if (typeof init.body === "string") method = (JSON.parse(init.body) as { method?: string }).method; } catch { /* GET or protocol response */ }
       const protectedCall = method !== undefined && protectedMethods.has(method);
@@ -175,5 +208,21 @@ export function installNativeMcpRuntime(pi: ExtensionAPI): void {
   };
   createCodemodeExtension({ models: false })(pi);
   createToolSearchExtension()(pi);
-  createMcpExtension({ createTransport })(pi);
+  createMcpExtension({
+    createTransport,
+    loadConfig: (ctx) => {
+      const loaded = loadNativeMcpConfig(ctx.cwd, ctx.isProjectTrusted());
+      configured = loaded.servers.map((entry) => ({ ...entry, config: applyPreference(entry.name, entry.config) }));
+      syncStatuses();
+      return { ...loaded, servers: configured };
+    },
+  })({
+    ...pi,
+    getMcpServers: registeredServers,
+    registerTool(tool) {
+      pi.registerTool(tool);
+      const server = tool.namespace?.aliases?.[0];
+      if (server) hideMcpTool.set(tool.name, { server, hide: () => pi.registerTool({ ...tool, exposure: "hidden" }) });
+    },
+  });
 }

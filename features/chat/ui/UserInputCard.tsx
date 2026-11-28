@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { UserInputQuestion, UserInputResponse } from "@/features/chat/shared/user-input";
 import { useI18n } from "@/hooks/useI18n";
 import { Input } from "@/components/ui/input";
@@ -57,6 +57,10 @@ function responseFor(question: UserInputQuestion, draft: QuestionDraft): UserInp
 function answerLabel(question: UserInputQuestion, skippedLabel: string): string {
   if (!question.answer) return "";
   return question.answer.skipped ? skippedLabel : question.answer.text;
+}
+
+export function UserInputCardFrame({ label, children }: { label: string; children: ReactNode }) {
+  return <section aria-label={label} className="my-3 min-w-0 w-full max-w-none overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] shadow-[0_12px_32px_rgba(30,30,25,0.09)] [overflow-wrap:anywhere]">{children}</section>;
 }
 
 export function UserInputCard({ questions, onAnswer, readOnly = false, title }: Props) {
@@ -147,7 +151,7 @@ export function UserInputCard({ questions, onAnswer, readOnly = false, title }: 
   const skip = () => { if (!submitting) advance({ optionIds: [], customAnswer: "", skipped: true }); };
 
   return (
-    <section aria-label={`${title ?? t("clarification.title")}: ${activeQuestion?.title ?? ""}`} className="my-3 min-w-0 w-full max-w-none overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] shadow-[0_12px_32px_rgba(30,30,25,0.09)] [overflow-wrap:anywhere]">
+    <UserInputCardFrame label={`${title ?? t("clarification.title")}: ${activeQuestion?.title ?? ""}`}>
       <div className="min-w-0 p-3.5 sm:p-4">
         <div className="overflow-hidden" style={{ height: viewportHeight, transition: animate ? `height ${SLIDE}` : undefined }} aria-live="polite">
           <div ref={trackRef} className="relative min-w-0" style={{ display: "flex", flexDirection: "column", gap: 24, transform: `translate3d(0, ${-trackOffset}px, 0)`, transition: animate ? `transform ${SLIDE}` : undefined, willChange: "transform" }}>
@@ -192,6 +196,6 @@ export function UserInputCard({ questions, onAnswer, readOnly = false, title }: 
           <button type="button" disabled={!isAnswered(activeDraft) || submitting} onClick={() => advance()} className="whitespace-nowrap rounded-full bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold leading-5 text-white transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45">{last ? t("clarification.submitAnswers") : t("clarification.continueQuestion")}</button>
         </div>
       </div>
-    </section>
+    </UserInputCardFrame>
   );
 }

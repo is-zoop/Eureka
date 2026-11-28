@@ -16,10 +16,11 @@ const auth = await jiti.import("../../lib/auth/runtime-session.ts");
 const registry = await jiti.import("../../server/extensions/haze-registry.ts");
 const { parsePluginArchive } = await jiti.import("../../server/extensions/haze-plugin-package.ts");
 const { pluginMcpName } = await jiti.import("../../server/extensions/haze-plugin-resources.ts");
-const { ClarificationRuntime } = await jiti.import("../../server/agent/clarification-runtime.ts");
+const { ClarificationRuntime, clarificationRuntime } = await jiti.import("../../server/agent/clarification-runtime.ts");
 const { EUREKA_PROMPT_POLICY_EXTENSION, setSessionPromptSuppressed } = await jiti.import("../../server/agent/session-prompt-policy.ts");
 const { installMcpStatusRuntime, getMcpRuntime } = await jiti.import("../../server/mcp/mcp-runtime.ts");
 const { installPluginBrowserHandoff } = await jiti.import("../../server/extensions/plugin-browser.ts");
+const { trackRemotePrompt, withRemoteAction } = await jiti.import("../../features/remote-access/server/action-scope.ts");
 
 async function fixture(t, options = {}) {
   const root = await mkdtemp(join(tmpdir(), "eureka-native-haze-"));
@@ -133,6 +134,23 @@ test("native Haze MCP refreshes OAuth, rotates the personal key per request and 
   assert.doesNotMatch(JSON.stringify(f.session.sessionManager.getEntries()), /fixture-personal|fixture-refresh|fixture-access/);
 });
 
+test("a phone prompt cannot use the desktop Haze transport and the next desktop prompt can", async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.run()).isError, false);
+  const calls = f.state.calls.length;
+  const credentials = f.state.credentials;
+  const finish = withRemoteAction(() => {}, () => trackRemotePrompt(f.session.sessionManager));
+  try {
+    assert.equal((await f.run()).isError, true);
+    assert.equal(f.state.calls.length, calls);
+    assert.equal(f.state.credentials, credentials);
+  } finally {
+    finish();
+  }
+  assert.equal((await f.run()).isError, false);
+  assert.equal(f.state.calls.length, calls + 1);
+});
+
 test("managed Haze MCP deferred exposure uses native search and retains per-request credential authorization", async t => {
   const f = await fixture(t, { exposure: "deferred" });
   const result = await f.run("tool_search", { query: "standalone echo" });
@@ -240,6 +258,68 @@ test("new settings configurations are consumed by the native SDK and reference c
   const config = JSON.parse(await readFile(configured.configPath, "utf8"));
   assert.equal(config.mcpServers.manual_fixture.enabled, false);
   assert.equal(config.mcpServers.manual_fixture.disabled, undefined);
+});
+
+test("a chat switch changes one native server without changing its saved config or another chat", async (t) => {
+  const f = await fixture(t, { manual: true });
+  const { AgentSessionWrapper } = await jiti.import("../../server/agent/rpc-manager.ts");
+  const { sessionMcpPreferences } = await jiti.import("../../server/mcp/session-mcp.ts");
+  await f.run("mcp__manual_fixture__echo");
+  const wrapper = new AgentSessionWrapper(f.session);
+  clarificationRuntime(f.session.sessionManager).task = f.controller.task;
+  t.after(() => wrapper.destroy());
+  const configPath = join(f.root, "mcp.json");
+  const originalConfig = await readFile(configPath, "utf8");
+  const disabled = await wrapper.send({ type: "set_session_mcp", name: "manual_fixture", enabled: false });
+  assert.equal(disabled.status.servers.find(({ name }) => name === "manual_fixture").state, "disabled");
+  assert.equal(f.session.getActiveToolNames().includes("mcp__manual_fixture__echo"), false);
+  const callsBefore = f.state.calls.length;
+  assert.equal((await f.run("mcp__manual_fixture__echo")).isError, true);
+  assert.equal(f.state.calls.length, callsBefore);
+  assert.equal((await f.run()).isError, false);
+
+  const enabled = await wrapper.send({ type: "set_session_mcp", name: "manual_fixture", enabled: true });
+  assert.equal(enabled.status.servers.find(({ name }) => name === "manual_fixture").disabled, false);
+  assert.equal((await f.run("mcp__manual_fixture__echo")).isError, false);
+
+  const registered = await wrapper.send({ type: "set_session_mcp", name: f.serverName, enabled: false });
+  assert.equal(registered.status.servers.find(({ name }) => name === f.serverName).state, "disabled");
+  assert.equal((await f.run("mcp__manual_fixture__echo")).isError, false);
+  assert.equal(await readFile(configPath, "utf8"), originalConfig);
+  assert.equal(sessionMcpPreferences(f.session.sessionManager).get(f.serverName), false);
+  assert.equal(sessionMcpPreferences({
+    getEntries: () => f.session.sessionManager.getEntries(),
+    getSessionId: () => "another-chat",
+  }).size, 0);
+});
+
+test("a dormant chat reads configured MCP names and applies its saved preference without connecting", async (t) => {
+  const f = await fixture(t, { manual: true });
+  await f.run("mcp__manual_fixture__echo");
+  await f.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+  f.state.skipShutdown = true;
+  const { listDormantSessionMcpServers } = await jiti.import("../../server/mcp/mcp-inventory.ts");
+  const { cacheSessionPath, invalidateSessionPathCache } = await jiti.import("../../features/sessions/server/session-reader.ts");
+  const id = f.session.sessionId;
+  const path = join(f.root, "dormant-fixture.jsonl");
+  const header = JSON.stringify(f.session.sessionManager.getHeader());
+  await writeFile(path, header + "\n");
+  cacheSessionPath(id, path);
+  t.after(() => invalidateSessionPathCache(id));
+  const requests = f.state.requests.length;
+  assert.deepEqual(await listDormantSessionMcpServers(id), [
+    { name: "manual_fixture", label: "manual_fixture", enabled: true },
+    { name: f.serverName, label: "Atlas", enabled: true },
+  ]);
+
+  const preference = JSON.stringify({ type: "custom", customType: "eureka_session_mcp", data: { sessionId: id, name: "manual_fixture", enabled: false } });
+  await writeFile(path, header + "\n" + preference + "\n");
+  assert.deepEqual(await listDormantSessionMcpServers(id), [
+    { name: "manual_fixture", label: "manual_fixture", enabled: false },
+    { name: f.serverName, label: "Atlas", enabled: true },
+  ]);
+  assert.equal(f.state.requests.length, requests);
+  assert.equal(getMcpRuntime(id), null);
 });
 
 test("direct wrapper destruction closes native transports and clears the original identity after a fork changes the id", async (t) => {

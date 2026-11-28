@@ -80,17 +80,14 @@ test("renders widgets and status text in one footer", () => {
   assert.match(html, /connected/);
 });
 
-test("only the MCP footer entry opens session status while other extensions stay ordinary text", () => {
-  const html = renderStatusBar({ sessionId: "session-a", statuses: [
+test("filters legacy MCP status from the footer while preserving other extension text", () => {
+  const html = renderStatusBar({ statuses: [
     { key: "mcp", text: "MCP: 1 server enabled" },
     { key: "other", text: "Other extension" },
   ] });
-  assert.match(html, /<button[^>]+aria-label="View current session MCP status"/);
-  assert.match(html, /MCP: 1 server enabled/);
   assert.match(html, /Other extension/);
-  assert.equal((html.match(/<button/g) ?? []).length, 1);
-  const noSession = renderStatusBar({ statuses: [{ key: "mcp", text: "MCP" }] });
-  assert.match(noSession, /<button[^>]+disabled/);
+  assert.doesNotMatch(html, /MCP: 1 server enabled|<button/);
+  assert.equal(renderStatusBar({ statuses: [{ key: "mcp", text: "MCP" }] }), "");
 });
 
 test("MCP details distinguish enabled, connected, cached and authentication states", () => {
@@ -113,4 +110,22 @@ test("MCP details distinguish enabled, connected, cached and authentication stat
   assert.match(html, /not been synchronized/);
   assert.match(html, /—/);
   assert.doesNotMatch(html, /mcpStatus\./);
+});
+
+test("MCP details keep installed servers visible when their runtime has no snapshot", () => {
+  const configured = [
+    { name: "atlas", label: "Atlas", enabled: true },
+    { name: "off", label: "Disabled fixture", enabled: false },
+  ];
+  const render = (props) => renderToStaticMarkup(React.createElement(
+    I18nProvider, null, React.createElement(McpStatusDetails, { configured, status: null, ...props }),
+  ));
+  assert.match(render({ hasRuntime: true }), /Atlas.*Awaiting connection status.*Disabled fixture.*Disabled/);
+  assert.match(render({ hasRuntime: false }), /Atlas.*Not connected/);
+  const live = render({ hasRuntime: true, status: {
+    sessionId: "session-a", updatedAt: "2026-11-27T00:00:00Z", totalTools: 1,
+    servers: [{ name: "atlas", state: "connected", disabled: false, toolCount: 1 }],
+  } });
+  assert.match(live, /Atlas.*Connected.*Disabled fixture/);
+  assert.equal((live.match(/>Atlas</g) ?? []).length, 1);
 });

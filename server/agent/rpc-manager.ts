@@ -1,5 +1,12 @@
 import { EUREKA_IMAGE_GENERATION_EXTENSION, IMAGE_GENERATION_TOOL } from "./image-generation-extension";
 import { notifyRunningChange } from "./rpc-session-registry";
+import { appendBrowserRecordingTranscript, appendDormantRecordingTranscript, BROWSER_RECORDING_MESSAGE, parseBrowserRecordingTranscript, recordingApiSource, savedRecordingEntries } from "../../features/browser-recording/shared/recording-transcript";
+import { readSessionArchives } from "../../features/sessions/server/session-archives";
+import { recordingReferences, saveRecording } from "../../features/browser-recording/server/recording-store";
+import { CREATE_RECORDING_SKILL, EUREKA_BROWSER_RECORDING_EXTENSION, RECORDING_SCOPED_TOOLS } from "../../features/browser-recording/server/recording-extension";
+import { SAVE_ARCHIVE_SKILL } from "../../features/browser-recording/server/recording-archive-tools";
+import { bindRecordingReplayClient, parseRecordingBrowserTaskReply, parseReplayClientReply } from "../../features/browser-recording/server/recording-replay-client";
+import { RECORDING_REPLAY_CLIENT_PATTERN, replayFailure, replayFailureStageLabels, type RecordingReplayReply } from "../../features/browser-recording/shared/recording-replay-bridge";
 import { buildSessionCompletion, hasSessionCompletionListeners, publishSessionCompletion } from "../../features/sessions/server/session-completions";
 import { creationOwnerFromCwd } from "../../features/automation/authoring/automation-creation-auth";
 import { assertLocalAutomationNamespace } from "../../features/automation/runtime/automation-local-context";
@@ -18,6 +25,8 @@ import { EUREKA_AUTOMATION_INTAKE_EXTENSION } from "../../features/automation/au
 import { AUTOMATION_INTAKE_TOOLS, sameAutomationTask } from "../../features/automation/shared/automation-mode";
 import { activeAutomationTask, bindAutomationTask, changeAutomationTask, localAutomationTask, assertAutomationTaskIdentity, automationQueueGeneration } from "../../features/automation/runtime/automation-mode-store";
 import { creationBinding } from "../../features/automation/authoring/automation-creation";
+import { assertRemoteActionAuthorized, isRemoteAction, trackRemotePrompt, withoutRemoteAction } from "../../features/remote-access/server/action-scope";
+import { remoteCommandOptions } from "../../features/remote-access/server/command-options";
 import { assertCreationIdentity } from "../../features/automation/authoring/automation-creation-runtime";
 import { taskPluginSelection, taskAllowsClarification } from "../../features/chat/shared/composer-plugins";
 import { prepareComposerSelection, bindChatAutomations, stopChatTask, cancelChatInteraction, AUTOMATION_CHAT_TOOL } from "../../features/automation/runtime/automation-chat";
@@ -35,7 +44,8 @@ import { installHazeManagedMcpRuntime } from "../mcp/haze-mcp-runtime";
 import { EUREKA_TASK_PROGRESS_EXTENSION } from "../../features/chat/shared/task-progress";
 import { EUREKA_PROMPT_POLICY_EXTENSION, setSessionPromptSuppressed } from "./session-prompt-policy";
 import { EUREKA_WRITE_DIFF_EXTENSION } from "../../features/files/server/write-diff";
-import { clearMcpRuntime, installMcpStatusRuntime } from "../mcp/mcp-runtime";
+import { clearMcpRuntime, getMcpRuntime, installMcpStatusRuntime } from "../mcp/mcp-runtime";
+import { saveSessionMcpPreference, sessionMcpPreferences } from "../mcp/session-mcp";
 import { randomUUID } from "crypto";
 import { existsSync, realpathSync, writeFileSync } from "fs";
 import { resolve } from "path";
@@ -93,6 +103,7 @@ export interface AgentEvent {
 type EventListener = (event: AgentEvent) => void;
 
 type PendingUiResponse = {
+  acknowledge?: () => boolean;
   resolve: (response: ExtensionUiResponse) => void;
   cancel: () => void;
 };
@@ -498,7 +509,7 @@ function withExtensionTools(session: AgentSessionLike, toolNames: string[]): str
   const extensionToolNames = session
     .getAllTools()
     .map((t) => t.name)
-    .filter((name) => !codingToolNames.has(name) && name !== PLAN_MODE_QUESTION_TOOL && name !== PLAN_MODE_COMPLETE_TOOL && name !== AUTOMATION_CHAT_TOOL && name !== IMAGE_GENERATION_TOOL);
+    .filter((name) => !codingToolNames.has(name) && name !== PLAN_MODE_QUESTION_TOOL && name !== PLAN_MODE_COMPLETE_TOOL && name !== AUTOMATION_CHAT_TOOL && name !== IMAGE_GENERATION_TOOL && !RECORDING_SCOPED_TOOLS.includes(name));
 
   return [...new Set([...toolNames, ...extensionToolNames])];
 }
@@ -649,6 +660,19 @@ export class AgentSessionWrapper {
       }
       if (event.type === "agent_end") {
         invalidateSessionListCache();
+      }
+      if (event.type === "tool_execution_end" && (event.toolName === CREATE_RECORDING_SKILL || event.toolName === SAVE_ARCHIVE_SKILL) && !event.isError) {
+        const name = (event.result as { details?: { savedRecordingSkill?: unknown } } | undefined)?.details?.savedRecordingSkill;
+        if (typeof name === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
+          try {
+            this.inner.resourceLoader.extendResources?.({ skillPaths: [{
+              path: resolve(this.cwd, ".agents", "skills", name, "SKILL.md"),
+              metadata: { source: "project", scope: "project", origin: "top-level" },
+            }] });
+          } catch (error) {
+            console.warn("[pi-web] Could not refresh saved recording Skill:", error instanceof Error ? error.message : String(error));
+          }
+        }
       }
       if (IDLE_RESET_EVENT_TYPES.has(event.type)) this.resetIdleTimer();
       this.emit(event.type === "queue_update" ? { ...event, steering: [...(event.steering as string[] ?? []), ...this.queuedInput("steer")], followUp: [...(event.followUp as string[] ?? []), ...this.queuedInput("followUp")] } : event);
@@ -1002,13 +1026,14 @@ export class AgentSessionWrapper {
     const creation=creationBinding(this.inner.sessionManager.getEntries());
     if(creation){
       assertCreationIdentity(creation);
-      if (["prompt", "steer", "follow_up", "execute_plan", "answer_clarification", "retry_clarification"].includes(String(command.type))) throw new Error("旧版创建会话仅供查看，请在首页普通对话选择自动化命令。");
-      if(["bash","execute_bash","set_tools","set_plan_mode","execute_plan","fork"].includes(String(command.type)))throw new Error("自动化创建会话使用固定能力，请在普通会话中使用代码或规划功能。");
+      if (["prompt", "steer", "follow_up", "execute_plan", "answer_clarification", "retry_clarification", "append_browser_recording"].includes(String(command.type))) throw new Error("旧版创建会话仅供查看，请在首页普通对话选择自动化命令。");
+      if(["bash","execute_bash","set_tools","set_session_mcp","set_plan_mode","execute_plan","fork"].includes(String(command.type)))throw new Error("自动化创建会话使用固定能力，请在普通会话中使用代码或规划功能。");
     }
     this.resetIdleTimer();
     const type = command.type as string;
     if (this.shouldWaitForExtensions(type)) await this.waitForExtensionsBound();
     assertDesktopUpdateIdle();
+    assertRemoteActionAuthorized();
 
     if (type === "prompt" || type === "steer" || type === "follow_up") {
       const imageError = validateAgentImages(command.images);
@@ -1016,6 +1041,35 @@ export class AgentSessionWrapper {
     }
 
     switch (type) {
+      case "append_browser_recording": {
+        const transcript = parseBrowserRecordingTranscript(command);
+        const releaseAdmission = await this.acquirePromptAdmission();
+        try {
+          if (transcript.request !== undefined && (this.pendingPromptCount > 0 || this.isRunning())) {
+            throw new Error("请等待当前会话结束后再发送网页录制指令。");
+          }
+          const recordingId = command.recording === undefined ? undefined : await saveRecording(this.inner.sessionManager, command.recording);
+          const references = recordingReferences(this.inner.sessionManager);
+          let recordingEntryId: string | undefined;
+          let requestEntryId: string | undefined;
+          if (!recordingId || !references.includes(recordingId)) {
+            const source = recordingApiSource((command.recording as { apiSource?: unknown } | null | undefined)?.apiSource);
+            const previousLeaf = this.inner.sessionManager.getLeafId();
+            requestEntryId = await appendBrowserRecordingTranscript(this.inner, transcript, recordingId, source && references.includes(source.id) ? source : undefined);
+            const entry = this.inner.sessionManager.getLeafEntry();
+            if (entry?.id !== previousLeaf && entry?.type === "custom_message" && entry.customType === BROWSER_RECORDING_MESSAGE) {
+              recordingEntryId = entry.id;
+            }
+          }
+          const path = this.inner.sessionManager.getSessionFile();
+          if (path && existsSync(path)) cacheSessionPath(this.inner.sessionId, path);
+          invalidateSessionListCache();
+          return { path: path ?? "", ...(requestEntryId ? { entries: savedRecordingEntries(this.inner.sessionManager, [requestEntryId, recordingEntryId]) } : {}),
+            ...(recordingEntryId ? { recordingEntryId, recordingId } : {}) };
+        } finally {
+          releaseAdmission();
+        }
+      }
       case "prompt":
       case "execute_plan": {
         const isPlanExecution = type === "execute_plan";
@@ -1055,7 +1109,16 @@ export class AgentSessionWrapper {
             : command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
           const skills = this.inner.resourceLoader.getSkills().skills;
           const selectedPlugins = isPlanExecution || automationTask ? [] : continuation?.task.plugins ?? taskPluginSelection(this.cwd, this.sessionId, command.selectedPlugins, skills, String(command.message ?? ""));
+          const remoteCommand = isRemoteAction() ? /^\/([^\s]+)/.exec(String(command.message ?? ""))?.[1] : undefined;
+          const assertRemoteCommand = () => {
+            if (remoteCommand && (selectedPlugins.length || !remoteCommandOptions(this.getCommandSnapshot().commands).some(item => item.name === remoteCommand))) {
+              throw new Error("Command is unavailable in the remote workspace");
+            }
+          };
+          assertRemoteCommand();
           const selection = isPlanExecution ? { message: PLAN_EXECUTION_TRIGGER, automations: [] } : await prepareComposerSelection(this.cwd, this.inner.sessionId, selectedPlugins, this.inner.resourceLoader.getSkills().skills, command.message as string);
+          assertRemoteActionAuthorized();
+          assertRemoteCommand();
           const promptMessage = selection.message;
           if (this.isRunning()) {
             if (!command.streamingBehavior || continuation) throw new Error("请等待当前运行结束");
@@ -1091,6 +1154,9 @@ export class AgentSessionWrapper {
           let preflightAccepted = false;
           let preflightSettled = false;
           let promptSettled = false;
+          let clearRemotePrompt: (() => void) | undefined;
+          let clearRecordingReplayClient: (() => void) | undefined;
+          let recordingReplayClientId: string | undefined;
           let acceptPreflight!: () => void;
           let rejectPreflight!: (error: unknown) => void;
           const preflight = new Promise<void>((resolve, reject) => {
@@ -1109,6 +1175,8 @@ export class AgentSessionWrapper {
           const finishPrompt = () => {
             if (promptSettled) return;
             promptSettled = true;
+            clearRemotePrompt?.();
+            clearRecordingReplayClient?.();
             restoreAutomationTools?.();
             this.pendingPromptCount = Math.max(0, this.pendingPromptCount - 1);
             this.resetIdleTimer();
@@ -1127,6 +1195,44 @@ export class AgentSessionWrapper {
               abortedPlanExecutionManagers.delete(manager);
               planExecutionEntryOffsets.set(manager, this.planExecutionEntryOffset);
               planExecutionTurnCounts.set(manager, 0);
+            }
+            clearRemotePrompt = trackRemotePrompt(this.inner.sessionManager);
+            const clientId = command.recordingReplayClient;
+            if (!automationTask && !isPlanExecution && !continuation && !isRemoteAction() && typeof clientId === "string" && RECORDING_REPLAY_CLIENT_PATTERN.test(clientId)) {
+              recordingReplayClientId = clientId;
+              clearRecordingReplayClient = bindRecordingReplayClient(this.inner.sessionManager, {
+                prompt: String(command.message ?? ""),
+                confirmReadonly: (message, signal) => this.requestExtensionUi(
+                  { method: "confirm", presentation: "clarification", title: "确认只读查询", message },
+                  false, response => "confirmed" in response && response.confirmed, 90_000, signal,
+                ),
+                dispatch: (request, signal) => this.requestExtensionUi<RecordingReplayReply>(
+                  { method: "recordingApiReplay", clientId, request },
+                  { error: "桌面端已接到回放任务，但没有交回结果。请检查侧栏状态。" },
+                  response => "value" in response ? parseReplayClientReply(response.value) : { error: "API 回放已取消。" },
+                  120_000, signal,
+                  { timeout: 15_000, value: { error: "未收到桌面端接收回放任务的确认。请回到发起查询的会话再试。", failure: replayFailure("browser") } },
+                ),
+                browser: (request, signal) => this.requestExtensionUi(
+                  { method: "recordingApiReplay", clientId, request },
+                  { error: "未收到桌面录制结果。" } as ReturnType<typeof parseRecordingBrowserTaskReply>,
+                  response => "value" in response ? parseRecordingBrowserTaskReply(response.value) : { error: "桌面操作已取消。" },
+                  120_000, signal,
+                  { timeout: 45_000, value: { error: "未收到桌面端接收录制任务的确认。可以在对话中重新发送录制指令。" } },
+                ),
+                archiveSaved: async (id, reply, source, failed) => {
+                  await appendBrowserRecordingTranscript(this.inner, { request: undefined, reply }, id, source, failed, true);
+                },
+                saved: async (id, source, failure) => {
+                  const reply = failure ? [
+                    `API 回放未完成。失败阶段为${replayFailureStageLabels[failure.stage]}。`,
+                    failure.status !== null ? `实际返回 HTTP ${failure.status}。` : failure.dispatched === false ? "请求尚未发送。" : "未取得 HTTP 状态码。",
+                    failure.location ? `脱敏后的跳转地址为 \`${failure.location}\`。` : failure.stage === "redirect" ? "未取得可用的跳转地址。" : "",
+                    "诊断记录已保存。",
+                  ].filter(Boolean).join(" ") : "本次 API 请求与响应已保存。";
+                  await appendBrowserRecordingTranscript(this.inner, { request: undefined, reply }, id, source, Boolean(failure));
+                },
+              });
             }
             prompt = this.inner.prompt(promptMessage, {
               ...(promptImages?.length ? { images: promptImages } : {}),
@@ -1163,8 +1269,8 @@ export class AgentSessionWrapper {
             const lastAssistant = [...this.inner.sessionManager.getEntries().slice(runEntryOffset)].reverse().find((entry) => entry.type === "message" && entry.message.role === "assistant") as SessionMessageEntry | undefined;
             const assistant = lastAssistant?.message as { stopReason?: string; errorMessage?: string } | undefined;
             this.finishClarificationTask(continuation?.id, assistant && ["error", "aborted"].includes(assistant.stopReason ?? "") ? assistant.errorMessage ?? "继续执行已中断，回答已保存，可重试继续。" : undefined);
-            this.emit({ type: "prompt_done" });
-            void this.pumpInputQueue();
+            this.emit({ type: "prompt_done", ...(recordingReplayClientId ? { recordingReplayClient: recordingReplayClientId } : {}) });
+            void withoutRemoteAction(() => this.pumpInputQueue());
           }, (error) => {
             rejectPreflight(error);
             finishPrompt();
@@ -1181,9 +1287,9 @@ export class AgentSessionWrapper {
                 type: "prompt_error",
                 errorMessage: error instanceof Error ? error.message : String(error),
               });
-              this.emit({ type: "prompt_done" });
+              this.emit({ type: "prompt_done", ...(recordingReplayClientId ? { recordingReplayClient: recordingReplayClientId } : {}) });
             }
-            void this.pumpInputQueue();
+            void withoutRemoteAction(() => this.pumpInputQueue());
           }).catch((error) => {
             console.error(
               "[pi-web] prompt completion handler failed:",
@@ -1458,6 +1564,7 @@ export class AgentSessionWrapper {
           model = this.inner.modelRuntime.getModel(provider, modelId);
         }
         if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
+        assertRemoteActionAuthorized();
         await this.inner.setModel(model);
         invalidateModelsCache();
         invalidateSessionListCache();
@@ -1604,20 +1711,56 @@ export class AgentSessionWrapper {
         return null;
       }
 
+      case "set_session_mcp":
       case "reload": {
-        if(this.isRunning())throw new Error("会话仍在运行，请等待完成后再重新加载扩展；原任务继续执行。");
-        await this.waitForExtensionsBound();
-        this.extensionStatuses.clear();
-        this.resetExtensionWidgetsForReload();
-        this.syncProjectTrust();
-        await this.inner.reload();
-        if (typeof this.inner.bindExtensions !== "function") {
-          this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
+        const releaseAdmission = await this.acquirePromptAdmission();
+        let undoPreference: (() => void) | undefined;
+        let disabledMcpTools: ReadonlySet<string> = new Set();
+        try {
+          await this.waitForExtensionsBound();
+          if (!this.isAlive()) throw new Error("会话已关闭，请重新打开。");
+          if (this.isRunning()) throw new Error("会话仍在运行，请等待完成后再重新加载扩展。");
+          if (type === "set_session_mcp") {
+            const { name, enabled } = command;
+            const status = getMcpRuntime(this.sessionId);
+            const server = status?.servers.find((item) => item.name === name);
+            if (typeof name !== "string" || typeof enabled !== "boolean" || !server) throw new Error("当前会话中找不到这个 MCP。");
+            if (enabled === !(server.disabled || server.state === "disabled")) return { status };
+            const manager = this.inner.sessionManager;
+            const previous = sessionMcpPreferences(manager).get(name);
+            if (!enabled) {
+              disabledMcpTools = new Set(this.inner.getAllTools()
+                .filter((tool) => tool.namespace?.aliases?.includes(name))
+                .map((tool) => tool.name));
+            }
+            saveSessionMcpPreference(manager, name, enabled);
+            undoPreference = () => saveSessionMcpPreference(manager, name, previous ?? null);
+          }
+          this.extensionStatuses.clear();
+          this.resetExtensionWidgetsForReload();
+          this.syncProjectTrust();
+          await this.inner.reload();
+          if (typeof this.inner.bindExtensions !== "function") {
+            this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
+          }
+          this.applyForcedEmptySystemPrompt();
+          invalidateModelsCache();
+          this.applyPlanModeRuntime();
+          if (disabledMcpTools.size) {
+            const active = this.inner.getActiveToolNames();
+            const next = active.filter((name) => !disabledMcpTools.has(name));
+            if (next.length !== active.length) this.inner.setActiveToolsByName(next);
+          }
+          return type === "set_session_mcp" ? { status: getMcpRuntime(this.sessionId) } : { success: true };
+        } catch (error) {
+          if (undoPreference) {
+            try { undoPreference(); }
+            finally { this.destroy(); }
+          }
+          throw error;
+        } finally {
+          releaseAdmission();
         }
-        this.applyForcedEmptySystemPrompt();
-        invalidateModelsCache();
-        this.applyPlanModeRuntime();
-        return { success: true };
       }
 
       case "abort_compaction": {
@@ -1626,8 +1769,7 @@ export class AgentSessionWrapper {
       }
 
       case "extension_ui_response": {
-        this.resolveExtensionUiResponse(command as ExtensionUiResponse);
-        return null;
+        return this.resolveExtensionUiResponse(command as ExtensionUiResponse);
       }
 
       case "extension_ui_input": {
@@ -1724,10 +1866,16 @@ export class AgentSessionWrapper {
     return this.shutdownPromise;
   }
 
-  private resolveExtensionUiResponse(response: ExtensionUiResponse): void {
+  private resolveExtensionUiResponse(response: ExtensionUiResponse): boolean | null {
     const pending = this.pendingUiResponses.get(response.id);
-    if (!pending) return;
-    pending.resolve(response);
+    if ("acknowledged" in response) return response.acknowledged === true && (pending?.acknowledge?.() ?? false);
+    pending?.resolve(response);
+    return null;
+  }
+
+  getPendingRecordingBrowserTask(clientId: string) {
+    if (!RECORDING_REPLAY_CLIENT_PATTERN.test(clientId)) return null;
+    return [...this.pendingUiRequests.values()].find(event => event.method === "recordingApiReplay" && event.clientId === clientId) ?? null;
   }
 
   private getExtensionStatuses(): Array<{ key: string; text: string }> {
@@ -2077,6 +2225,7 @@ export class AgentSessionWrapper {
     parseResponse: (response: ExtensionUiResponse) => T,
     timeout?: number,
     signal?: AbortSignal,
+    receipt?: { timeout: number; value: T },
   ): Promise<T> {
     if (signal?.aborted) return Promise.resolve(defaultValue);
 
@@ -2090,8 +2239,10 @@ export class AgentSessionWrapper {
 
     return new Promise((resolve) => {
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      let receiptTimer: ReturnType<typeof setTimeout> | undefined;
       const cleanup = () => {
         if (timeoutId) clearTimeout(timeoutId);
+        if (receiptTimer) clearTimeout(receiptTimer);
         signal?.removeEventListener("abort", onAbort);
         this.pendingUiRequests.delete(id);
         this.pendingUiResponses.delete(id);
@@ -2105,11 +2256,17 @@ export class AgentSessionWrapper {
       const onAbort = () => settle(defaultValue);
 
       if (timeout) timeoutId = setTimeout(() => settle(defaultValue), timeout);
+      if (receipt) receiptTimer = setTimeout(() => settle(receipt.value), receipt.timeout);
       signal?.addEventListener("abort", onAbort, { once: true });
 
       this.pendingUiRequests.set(id, fullRequest as AgentEvent);
       setHostUiWait(this.inner.sessionManager, id, true);
       this.pendingUiResponses.set(id, {
+        ...(receipt ? { acknowledge: () => {
+          if (receiptTimer) clearTimeout(receiptTimer);
+          receiptTimer = undefined;
+          return true;
+        } } : {}),
         resolve: (response) => settle(parseResponse(response)),
         cancel: () => settle(defaultValue),
       });
@@ -2334,6 +2491,31 @@ export function getRpcSession(sessionId: string): AgentSessionWrapper | undefine
   return session;
 }
 
+/** Recording updates can be written without booting a dormant conversation. */
+export async function appendSessionRecording(sessionId: string, sessionFile: string, command: Record<string, unknown>) {
+  return withDesktopUpdateAdmission(async () => {
+    assertRemoteActionAuthorized();
+    const transcript = parseBrowserRecordingTranscript(command);
+    const manager = SessionManager.open(sessionFile);
+    if (creationBinding(manager.getEntries())) throw new Error("旧版创建会话仅供查看，请在首页普通对话录制网页。");
+    const recordingId = command.recording === undefined ? undefined : await saveRecording(manager, command.recording);
+    const starting = getLocks().get(sessionId);
+    if (starting) await starting;
+    if (readSessionArchives().has(sessionId)) throw new Error("请取消归档后再继续录制。");
+    const existing = getRpcSession(sessionId);
+    if (existing?.isAlive()) return existing.send(command);
+    // Reopen after any asynchronous artifact write. The transcript append below
+    // is synchronous, so startup cannot obtain an older manager between these steps.
+    const current = recordingId || starting ? SessionManager.open(sessionFile) : manager;
+    const references = recordingReferences(current);
+    const source = recordingApiSource((command.recording as { apiSource?: unknown } | undefined)?.apiSource);
+    const entries = recordingId && references.includes(recordingId) ? []
+      : appendDormantRecordingTranscript(current, transcript, recordingId, source && references.includes(source.id) ? source : undefined);
+    invalidateSessionListCache();
+    return { path: sessionFile, entries, recordingEntryId: entries.at(-1)?.id, recordingId };
+  });
+}
+
 /** Permission menus must not boot the agent or discover extensions. */
 export async function sendSessionToolCommand(sessionId: string, sessionFile: string, command: { type: string; toolNames?: unknown }) {
   if (command.type !== "get_tools" && command.type !== "set_tools") throw new Error("Invalid tool command");
@@ -2450,7 +2632,7 @@ export async function startRpcSession(
       cwd: sessionCwd,
       agentDir,
       resourceLoaderOptions: {
-        extensionFactories: creation?[]:[EUREKA_NATIVE_PLAN_EXTENSION, EUREKA_AUTOMATION_INTAKE_EXTENSION, EUREKA_AUTOMATION_CHAT_EXTENSION, installHazeManagedMcpRuntime, installNativeMcpRuntime, installUiWaitRuntime, installPluginBrowserHandoff, EUREKA_MCP_EXTENSION, EUREKA_TASK_PROGRESS_EXTENSION, EUREKA_WRITE_DIFF_EXTENSION, EUREKA_IMAGE_GENERATION_EXTENSION, EUREKA_PROMPT_POLICY_EXTENSION],
+        extensionFactories: creation?[]:[EUREKA_NATIVE_PLAN_EXTENSION, EUREKA_AUTOMATION_INTAKE_EXTENSION, EUREKA_AUTOMATION_CHAT_EXTENSION, installHazeManagedMcpRuntime, installNativeMcpRuntime, installUiWaitRuntime, installPluginBrowserHandoff, EUREKA_MCP_EXTENSION, EUREKA_TASK_PROGRESS_EXTENSION, EUREKA_WRITE_DIFF_EXTENSION, EUREKA_IMAGE_GENERATION_EXTENSION, EUREKA_BROWSER_RECORDING_EXTENSION, EUREKA_PROMPT_POLICY_EXTENSION],
         ...(creation?{noExtensions:true,noSkills:true,noPromptTemplates:true,noContextFiles:true}:{}),
         skillsOverride: (base) => applyOrganizationPluginSkills(sessionCwd, applyHazeProjectSkillOverrides(sessionCwd, base)),
       },
@@ -2487,7 +2669,7 @@ export async function startRpcSession(
       ...(toolsOption !== undefined ? { tools: toolsOption } : {}),
     });
 
-    const persistedPreferences = await persistExplicitStartupPreferences(
+    const persistedPreferences = isRemoteAction() ? null : await persistExplicitStartupPreferences(
       services.settingsManager,
       {
         ...(initialModel ? { model: initialModel } : {}),
@@ -2501,7 +2683,7 @@ export async function startRpcSession(
         supportsThinking: inner.supportsThinking(),
       },
     );
-    if (persistedPreferences.modelDefaultChanged) invalidateModelsCache();
+    if (persistedPreferences?.modelDefaultChanged) invalidateModelsCache();
 
     // If specific tool names were requested (non-empty), set the active tools to the
     // requested builtin coding tools PLUS all extension/package tools, so installed

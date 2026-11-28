@@ -2,6 +2,7 @@
 import { LabelTooltip } from "@/features/workspace/ui/LabelTooltip";
 import { HomeGreeting } from "./HomeGreeting";
 import { ClarificationGroupCard } from "./ClarificationGroupCard";
+import { UserInputCardFrame } from "./UserInputCard";
 import { AutomationAuthoringCard } from "../../automation/ui/AutomationAuthoringCard";
 import { AutomationChatFilePicker } from "../../automation/ui/AutomationChatFilePicker";
 import { useChatAutomations } from "@/features/automation/client/useChatAutomations";
@@ -18,7 +19,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, CustomMessage, ExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/components/content/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/features/chat/shared/terminal-input";
-import { buildTaskPhases, type TaskPhaseSource } from "@/features/chat/shared/task-phases";
+import { buildTaskPhases, isTaskTurnAnchor, type TaskPhaseSource } from "@/features/chat/shared/task-phases";
 import { extractTurnWrittenFiles, type OpenTurnChanges, type WrittenFile } from "@/features/files/shared/turn-written-files";
 import { MessageView } from "./MessageView";
 import { TaskTurnView } from "./TaskTurnView";
@@ -34,6 +35,7 @@ import { ExtensionStatusBar } from "./ExtensionStatusBar";
 import { useI18n } from "@/hooks/useI18n";
 import { useTheme } from "@/features/workspace/client/useTheme";
 import { useAgentSession } from "@/features/chat/client/useAgentSession";
+import { ChatTextRevealContext } from "@/features/chat/client/useTextReveal";
 import { useSessionToolPermissions } from "@/features/chat/client/useSessionToolPermissions";
 import type { SessionToolPermissions } from "@/features/chat/shared/tool-permissions";
 import type { ContextControls } from "@/features/chat/shared/context-details";
@@ -52,10 +54,16 @@ import {
   VISIBLE_PAGE_SIZE,
 } from "@/features/chat/shared/chat-lazy-load";
 
+import { useBrowserRecording } from "@/features/browser-recording/ui/BrowserRecording";
+import { BROWSER_RECORDING_MESSAGE, isRecordingApiReplayResult, RECORDING_ID_PATTERN, type RecordingFileRef } from "@/features/browser-recording/shared/recording-transcript";
+import { generatedImageId } from "./GeneratedImageResult";
+import type { NativeBrowserSpec } from "@/features/workspace/platform/native-browser";
+
 interface Props {
   userName?: string | null;
   automationLaunch?: AutomationLaunchRequest | null;
   onAutomationLaunchHandled?: () => void;
+  browserRecording?: { openBrowser: (spec: NativeBrowserSpec, sessionId: string) => void; closeBrowser: (spec: NativeBrowserSpec) => void; visible: boolean; ready: boolean; readyBrowserId?: string };
   automationCreation?:boolean;
   session: SessionInfo | null;
   sessionRunning?: boolean;
@@ -63,7 +71,8 @@ interface Props {
   newSessionDraftKey: string | null;
   onAgentEnd?: () => void;
   onAttentionNeeded?: (request: BlockingExtensionUiRequest) => void;
-  onSessionCreated?: (session: SessionInfo, sourceDraftKey: string) => void;
+  onSessionCreated?: (session: SessionInfo, sourceDraftKey: string, generateTitle?: boolean) => void;
+  onNewSessionFirstMessage?: (sourceDraftKey: string, message: string | null) => void;
   onSessionForked?: (newSessionId: string) => void;
   modelsRefreshKey?: number;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
@@ -72,6 +81,8 @@ interface Props {
   onSystemPromptLoaderChange?: (loader: (() => Promise<void>) | null) => void;
   onSessionStatsChange?: (stats: SessionStatsInfo | null) => void;
   onOpenFile?: (filePath: string) => void;
+  onPreviewRecording?: (recording: RecordingFileRef) => void;
+  onTaskArtifactsChange?: (artifacts: ChatTaskArtifacts) => void;
   onOpenChanges?: OpenTurnChanges;
   onOpenComposerReference?: (reference: ChatDraftReference) => void;
   /** Playback uses the global preference owned by AppShell, including background tasks. */
@@ -83,6 +94,8 @@ interface Props {
   onToolPermissionsChange?: (sessionId: string, controls: SessionToolPermissions | null) => void;
   onRestoreArchive?: (id: string) => Promise<boolean>;
 }
+
+export type ChatTaskArtifacts = { files: WrittenFile[]; recordings: RecordingFileRef[]; images: string[] };
 
 export interface PlanReviewControls {
   update: (annotations: EurekaPlanAnnotation[], generalNote: string) => Promise<unknown>;
@@ -140,15 +153,6 @@ function groupPlanQuestions(questions: EurekaPlanQuestion[]): EurekaPlanQuestion
   return [...groups.values()];
 }
 
-// A user message normally anchors a turn (user prompt → process → final
-// answer), and the process messages in between get folded into a collapsed
-// Compaction boundaries split a logical user turn into display segments, so
-// markers stay chronological and subsequent tool work still groups normally.
-function isGroupAnchor(message: AgentMessage): boolean {
-  if (message.role === "user") return true;
-  return message.role === "custom" && (message as CustomMessage).customType === "compaction";
-}
-
 function withAssistantBlocks(
   message: AssistantMessage,
   content: AssistantContentBlock[],
@@ -159,7 +163,7 @@ function withAssistantBlocks(
   return next;
 }
 
-export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, newSessionDraftKey, automationLaunch, onAutomationLaunchHandled, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onOpenFile, onOpenChanges, onOpenComposerReference, playDoneSound = () => {}, unlockAudio, onPlanStateChange, onOpenPlanReview, onContentLoadingChange, onToolPermissionsChange, onRestoreArchive, automationCreation=false }: Props) {
+export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, newSessionDraftKey, automationLaunch, onAutomationLaunchHandled, browserRecording, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onNewSessionFirstMessage, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onOpenFile, onPreviewRecording, onTaskArtifactsChange, onOpenChanges, onOpenComposerReference, playDoneSound = () => {}, unlockAudio, onPlanStateChange, onOpenPlanReview, onContentLoadingChange, onToolPermissionsChange, onRestoreArchive, automationCreation=false }: Props) {
   const { t } = useI18n();
   const { isDark } = useTheme();
   const isMobile = useIsMobile();
@@ -182,10 +186,11 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
   const handleEditContent = useCallback((message: UserMessage) => {
     chatInputRef?.current?.replaceMessage(message);
   }, [chatInputRef]);
+  const recordingReplayHandler = useRef<ReturnType<typeof useBrowserRecording>["dispatch"] | null>(null);
 
   const {
-    data, loading, error, historyDisplay, historyHasMore, historyLoading, historyError, loadEarlierHistory, streamState, activeLeafId,
-    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
+    data, loading, error, historyDisplay, historyHasMore, historyLoading, historyError, loadEarlierHistory, streamState, activeLeafId, textReveals,
+    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelsLoading, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages, planMode, clarification, handleClarificationAction, automation,
@@ -193,7 +198,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
     isAutoModelSelection,
     agentPhase,
     isNew,
-    sessionIdRef, messagesEndRef, scrollContainerRef, messageContentRef, followTail,
+    sessionIdRef, messagesEndRef, scrollContainerRef, messageContentRef, followTail, addNotice,
     handleSend, handleAbort, handleFork, handleNavigate, handleModelChange,
     reloadSession,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction,
@@ -202,13 +207,20 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
     handleToolPresetChange, loadToolPermissions, handleThinkingLevelChange, loadSlashCommands,
     handlePlanModeChange, handleSubmitPlan, handlePlanQuestionAnswer, handlePlanReviewUpdate, handleReturnPlanForRevision, handleApprovePlan, handleAbandonPlan,
   } = useAgentSession({
-    session, sessionRunning, newSessionCwd, newSessionDraftKey, automationLaunch, onAutomationLaunchHandled, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked,
-    modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsPanelOpen: openContextPanel,
+    session, sessionRunning, newSessionCwd, newSessionDraftKey, automationLaunch, onAutomationLaunchHandled, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onNewSessionFirstMessage,
+    modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsPanelOpen: openContextPanel, recordingReplayHandler,
   });
   // A normal homepage conversation can inherit an old working directory. Only
   // the persisted legacy binding makes it an archived creation conversation.
   const legacyCreationHistory = data?.sessionId === session?.id && data?.legacyAutomationCreation === true;
   const archived = Boolean(session?.archivedAt);
+  const recordingSessionId = session?.id ?? sessionIdRef.current;
+  const recording = useBrowserRecording({
+    ...browserRecording,
+    sessionId: recordingSessionId,
+    onError: message => addNotice({ type: "error", message }),
+  });
+  recordingReplayHandler.current = browserRecording && !archived && !legacyCreationHistory ? recording.dispatch : null;
   const [restoringArchive, setRestoringArchive] = useState(false);
 
   async function restoreArchive() {
@@ -419,6 +431,32 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
   const isEmptyNew = isNew && messages.length === 0 && !streamState.isStreaming && !sessionBusy;
   const hasStreamingContent = Boolean(streamState.streamingMessage?.content.length);
   const messageCwd = session?.cwd ?? newSessionCwd ?? undefined;
+  useEffect(() => {
+    if (!onTaskArtifactsChange) return;
+    const latestUser = presentationMessages.findLastIndex((message) => message.role === "user");
+    const turn = presentationMessages.slice(latestUser + 1);
+    const content = turn.flatMap((message) => message.role === "assistant" ? message.content : []);
+    const images = new Set<string>();
+    for (const block of content) {
+      if (block.type !== "toolCall") continue;
+      const result = toolResultsMap.get(block.toolCallId);
+      if (!result || result.isError) continue;
+      const id = generatedImageId(block.toolName, result.details);
+      if (id) images.add(id);
+    }
+    const sessionId = session?.id ?? sessionIdRef.current;
+    const recordings = new Set<string>();
+    if (sessionId) for (const message of turn) {
+      if (message.role !== "custom" || message.customType !== BROWSER_RECORDING_MESSAGE) continue;
+      const id = (message.details as { recordingId?: unknown } | undefined)?.recordingId;
+      if (typeof id === "string" && RECORDING_ID_PATTERN.test(id)) recordings.add(id);
+    }
+    onTaskArtifactsChange({
+      files: extractTurnWrittenFiles(content, toolResultsMap, messageCwd),
+      images: [...images],
+      recordings: sessionId ? [...recordings].map((recordingId) => ({ sessionId, recordingId })) : [],
+    });
+  }, [messageCwd, onTaskArtifactsChange, presentationMessages, session?.id, sessionIdRef, toolResultsMap]);
   const availableThinkingLevels = displayModelValue
     ? (modelThinkingLevels[`${displayModelValue.provider}:${displayModelValue.modelId}`] ?? null)
     : null;
@@ -429,6 +467,32 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
   const pendingPlanQuestions = getPendingPlanQuestionGroup(planMode);
 
   const pendingQuestionGroup = blockingClarification(clarification);
+  const recordingAvailable = Boolean(browserRecording && !legacyCreationHistory && !automation.enabled && !planMode.planModeActive);
+  const apiRecordingPrompt = recording.apiPrompt;
+  const readonlyConfirmation = extensionDialog?.method === "confirm" && extensionDialog.presentation === "clarification" ? extensionDialog : null;
+  const recordingQuestionElement = (readonlyConfirmation || apiRecordingPrompt) && !pendingQuestionGroup && !pendingPlanQuestions.length ? (
+    <div style={{ padding: "0 16px 1px", paddingRight: isMobile ? 16 : CHAT_INPUT_RIGHT_PADDING }}>
+      <div style={{ maxWidth: "var(--chat-content-width)", margin: "0 auto" }}>
+        {readonlyConfirmation ? <UserInputCardFrame label={readonlyConfirmation.title}>
+          <div className="px-3.5 py-3 sm:px-4">
+            <div className="text-sm font-semibold">{readonlyConfirmation.title}</div>
+            <p className="mt-1 whitespace-pre-wrap text-[13px] text-[var(--text-muted)]">{readonlyConfirmation.message}</p>
+          </div>
+          <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--border)] px-3.5 py-2.5 sm:px-4">
+            <Button type="button" size="sm" variant="outline" onClick={() => void respondToExtensionUi(readonlyConfirmation, { confirmed: false })}>取消</Button>
+            <Button type="button" size="sm" onClick={() => void respondToExtensionUi(readonlyConfirmation, { confirmed: true })}>确认只读并查询</Button>
+          </div>
+        </UserInputCardFrame> : apiRecordingPrompt ? <UserInputCardFrame label="API 回放">
+          <div className="px-3.5 py-3 text-sm font-semibold sm:px-4" role="status">请在侧栏完成登录，然后继续查询</div>
+          <div className="flex flex-wrap justify-end gap-2 border-t border-[var(--border)] px-3.5 py-2.5 sm:px-4">
+            <Button type="button" size="sm" variant="outline" onClick={apiRecordingPrompt.cancel}>取消</Button>
+            <Button type="button" size="sm" variant="outline" onClick={apiRecordingPrompt.openLogin}>重新打开录制网站</Button>
+            <Button type="button" size="sm" onClick={apiRecordingPrompt.resume}>已登录，继续查询</Button>
+          </div>
+        </UserInputCardFrame> : null}
+      </div>
+    </div>
+  ) : null;
   const automationFileRequest = [...chatAutomations.snapshots.values()].find(snapshot => snapshot.invocation.interaction?.kind === "file" && snapshot.invocation.interaction.groupId === pendingQuestionGroup?.id);
   const planQuestionElement = !legacyCreationHistory && (pendingQuestionGroup || pendingPlanQuestions.length > 0) ? (
     <div style={{ flexShrink: 0, padding: "0 16px 1px", paddingRight: isMobile ? 16 : CHAT_INPUT_RIGHT_PADDING }}>
@@ -441,12 +505,13 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
   const chatInputElement = (
     <ChatInput
       ref={chatInputRef}
-      onSend={handleSend}
+      onSend={(message, images, references, plugins) => void handleSend(message, images, references, plugins)}
       onAbort={automationCreation||automation.enabled?()=>{window.dispatchEvent(new CustomEvent("eureka:automation-pause",{detail:{sessionId:session?.id,taskId:automation.task?.id}}));void handleAbort();}:handleAbort}
       automationMode={automation}
       automationPrompt={isEmptyNew && automation.ready && !automation.error && automation.task?.baseApp && automation.applicationName ? { taskId: automation.task.id, text: t("automation.command.modifyPrefill", { name: automation.applicationName, version: automation.task.baseApp.version }) } : undefined}
       onAutomationRetry={automation.retry}
       onAutomationModeChange={legacyCreationHistory ? undefined : automation.change}
+      browserRecordingAvailable={recordingAvailable}
       onSteer={agentRunning ? handleSteer : undefined}
       onFollowUp={agentRunning ? handleFollowUp : undefined}
       onPromptWithStreamingBehavior={agentRunning ? handlePromptWithStreamingBehavior : undefined}
@@ -457,6 +522,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
       isAutoModelSelection={isAutoModelSelection}
       modelNames={modelNames}
       modelList={modelList}
+      modelsLoading={modelsLoading}
       modelError={modelError}
       modelScopeWarnings={modelScopeWarnings}
       onModelChange={handleModelChange}
@@ -558,7 +624,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
         </div>
       )}
 
-      {!archived && extensionDialog && (
+      {!archived && extensionDialog && !readonlyConfirmation && (
         <ExtensionDialog
           request={extensionDialog}
           onRespond={respondToExtensionUi}
@@ -596,7 +662,6 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
             </div>
             {planQuestionElement}
             {chatInputElement}
-            <ExtensionStatusBar statuses={extensionStatuses} widgets={extensionWidgets} sessionId={session?.id ?? sessionIdRef.current} />
           </div>
         </div>
       ) : (
@@ -605,12 +670,13 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
         <div ref={scrollContainerRef} className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-4 [scrollbar-width:none]">
           <div style={{ minWidth: 0, minHeight: "100%", display: "flex", flexDirection: "column", padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
             <div ref={messageContentRef} style={{ width: "100%", minWidth: 0, maxWidth: "var(--chat-content-width)", margin: "0 auto", flex: "1 0 auto", display: "flex", flexDirection: "column", justifyContent: "flex-start" }}>
+            <ChatTextRevealContext.Provider value={textReveals}>
             {(() => {
               let streamingConsumed = false;
               // Compaction summaries may anchor a live segment after the last user prompt.
               let lastAnchorIdx = -1;
               for (let i = messages.length - 1; i >= 0; i--) {
-                if (!continuationIndices.has(i) && isGroupAnchor(messages[i])) { lastAnchorIdx = i; break; }
+                if (!continuationIndices.has(i) && isTaskTurnAnchor(messages[i])) { lastAnchorIdx = i; break; }
               }
 
               const visibleRefIndexByMessage = new Map<number, number>();
@@ -625,7 +691,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                 messageRefs.current[refIndex] = el;
               };
 
-              const renderMessage = (idx: number, options: { attachRef?: boolean; keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; writtenFiles?: WrittenFile[]; renderPlan?: boolean; isStreaming?: boolean } = {}): ReactNode => {
+              const renderMessage = (idx: number, options: { attachRef?: boolean; keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; writtenFiles?: WrittenFile[]; renderPlan?: boolean; isStreaming?: boolean; sourceBlockIndices?: number[]; replyAppendix?: ReactNode } = {}): ReactNode => {
                 if (continuationIndices.has(idx)) return null;
                 const msg = options.messageOverride ?? messages[idx];
                 const prevAssistantEntryId =
@@ -654,12 +720,15 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                   <MessageView
                     key={`${keyPrefix}-view-${messageKeys[idx]}`}
                     message={msg}
+                    slashCommands={slashCommands}
                     isStreaming={options.isStreaming}
+                    sourceBlockIndices={options.sourceBlockIndices}
                     toolResults={toolResultsMap}
                     runningToolIds={runningToolIds}
                     modelNames={modelNames}
                     cwd={messageCwd}
                     onOpenFile={onOpenFile}
+                    onPreviewRecording={onPreviewRecording}
                     onOpenReference={onOpenComposerReference}
                     entryId={entryIds[idx]}
                     onFork={readOnly || sessionBusy || isNew || !entryIds[idx] || (!historyHasMore && idx === 0 && msg.role === "user") ? undefined : handleFork}
@@ -672,6 +741,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                     sessionId={session?.id ?? sessionIdRef.current ?? undefined}
                     writtenFiles={options.writtenFiles}
                     onOpenChanges={onOpenChanges}
+                    replyAppendix={options.replyAppendix}
                   />
                 );
                 const canSubmitPlan = planMode.planModeActive
@@ -713,7 +783,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                   label: sourcePlanIsCurrent && sourcePlan.phase === "reviewing" ? t("plan.openReview") : t("plan.view"),
                   onClick: () => onOpenPlanReview?.(sourcePlan, planReviewControls, readOnly || !sourcePlanIsCurrent || sourcePlan.phase !== "reviewing"),
                 } : undefined;
-                const content = planMarkdown ? (
+                const content = planMarkdown ? (<>
                   <PlanCard
                     id={sourcePlan?.activePlanId ?? `draft-${entryIds[idx] ?? idx}`}
                     markdown={planMarkdown}
@@ -723,7 +793,8 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                     onOpenFile={onOpenFile}
                     primaryAction={planPrimaryAction}
                   />
-                ) : messageView;
+                  {options.replyAppendix}
+                </>) : messageView;
                 const view = planQuestionGroups.length > 0 ? (
                   <div>
                     {content}
@@ -748,7 +819,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
               let logicalTurnId = "";
               for (let idx = 0; idx < messages.length;) {
                 const msg = messages[idx];
-                if (!isGroupAnchor(msg)) {
+                if (!isTaskTurnAnchor(msg)) {
                   rendered.push(renderMessage(idx));
                   idx += 1;
                   continue;
@@ -757,12 +828,13 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                 const userIdx = idx;
                 if (msg.role === "user") logicalTurnId = messageKeys[idx];
                 let endIdx = userIdx + 1;
-                while (endIdx < messages.length && (continuationIndices.has(endIdx) || !isGroupAnchor(messages[endIdx]))) endIdx += 1;
+                while (endIdx < messages.length && (continuationIndices.has(endIdx) || !isTaskTurnAnchor(messages[endIdx]))) endIdx += 1;
 
                 const isLiveTail = (agentRunning || streamState.isStreaming) && endIdx === messages.length && userIdx === lastAnchorIdx;
                 if (isLiveTail) streamingConsumed = true;
                 const assistantIndices: number[] = [];
                 const extraIndices: number[] = [];
+                const replayResultIndices: number[] = [];
                 const sources: TaskPhaseSource[] = [];
                 for (let sourceIdx = userIdx + 1; sourceIdx < endIdx; sourceIdx++) {
                   if (continuationIndices.has(sourceIdx)) continue;
@@ -770,6 +842,8 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                   if (sourceMessage.role === "assistant") {
                     assistantIndices.push(sourceIdx);
                     sources.push({ message: sourceMessage as AssistantMessage, messageIndex: sourceIdx, entryId: entryIds[sourceIdx] });
+                  } else if (isRecordingApiReplayResult(sourceMessage)) {
+                    replayResultIndices.push(sourceIdx);
                   } else if (sourceMessage.role !== "toolResult") {
                     extraIndices.push(sourceIdx);
                   }
@@ -836,12 +910,14 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                 }
                 const turnContent = sources.flatMap((source) => source.message.content ?? []);
                 const writtenFiles = extractTurnWrittenFiles(turnContent, toolResultsMap, messageCwd);
+                const replayResults = isLiveTail ? [] : replayResultIndices.map(sourceIdx => renderMessage(sourceIdx));
                 if (turn.answerSource) {
                   const finalAssistant = turn.answerSource.message;
                   const finalAnswer = withAssistantBlocks(finalAssistant, turn.answerBlockIndices.map((blockIndex) => finalAssistant.content[blockIndex]));
                   rendered.push(renderMessage(turn.answerSource.messageIndex, {
                     messageOverride: finalAnswer, writtenFiles, isStreaming: turn.answerSource.isStreaming,
-                    keyPrefix: "final-answer",
+                    sourceBlockIndices: turn.answerBlockIndices,
+                    keyPrefix: "final-answer", replyAppendix: replayResults.length ? replayResults : undefined,
                   }));
                 } else if (writtenFiles.length > 0) {
                   rendered.push(
@@ -850,6 +926,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                     </div>,
                   );
                 }
+                if (!turn.answerSource) rendered.push(...replayResults);
                 idx = endIdx;
               }
               const { startIndex, hasMore } = getVisibleRenderWindow(rendered.length, visibleCount);
@@ -872,6 +949,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                 </>
               );
             })()}
+            </ChatTextRevealContext.Provider>
             {bashRunning && !pendingBash && (
               <div className="py-2 text-[13px] text-text-muted">
                 <AgentActivityStatus phase={{ kind: "running_command" }} />
@@ -910,13 +988,17 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
 
       <div className="relative">
         {!archived && <>
+          {recordingQuestionElement}
           {planQuestionElement}
           {chatInputElement}
-          <ExtensionStatusBar statuses={extensionStatuses} widgets={extensionWidgets} sessionId={session?.id ?? sessionIdRef.current} />
         </>}
       </div>
       </>
       )}
+      {!archived && <ExtensionStatusBar
+        statuses={extensionStatuses}
+        widgets={extensionWidgets}
+      />}
     </div>
   );
 }

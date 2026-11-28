@@ -173,6 +173,12 @@ export interface McpRuntimeStatus {
   disabledCount?: number;
 }
 
+export interface McpConfiguredServer {
+  name: string;
+  label: string;
+  enabled: boolean;
+}
+
 export interface McpServersResponse {
   scope: McpConfigScope;
   configPath: string;

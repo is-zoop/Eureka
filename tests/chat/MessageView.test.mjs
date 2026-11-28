@@ -12,6 +12,8 @@ const { MessageView, ProcessBlockView, replaceUserMessageText, formatPlanComplet
 const { observeThinkingEvent, rememberThinkingDuration } = await jiti.import("@/features/chat/shared/thinking-timing");
 const { observeThinkingPreviewEvent, rememberMessageThinkingPreviews } = await jiti.import("@/features/chat/shared/thinking-preview-cache");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+const { ChatTextRevealContext } = await jiti.import("@/features/chat/client/useTextReveal");
+const { ChatTextReveals } = await jiti.import("@/features/chat/shared/stream-reveal");
 const { ClarificationGroupCard } = await jiti.import("../../features/chat/ui/ClarificationGroupCard.tsx");
 const { clarificationToolResult } = await jiti.import("@/features/chat/shared/clarification-display");
 
@@ -24,6 +26,88 @@ function renderMessage(message, props = {}) {
     ),
   );
 }
+
+test("recording instructions stay out of the chat and execution details", () => {
+  const hidden = renderMessage({ role: "custom", customType: "eureka-browser-recording-instructions",
+    display: false, content: "Internal recording instructions", timestamp: 1793059200000 });
+  assert.doesNotMatch(hidden, /Internal recording instructions|eureka-browser-recording-instructions/);
+  const summary = renderMessage({ role: "custom", customType: "eureka-browser-recording",
+    display: true, content: "录制完成", timestamp: 1793059200000 });
+  assert.match(summary, /录制完成/);
+});
+
+test("submitted recording commands retain the composer label and command arguments", () => {
+  for (const content of ["/record-replay Open https://example.test and record", [{ type: "text", text: "/record-replay Open https://example.test and record" }]]) {
+    const message = renderMessage({ role: "user", content, timestamp: 1793059200000 });
+    assert.match(message, /class="composer-command-chip" data-builtin="true"[^>]*>[\s\S]*?<circle[^>]*r="9"[\s\S]*?Browser Record &amp; Replay/);
+    assert.doesNotMatch(message, /Remove command/);
+    assert.match(message, /Open .*example\.test.* and record/);
+    assert.doesNotMatch(message, /\/record-replay/);
+  }
+  assert.match(renderMessage({ role: "user", content: "/record-replay" }), /Browser Record &amp; Replay/);
+});
+
+test("sent built-in and installed slash commands use their composer labels and preserve the prompt", () => {
+  const builtIn = renderMessage({ role: "user", content: "/compact Keep these notes" });
+  assert.match(builtIn, /class="composer-command-chip" data-builtin="true"[\s\S]*?Compact context[\s\S]*?Keep these notes/);
+  const extension = renderMessage({ role: "user", content: "/custom-command With arguments" }, {
+    slashCommands: [{ name: "custom-command", source: "extension" }],
+  });
+  assert.match(extension, /class="composer-command-chip message-resource-tag message-resource-capability"[\s\S]*?>custom-command<\/span>[\s\S]*?With arguments/);
+  assert.doesNotMatch(extension, /\/custom-command/);
+  assert.doesNotMatch(renderMessage({ role: "user", content: "/usr/local/sdk notes" }), /composer-command-chip/);
+});
+
+test("a saved browser recording provides an in-app JSON file trigger", () => {
+  const html = renderMessage({ role: "custom", customType: "eureka-browser-recording", display: true,
+    details: { recordingId: "00000000-0000-4000-8000-000000000002" },
+    content: "API request and response saved.", timestamp: 1793059200000 },
+  { sessionId: "00000000-0000-4000-8000-000000000001" });
+  assert.match(html, /class="markdown-body recording-receipt py-2"/);
+  assert.match(html, /API request and response saved\.<\/p><\/div> <button[^>]*class="inline [^"]*"[^>]*>Recording JSON<\/button>/);
+});
+
+test("a replay receipt follows the answer inside the reply, before its copy and time row", () => {
+  const timestamp = Date.now();
+  const receipt = React.createElement(MessageView, {
+    message: { role: "custom", customType: "eureka-browser-recording", display: true, content: "API request and response saved.",
+      details: { recordingId: "00000000-0000-4000-8000-000000000002" } },
+    sessionId: "00000000-0000-4000-8000-000000000001",
+  });
+  const html = renderMessage({ role: "assistant", provider: "fixture", model: "Sample model", stopReason: "stop", timestamp,
+    content: [{ type: "text", text: "Lookup complete." }] }, { showTimestamp: true, replyAppendix: receipt });
+  assert.match(html, /Lookup complete\.<\/p>[\s\S]*?API request and response saved\.<\/p>[\s\S]*?Recording JSON<\/button>[\s\S]*?Copy<\/button>[\s\S]*?margin-left:auto/);
+  assert.equal((html.match(/Recording JSON/g) ?? []).length, 1);
+});
+
+test("new recording results fade in batches and reopened history renders the same text immediately", () => {
+  const recordingId = "01234567-89ab-cdef-0123-456789abcdef";
+  const text = [
+    "录制完成，共 1 个步骤。",
+    "1. 填写 toggle\\_input",
+    "| 步骤 | 请求 | 参数 |\n| --- | --- | --- |\n| 1 | GET https://example.test/api/items | page=1 |",
+    "录制 JSON 可查看完整参数。",
+    "候选请求与导航",
+    "| 请求 | 状态码 |\n| --- | --- |\n| GET https://example.test/other | 200 |",
+    "API 复查待确认。",
+  ].join("\n\n");
+  const message = { role: "custom", customType: "eureka-browser-recording", display: true, content: text, details: { recordingId } };
+  const live = new ChatTextReveals();
+  live.observe("recording:" + recordingId);
+  const markup = renderToStaticMarkup(React.createElement(I18nProvider, null,
+    React.createElement(ChatTextRevealContext.Provider, { value: live }, React.createElement(MessageView, { message })),
+  ));
+  assert.ok((markup.match(/class="stream-reveal-batch"/g) ?? []).length > 1);
+  assert.equal((markup.match(/<tr class="stream-reveal-batch"/g) ?? []).length, 4);
+  const body = markup.replace(/<[^>]+>/g, "");
+  assert.match(body, /录制完成，共 1 个步骤。/);
+  assert.match(body, /toggle_input/);
+  assert.match(body, /API 复查待确认。/);
+  assert.match(markup, /href="https:\/\/example\.test\/api\/items"/);
+  const history = renderMessage(message);
+  assert.doesNotMatch(history, /stream-reveal-batch/);
+  assert.equal(history.replace(/<[^>]+>/g, ""), body);
+});
 
 test("compaction is a quiet collapsed separator without rendering its Markdown or file details", () => {
   const html = renderMessage({ role: "custom", customType: "compaction", content: "## PRIVATE_SUMMARY\n\nThis summary is deliberately long.\n\n<read-files>\nsecret-path.txt\n</read-files>",
@@ -169,7 +253,7 @@ function renderTool(toolName, input, { result = true, isError = false, isStreami
   });
 }
 
-test("completed file tools render a compact summary with basename chips and library tooltip triggers", () => {
+test("completed read, edit, and write tools render file icons in their basename chips", () => {
   for (const [tool, input, label] of [
     ["read", { path: "C:\\work\\deployment.md" }, "Read file"],
     ["edit", { path: "/work/deployment.md", oldText: "old", newText: "new" }, "Edit file"],
@@ -177,7 +261,9 @@ test("completed file tools render a compact summary with basename chips and libr
   ]) {
     const html = renderTool(tool, input);
     assert.match(html, /class="tool-activity" data-status="completed"/);
-    assert.match(html, /class="tool-activity-file"[^>]*>deployment\.md<\/span>/);
+    assert.match(html, /class="tool-activity-filename">deployment\.md<\/span>/);
+    const fileIcon = /class="tool-activity-file"><span aria-hidden="true" class="material-file-icon"[^>]*><\/span>/;
+    assert.match(html, fileIcon);
     assert.match(html, new RegExp(label));
     assert.match(html, /class="tool-activity-summary"[^>]*data-slot="tooltip-trigger"/);
     assert.doesNotMatch(html, /title=/);

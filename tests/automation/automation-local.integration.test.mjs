@@ -21,6 +21,7 @@ const {cacheSessionPath,invalidateSessionPathCache}=await jiti.import("../../fea
 const tasksRoute=await jiti.import("../../app/api/automation/tasks/route.ts");
 const authorRoute=await jiti.import("../../app/api/automation/authoring/route.ts");
 const publicationRoute=await jiti.import("../../app/api/automation/apps/[id]/publication/route.ts");
+const iconRoute=await jiti.import("../../app/api/automation/apps/[id]/icon/route.ts");
 const {automationAppAccess}=await jiti.import("../../features/automation/runtime/automation-app-server.ts");
 const {hazeAutomationAccess,DraftIdentityError}=await jiti.import("../../features/automation/runtime/automation-access.ts");
 const {automationTaskOwner,assertAutomationTaskOwner}=await jiti.import("../../features/automation/authoring/automation-task-owner.ts");
@@ -90,6 +91,23 @@ test("cloud publication still requires Haze authentication",async()=>fixture(asy
 }));
 test("legacy namespace discovery rejects junctions outside local data",async()=>fixture(async({root,base})=>{
  const outside=join(root,"outside");await mkdir(outside);const owner="c".repeat(64);await symlink(outside,join(base,"app-data",owner),process.platform==="win32"?"junction":"dir");assert.throws(()=>assertLocalAutomationNamespace(owner,base),/不存在/);
+}));
+
+test("guest composer receives the saved local application icon and can load it", async () => fixture(async ({ base, local, store }) => {
+ const install = await store.install(simplePackage(), 0);
+ const getApp = async () => (await listAutomationComposerApps(base)).find(app => app.automation?.id === install.id);
+ assert.equal((await getApp()).automationIcon, undefined);
+ const icon = { name: "icon.png", type: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aT1sAAAAASUVORK5CYII=" };
+ const edits = { displayName: install.displayName, description: "", categoryId: null, tags: [] };
+ const saved = await store.edit(install.id, install.revision, { ...edits, icon }, []);
+ const { automationIcon } = await getApp();
+ assert.deepEqual(automationIcon, { presentation: { icon: saved.presentation.icon }, identity: { ownerKey: local.ownerKey, runtimeId: local.runtimeId } });
+ const query = new URLSearchParams({ ...automationIcon.identity, v: automationIcon.presentation.icon.digest });
+ const response = await iconRoute.GET(new Request(`http://localhost/api/automation/apps/${install.id}/icon?${query}`, { headers: { host: "localhost" } }), { params: Promise.resolve({ id: install.id }) });
+ assert.equal(response.status, 200);
+ assert.equal(Buffer.from(await response.arrayBuffer()).toString("base64"), icon.data);
+ await store.edit(install.id, saved.revision, { ...edits, icon: null }, []);
+ assert.equal((await getApp()).automationIcon, undefined);
 }));
 
 test("guest conversation tools select and run a local application through the real step protocol",async()=>fixture(async({base,local,store})=>{

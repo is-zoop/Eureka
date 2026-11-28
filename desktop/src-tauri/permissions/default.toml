@@ -9,6 +9,11 @@ description = "Allows only the bundled content view to check, download and expli
 commands.allow = ["desktop_update_state", "desktop_update_check", "desktop_update_download", "desktop_update_install"]
 
 [[permission]]
+identifier = "allow-desktop-remote-access"
+description = "Allows the local content view to manage paired mobile devices."
+commands.allow = ["desktop_remote_access"]
+
+[[permission]]
 identifier = "allow-open-external-url"
 description = "Allows Eureka's local WebView to request opening an HTTP or HTTPS link in the system browser."
 commands.allow = ["open_external_url"]
@@ -16,7 +21,7 @@ commands.allow = ["open_external_url"]
 [[permission]]
 identifier = "allow-desktop-automation-browser"
 description = "Allows only the Eureka content view to manage an isolated native website view."
-commands.allow = ["desktop_automation_browser", "desktop_automation_observe", "desktop_automation_control", "desktop_automation_app", "desktop_automation_accounts", "desktop_automation_credentials"]
+commands.allow = ["desktop_automation_browser", "desktop_automation_observe", "desktop_automation_control", "desktop_automation_app", "desktop_automation_accounts", "desktop_automation_credentials", "desktop_browser_recording"]
 
 [[permission]]
 identifier = "allow-desktop-clipboard-files"
@@ -37,6 +42,11 @@ commands.allow = ["desktop_select_directory"]
 identifier = "allow-desktop-save-file"
 description = "Allows only the Eureka content view to save supplied bytes or stream a local run artifact to a path chosen in the system Save As dialog."
 commands.allow = ["desktop_save_file", "desktop_save_artifact"]
+
+[[permission]]
+identifier = "allow-desktop-file-action"
+description = "Allows the localhost content view to open a file chooser or reveal an authorized file in Explorer."
+commands.allow = ["desktop_file_action"]
 
 [[permission]]
 identifier = "allow-desktop-window-action"

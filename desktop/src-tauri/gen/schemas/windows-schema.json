@@ -201,6 +201,12 @@
           "markdownDescription": "Allows the packaged notification view to report readiness, send replies and dismiss its card."
         },
         {
+          "description": "Allows the localhost content view to open a file chooser or reveal an authorized file in Explorer.",
+          "type": "string",
+          "const": "allow-desktop-file-action",
+          "markdownDescription": "Allows the localhost content view to open a file chooser or reveal an authorized file in Explorer."
+        },
+        {
           "description": "Allows the content view to synchronize menus and recent tray sessions, change view scale/fullscreen, and quit the app.",
           "type": "string",
           "const": "allow-desktop-menu-content",
@@ -211,6 +217,12 @@
           "type": "string",
           "const": "allow-desktop-menu-titlebar",
           "markdownDescription": "Allows the local titlebar to open app menus and dispatch predefined keyboard actions."
+        },
+        {
+          "description": "Allows the local content view to manage paired mobile devices.",
+          "type": "string",
+          "const": "allow-desktop-remote-access",
+          "markdownDescription": "Allows the local content view to manage paired mobile devices."
         },
         {
           "description": "Allows only the Eureka content view to save supplied bytes or stream a local run artifact to a path chosen in the system Save As dialog.",

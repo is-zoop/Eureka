@@ -17,10 +17,11 @@ import { DesktopStartupReady } from "./DesktopStartupReady";
 import type { AutomationAppDetailsRequest } from "../../automation/ui/AutomationAppDetails";
 import { AutomationAuthoringBrowserHost } from "../../automation/ui/AutomationAuthoringBrowserHost";
 import { LabelTooltip } from "./LabelTooltip";
-import { sameNativeBrowser, type NativeBrowserSpec } from "@/features/workspace/platform/native-browser";
+import { isDesktopBrowserHost, sameNativeBrowser, type NativeBrowserSpec } from "@/features/workspace/platform/native-browser";
 import type { AutomationBrowserControls, AutomationTaskState } from "@/features/automation/shared/automation-task-state";
-import type { BrowserEvent } from "@/features/workspace/platform/browser-types";
-import { ChatWindow } from "../../chat/ui/ChatWindow";
+import { WORKSPACE_BROWSER_SESSION_ID, type BrowserEvent } from "@/features/workspace/platform/browser-types";
+import { ChatWindow, type ChatTaskArtifacts } from "../../chat/ui/ChatWindow";
+import { McpStatusPopover } from "../../extensions/ui/McpStatusPopover";
 import type { PlanReviewControls } from "../../chat/ui/ChatWindow";
 import { TabBar, type Tab } from "../../files/ui/TabBar";
 import { openFileTab, saveFileViewerState } from "../../files/ui/file-tab-state";
@@ -77,6 +78,11 @@ import type { ChatInputHandle } from "../../chat/ui/ChatInput";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { FileViewerState } from "@/features/files/shared/file-viewer-state";
 import type { GitDiffMode } from "@/features/files/shared/git-types";
+import { recordingFileName, type RecordingFileRef } from "@/features/browser-recording/shared/recording-transcript";
+import { useWorkspaceBrowser } from "../client/useWorkspaceBrowser";
+import { recentBrowserPage, recentPage, recentsKey, rememberFile, rememberPage, type RecentPage } from "../shared/right-panel-recents";
+import { RightPanelNewTab, type NewTabItem } from "./RightPanelNewTab";
+import { GeneratedImageResult } from "../../chat/ui/GeneratedImageResult";
 
 function DeferredPanelLoading() {
   const { t } = useI18n();
@@ -99,6 +105,7 @@ const TurnChangesPanel = dynamic(() => import("../../files/ui/TurnChangesPanel")
 const TOP_BAR_ICON_BUTTON_SIZE = 36;
 const LANGUAGE_MENU_WIDTH = 176;
 const NAVIGATION_WIDTH = 52;
+const NEW_RIGHT_PANEL_TAB_ID = "new-tab";
 
 type AppHistoryLocation = {
   session: SessionInfo | null;
@@ -140,6 +147,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   // The temporary id distinguishes consecutive fresh composers in one cwd.
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
   const [newSessionDraftId, setNewSessionDraftId] = useState("initial");
+  const [pendingSessionTitle, setPendingSessionTitle] = useState<{ draftKey: string; firstMessage: string } | null>(null);
   const [automationLaunch, setAutomationLaunch] = useState<AutomationLaunchRequest | null>(null);
   const activeNewSessionDraftKeyRef = useRef<string | null>(null);
   const [initialCwdStatus, setInitialCwdStatus] = useState<"idle" | "validating" | "ready" | "error">(
@@ -174,12 +182,14 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   const automationNativeBrowserRef = useRef<NativeBrowserSpec | null>(null);
   automationNativeBrowserRef.current = automationNativeBrowser;
   const [authoringSessionId,setAuthoringSessionId]=useState<string|null>(null);
-  const homeNativeBrowser=mainView==="chat"&&Boolean(automationNativeBrowser?.applicationTaskId||automationNativeBrowser?.applicationRunId)&&authoringSessionId===selectedSession?.id;
+  const recordingBrowser = Boolean(automationNativeBrowser?.sessionId.startsWith("automation:recording:"));
+  const homeNativeBrowser = mainView === "chat" && automationBrowserOpen && (recordingBrowser
+    ? authoringSessionId === (selectedSession?.id ?? null)
+    : Boolean(automationNativeBrowser?.applicationTaskId || automationNativeBrowser?.applicationRunId) && authoringSessionId === selectedSession?.id);
   const [automationTaskState, setAutomationTaskState] = useState<AutomationTaskState>({ phase: "idle" });
   const automationBrowserControls = useRef<AutomationBrowserControls>(null);
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const layoutRightPanelOpen = mainView === "automation"||homeNativeBrowser ? automationBrowserOpen : mainView === "chat" && rightPanelOpen;
-  const [hoveredResizeHandle, setHoveredResizeHandle] = useState<"sidebar" | "right" | null>(null);
   const [mobileToolbarMoreOpen, setMobileToolbarMoreOpen] = useState(false);
   const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
   const [authenticatedUser, setAuthenticatedUser] = useState<SidebarUser | null>(null);
@@ -496,10 +506,19 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     return () => document.removeEventListener("pointerdown", closeOnOutsidePointerDown);
   }, [activeTopPanel]);
 
-  // Right panel — file tabs only
+  // Right panel tabs keep their viewer state when another item is active.
   const [fileTabs, setFileTabs] = useState<Tab[]>([]);
   const [activeFileTabId, setActiveFileTabId] = useState<string | null>(null);
+  const [newTabOpen, setNewTabOpen] = useState(false);
+  const [newTabFocusRequest, setNewTabFocusRequest] = useState(0);
+  const [imageTabs, setImageTabs] = useState<string[]>([]);
+  const webOpenRevision = useRef(0);
+  const [taskArtifacts, setTaskArtifacts] = useState<{ sessionKey: number; items: ChatTaskArtifacts } | null>(null);
   const [revealDirectoryPath, setRevealDirectoryPath] = useState<string | null>(null);
+
+  const handleTaskArtifactsChange = useCallback((items: ChatTaskArtifacts) => {
+    setTaskArtifacts({ sessionKey, items });
+  }, [sessionKey]);
 
   const handleFileViewerStateChange = useCallback((
     tabId: string,
@@ -528,6 +547,13 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
 
   const initialSessionId = initialNavigation.sessionId;
   const [activeCwd, setActiveCwd] = useState<string | null>(null);
+  const launcherCwd = selectedSession?.cwd ?? newSessionCwd ?? activeCwd;
+  const workspaceIdentity = guest ? null : authenticatedUser?.workspaceKey ?? null;
+  const rightPanelHistoryKey = recentsKey(launcherCwd, guest ? "guest" : workspaceIdentity);
+  const rememberConversationPage = useCallback((page: RecentPage) => {
+    rememberPage(rightPanelHistoryKey, page);
+  }, [rightPanelHistoryKey]);
+  const { tabs: webTabs, open: openWebTab, close: closeWebTab } = useWorkspaceBrowser(workspaceIdentity, mainView === "chat" && rightPanelOpen, rightPanelHistoryKey);
   const activeProjectRootRef = useRef<string | null>(null);
   // Suppresses sessionKey bump in handleCwdChange during the initial URL restore
   const suppressCwdBumpRef = useRef(false);
@@ -762,26 +788,48 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
         if (!full) return;
         setSelectedSession((prev) => (
           prev?.id === sessionId
-            ? { ...prev, ...full, transient: full.transient ?? false }
+            ? {
+              ...prev,
+              ...full,
+              transient: full.transient ?? false,
+              name: full.name ?? prev.name,
+              firstMessage: full.firstMessage === "(no messages)" && prev.messageCount > 0
+                ? prev.firstMessage : full.firstMessage,
+            }
             : prev
         ));
       })
       .catch(() => {});
   }, []);
 
-  // Called by ChatWindow when a new session gets its real id from pi
-  const handleSessionCreated = useCallback((session: SessionInfo, sourceDraftKey: string) => {
+  const handleNewSessionFirstMessage = useCallback((sourceDraftKey: string, message: string | null) => {
+    if (activeNewSessionDraftKeyRef.current !== sourceDraftKey) return;
+    setPendingSessionTitle(message === null ? null : { draftKey: sourceDraftKey, firstMessage: message });
+  }, []);
+
+  const closeTopPanel = useCallback(() => setActiveTopPanel(null), []);
+  const handleSessionTitle = useCallback((sessionId: string, title: string) => {
+    setRefreshKey((key) => key + 1);
+    if (activeSessionIdRef.current !== sessionId) return;
+    setSelectedSession((current) => current?.id === sessionId ? { ...current, name: title } : current);
+    setSessionStats((current) => current?.sessionId === sessionId ? { ...current, sessionName: title } : current);
+  }, []);
+  const { autoNameStatus, handleAutoName } = useSessionAutoName(selectedSession?.id, closeTopPanel, handleSessionTitle);
+
+  const handleSessionCreated = useCallback((session: SessionInfo, sourceDraftKey: string, generateTitle?: boolean) => {
     setRefreshKey((k) => k + 1);
+    if (generateTitle) void handleAutoName(session.id, { initial: true });
     if (activeNewSessionDraftKeyRef.current !== sourceDraftKey) return;
     invalidateWorkspaceRestore();
     activeNewSessionDraftKeyRef.current = null;
+    setPendingSessionTitle(null);
     setNewSessionCwd(null);
     setSessionContentLoading(false);
     setSelectedSession(session);
     hydrateSelectedSession(session.id);
     replaceHistoryEntryRef.current = true;
     replaceSessionUrl(session.id);
-  }, [invalidateWorkspaceRestore, hydrateSelectedSession]);
+  }, [invalidateWorkspaceRestore, hydrateSelectedSession, handleAutoName]);
 
   const deliverSessionNotification = useCallback(({
     targetSession,
@@ -845,15 +893,6 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
       tag: `pi-extension-ui:${request.id}`,
     });
   }, [deliverSessionNotification, selectedSession, translate]);
-
-  const closeTopPanel = useCallback(() => setActiveTopPanel(null), []);
-  const handleSessionTitle = useCallback((sessionId: string, title: string) => {
-    setRefreshKey((key) => key + 1);
-    if (activeSessionIdRef.current !== sessionId) return;
-    setSelectedSession((current) => current?.id === sessionId ? { ...current, name: title } : current);
-    setSessionStats((current) => current?.sessionId === sessionId ? { ...current, sessionName: title } : current);
-  }, []);
-  const { autoNameStatus, handleAutoName } = useSessionAutoName(selectedSession?.id, closeTopPanel, handleSessionTitle);
 
   const archiveChanges = useRef(new Set<string>());
   const handleSetSessionArchived = useCallback(async function setSessionArchived(id: string, archived: boolean): Promise<boolean> {
@@ -935,6 +974,15 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     }
   }, [invalidateWorkspaceRestore, selectedSession]);
 
+  const showFileTab = useCallback((tabId: string) => {
+    setActiveFileTabId(tabId);
+    setRightPanelMode("files");
+    setRightPanelOpen(true);
+    if (homeNativeBrowser) setAutomationBrowserOpen(false);
+    // On mobile the file panel is full-screen; close the drawer so it shows.
+    if (isMobile) setSidebarOpen(false);
+  }, [homeNativeBrowser, isMobile]);
+
   const handleOpenFile = useCallback((
     filePath: string,
     fileName: string,
@@ -951,12 +999,41 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
       sourceSessionId,
       tabId,
     }));
-    setActiveFileTabId(tabId);
-    setRightPanelMode("files");
-    setRightPanelOpen(true);
-    // On mobile the file panel is full-screen; close the drawer so it shows.
-    if (isMobile) setSidebarOpen(false);
-  }, [isMobile]);
+    rememberFile(rightPanelHistoryKey, { path: filePath, label: fileName });
+    showFileTab(tabId);
+  }, [rightPanelHistoryKey, showFileTab]);
+
+  const handleOpenWorkspaceFile = useCallback((path: string, label: string) => {
+    setNewTabOpen(false);
+    handleOpenFile(path, label, { sourceSessionId: selectedSession?.id ?? null });
+  }, [handleOpenFile, selectedSession?.id]);
+
+  const handleOpenWorkspacePage = useCallback(async (url: string) => {
+    if (guest) {
+      if (isDesktopBrowserHost()) {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("open_external_url", { url });
+      } else {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+      const page = recentPage(url);
+      if (page) rememberPage(rightPanelHistoryKey, page);
+      return;
+    }
+    const revision = ++webOpenRevision.current;
+    const id = await openWebTab(url);
+    if (!id) throw new Error(translate("rightPanel.webError"));
+    if (webOpenRevision.current !== revision) return;
+    setActiveFileTabId((active) => active === null || active === NEW_RIGHT_PANEL_TAB_ID ? `web:${id}` : active);
+    setNewTabOpen(false);
+  }, [guest, openWebTab, rightPanelHistoryKey, translate]);
+
+  const handlePreviewRecording = useCallback((recording: RecordingFileRef) => {
+    const id = `recording:${recording.sessionId}:${recording.recordingId}`;
+    const label = recordingFileName(recording.recordingId);
+    setFileTabs((tabs) => tabs.some(tab => tab.id === id) ? tabs : [...tabs, { id, label, recording }]);
+    showFileTab(id);
+  }, [showFileTab]);
 
   useEffect(() => {
     if (!extensionPanelOpen || (mainView !== "extensions" && mainView !== "automation")) return;
@@ -1040,11 +1117,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   }, [handleOpenLinkedFile, isMobile, newSessionCwd, selectedSession?.cwd]);
 
   const handleCloseFileTab = useCallback((tabId: string) => {
-    setFileTabs((prev) => {
-      const next = prev.filter((t) => t.id !== tabId);
-      if (next.length === 0) setRightPanelOpen(false);
-      return next;
-    });
+    setFileTabs((prev) => prev.filter((tab) => tab.id !== tabId));
     setActiveFileTabId((cur) => {
       if (cur !== tabId) return cur;
       const remaining = fileTabs.filter((t) => t.id !== tabId);
@@ -1068,22 +1141,35 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     : null;
   const browserSessionId = selectedSession?.id ?? "";
   useEffect(() => {
+    setRightPanelMode((mode) => mode === "browser" ? "files" : mode);
+  }, [browserSessionId]);
+  useEffect(() => {
     if (guest || !browserSessionId) return;
     let lastOpened = 0;
+    let lastVisit: (RecentPage & { tabId: string }) | undefined;
     const source = new EventSource(`/api/browser/events?sessionId=${encodeURIComponent(browserSessionId)}&frames=0`);
     source.onmessage = (message) => {
       const event = JSON.parse(message.data) as BrowserEvent;
       if (event.type !== "state") return;
       const revision = event.state.openRevision ?? 0;
+      if (!event.state.tabs.length && lastOpened) {
+        setRightPanelMode((mode) => mode === "browser" ? "files" : mode);
+      }
       if (event.state.tabs.length && revision > lastOpened) {
         lastOpened = revision;
         setRightPanelMode("browser"); setRightPanelOpen(true);
       }
+      const tab = event.state.tabs.find((item) => item.id === event.state.activeTabId);
+      const page = recentBrowserPage(tab);
+      if (!tab || !page || (lastVisit?.tabId === tab.id && lastVisit.url === page.url && lastVisit.title === page.title)) return;
+      lastVisit = { ...page, tabId: tab.id };
+      rememberConversationPage(page);
     };
     return () => source.close();
-  }, [browserSessionId, guest]);
+  }, [browserSessionId, guest, rememberConversationPage]);
   useLayoutEffect(() => {
     activeNewSessionDraftKeyRef.current = newSessionDraftKey;
+    setPendingSessionTitle((pending) => pending?.draftKey === newSessionDraftKey ? pending : null);
   }, [newSessionDraftKey]);
   useEffect(() => {
     if (!automationLaunch) return;
@@ -1091,6 +1177,8 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     try { sessionStorage.setItem(`eureka:automation-request:${draftKey}`, JSON.stringify(request)); } catch {}
   }, [automationLaunch]);
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
+  const titleSource = selectedSession ?? (pendingSessionTitle?.draftKey === newSessionDraftKey ? pendingSessionTitle : null);
+  const sessionTitle = titleSource ? getSessionDisplayTitle(titleSource, translate("sidebar.new")) : null;
   const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
 
   useEffect(() => {
@@ -1315,7 +1403,53 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     }
   }, [projectTrustBusy, projectTrustCwd]);
 
-  const activeFileTab = fileTabs.find((tab) => tab.id === activeFileTabId) ?? null;
+  const contentTabs = [
+    ...fileTabs,
+    ...imageTabs.map((id) => ({ id: `image:${id}`, label: translate("imageGeneration.title") })),
+    ...webTabs.filter((tab) => /^https?:\/\//i.test(tab.url)).map((tab) => ({
+      id: `web:${tab.id}`, label: tab.title, filePath: tab.url, kind: "web" as const,
+    })),
+  ];
+  const rightPanelTabs = newTabOpen || !contentTabs.length
+    ? [...contentTabs, { id: NEW_RIGHT_PANEL_TAB_ID, label: translate("rightPanel.newTab"), kind: "new" as const }]
+    : contentTabs;
+  const activeRightPanelTabId = rightPanelTabs.some((tab) => tab.id === activeFileTabId)
+    ? activeFileTabId : rightPanelTabs.at(-1)?.id;
+  const activeFileTab = fileTabs.find((tab) => tab.id === activeRightPanelTabId) ?? null;
+  const activeWebTab = webTabs.find((tab) => `web:${tab.id}` === activeRightPanelTabId);
+  const activeImage = imageTabs.find((id) => `image:${id}` === activeRightPanelTabId);
+  const currentArtifacts = taskArtifacts?.sessionKey === sessionKey ? taskArtifacts.items : null;
+  const newTabItems: NewTabItem[] = currentArtifacts ? [
+    ...currentArtifacts.files.map(({ filePath }) => ({
+      id: filePath, label: getFileName(filePath), open: () => handleOpenWorkspaceFile(filePath, getFileName(filePath)),
+    })),
+    ...currentArtifacts.recordings.map((recording) => ({
+      id: `recording:${recording.recordingId}`, label: recordingFileName(recording.recordingId), detail: translate("chat.recordingFile"),
+      open: () => { setNewTabOpen(false); handlePreviewRecording(recording); },
+    })),
+    ...currentArtifacts.images.map((id) => ({
+      id: `image:${id}`, label: translate("imageGeneration.title"),
+      open: () => {
+        setNewTabOpen(false);
+        setImageTabs((tabs) => tabs.includes(id) ? tabs : [...tabs, id]);
+        showFileTab(`image:${id}`);
+      },
+    })),
+  ] : [];
+
+  const handleCloseRightPanelTab = (id: string) => {
+    if (id === NEW_RIGHT_PANEL_TAB_ID) {
+      if (!contentTabs.length) return;
+      setNewTabOpen(false);
+      setActiveFileTabId((current) => current === id ? contentTabs.at(-1)?.id ?? null : current);
+    } else if (id.startsWith("web:")) {
+      void closeWebTab(id.slice(4)).catch(() => notify({ type: "error", message: translate("rightPanel.closePageError") }));
+    } else if (id.startsWith("image:")) {
+      setImageTabs((tabs) => tabs.filter((tab) => `image:${tab}` !== id));
+    } else {
+      handleCloseFileTab(id);
+    }
+  };
   const activeCwdName = activeCwd ? getFileName(activeCwd) || activeCwd : null;
   const appTitle = "Eureka";
   const windowTitle = activeCwdName && activeCwdName !== appTitle
@@ -1471,9 +1605,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   };
 
   const renderChatToolbarActions = (mobile: boolean) => {
-    if (!mobile && !showChat) return null;
-    // A new task has no persisted session yet, so keep its header uncluttered.
-    if (!mobile && selectedSession === null) return null;
+    if (!mobile && (!showChat || sessionTitle === null)) return null;
     if (mobile && sessionContentLoading && selectedSession) {
       return <div aria-busy="true" aria-label={translate("chat.loadingSession")} style={{ display: "flex", alignItems: "center", gap: 8, height: "100%", padding: "0 10px" }}><Skeleton className="size-7 rounded-[var(--radius-control)]" /><Skeleton className="size-7 rounded-[var(--radius-control)]" /></div>;
     }
@@ -1483,7 +1615,6 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
         && ((sessionStats?.userMessages ?? 0) > 0 || selectedSession.messageCount > 0),
       );
       const canAutoName = Boolean(selectedSession && !selectedSession.transient && !selectedSession.archivedAt && hasMessages && autoNameStatus.kind !== "naming");
-      const sessionTitle = getSessionDisplayTitle(selectedSession, translate("sidebar.new"));
       const titleLoading = Boolean(sessionContentLoading && selectedSession);
       const sessionCopyPath = selectedSession && !selectedSession.transient
         ? (sessionStats?.sessionId === selectedSession.id ? sessionStats.sessionFile : undefined) || selectedSession.path || null
@@ -1502,7 +1633,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
               <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 14, fontWeight: 600, letterSpacing: "-0.01em" }}>{sessionTitle}</span>
             </div>
           </LabelTooltip>}
-          {titleLoading ? <Skeleton className="ml-1 size-7 rounded-[var(--radius-control)]" /> : <DropdownMenu>
+          {titleLoading ? <Skeleton className="ml-1 size-7 rounded-[var(--radius-control)]" /> : selectedSession && <DropdownMenu>
             <Tooltip>
               <DropdownMenuTrigger render={<TooltipTrigger render={<button type="button" aria-label={translate("chat.moreControls")} style={{ display: "grid", placeItems: "center", width: 34, height: 34, marginLeft: -4, padding: 0, border: "none", borderRadius: "var(--radius-control)", background: "transparent", color: "var(--text-muted)", cursor: "pointer" }} onMouseEnter={(event) => { event.currentTarget.style.background = "var(--bg-hover)"; event.currentTarget.style.color = "var(--text)"; }} onMouseLeave={(event) => { event.currentTarget.style.background = "transparent"; event.currentTarget.style.color = "var(--text-muted)"; }}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></svg></button>} />} />
               <TooltipContent>{translate("chat.moreControls")}</TooltipContent>
@@ -1535,7 +1666,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>}
-          {!titleLoading && <BranchNavigator tree={branchTree} activeLeafId={branchActiveLeafId} onLeafChange={handleBranchLeafChange} inline compact containerRef={topBarRef} open={activeTopPanel === "branches"} onToggle={() => toggleTopPanel("branches")} hasSession={showChat} hideInlineButton />}
+          {!titleLoading && selectedSession && <BranchNavigator tree={branchTree} activeLeafId={branchActiveLeafId} onLeafChange={handleBranchLeafChange} inline compact containerRef={topBarRef} open={activeTopPanel === "branches"} onToggle={() => toggleTopPanel("branches")} hasSession={showChat} hideInlineButton />}
         </div>
       );
     }
@@ -1757,6 +1888,15 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     );
   };
 
+  const renderMcpStatus = () => showChat && (
+    <McpStatusPopover
+      key={selectedSession?.id ?? effectiveNewSessionCwd}
+      sessionId={selectedSession?.id}
+      cwd={projectTrustCwd}
+      busy={Boolean(selectedSession?.archivedAt || currentToolPermissions?.busy || (selectedSession && runningSessionIds.has(selectedSession.id)))}
+    />
+  );
+
   const renderMainFileToggle = (mobile: boolean) => {
     const covered = mobile && mobileToolbarMoreOpen;
     return (
@@ -1771,7 +1911,6 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
         aria-label={rightPanelOpen ? translate("files.hidePanel") : translate("files.showPanel")}
         data-mobile-toolbar-file={mobile ? "true" : undefined}
         style={{
-          marginLeft: mobile ? 0 : "auto",
           display: "flex", alignItems: "center", justifyContent: "center",
           width: TOP_BAR_ICON_BUTTON_SIZE, height: TOP_BAR_ICON_BUTTON_SIZE, padding: 0,
           visibility: covered ? "hidden" : "visible",
@@ -1845,7 +1984,6 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
         style={{
           "--sidebar-width": `${sidebarResizer.width}px`,
           background: "var(--sidebar-bg)",
-          borderRight: `1px solid ${(hoveredResizeHandle === "sidebar" || sidebarResizer.isResizing) ? "#b8b7b7" : "var(--border)"}`,
           display: !isMobile && mainView !== "chat" ? "none" : "flex",
           flexDirection: "column",
           flexShrink: 0,
@@ -1865,8 +2003,6 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
                 aria-controls="session-sidebar"
                 className={`panel-resize-handle sidebar-resize-handle${sidebarResizer.isResizing ? " is-resizing" : ""}`}
                 data-resize-handle="sidebar"
-                onPointerEnter={() => setHoveredResizeHandle("sidebar")}
-                onPointerLeave={() => setHoveredResizeHandle((current) => current === "sidebar" ? null : current)}
               />
             }
           />
@@ -1877,7 +2013,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
       {/* Center: chat */}
       <div data-notification-boundary="10" className="eureka-main-column" style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, background: "var(--chat-bg)" }}>
         {/* Top bar with sidebar toggle */}
-        <div ref={topBarRef} style={{ display: mainView !== "chat" || (!isMobile && selectedSession === null) ? "none" : undefined, flexShrink: 0, background: "var(--chat-bg)" }}>
+        <div ref={topBarRef} style={{ display: mainView !== "chat" ? "none" : undefined, flexShrink: 0, background: "var(--chat-bg)" }}>
         <div style={{ display: "flex", alignItems: "center", position: "relative", background: "var(--chat-bg)", borderBottom: "1px solid var(--border)", height: `calc(${isMobile ? 48 : 38}px + env(safe-area-inset-top))`, paddingTop: "env(safe-area-inset-top)" }}>
           {!sidebarOpen && <LabelTooltip content={sidebarOpen ? translate("sidebar.hide") : translate("sidebar.show")}><button
             onClick={handleSidebarToggle}
@@ -1942,7 +2078,10 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
                   </svg>
                 )}
               </button></LabelTooltip>
-              <div style={{ flex: 1 }} aria-hidden="true" />
+              <div style={{ display: "flex", alignItems: "center", minWidth: 0, flex: 1, padding: "0 10px" }}>
+                {sessionTitle !== null && <span className="truncate text-sm font-semibold">{sessionTitle}</span>}
+              </div>
+              {!mobileToolbarMoreOpen && renderMcpStatus()}
               {renderMainFileToggle(true)}
               {mobileToolbarMoreOpen && (
                 <div
@@ -1975,7 +2114,12 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
               {renderChatToolbarActions(false)}
             </>
           )}
-          {!isMobile && mainView === "chat" && renderMainFileToggle(false)}
+          {!isMobile && mainView === "chat" && (
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              {renderMcpStatus()}
+              {renderMainFileToggle(false)}
+            </div>
+          )}
           {isMobile && mainView === "chat" && (
             <BranchNavigator
               tree={branchTree}
@@ -2097,9 +2241,30 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
               newSessionDraftKey={newSessionDraftKey}
               automationLaunch={automationLaunch?.draftKey === newSessionDraftKey ? automationLaunch : null}
               onAutomationLaunchHandled={() => setAutomationLaunch(current => current?.draftKey === newSessionDraftKey ? null : current)}
+              browserRecording={isDesktopBrowserHost() ? {
+                visible: recordingBrowser && homeNativeBrowser && automationBrowserOpen && !settingsOpen && !projectTrustDialogOpen,
+                ready: recordingBrowser && automationTaskState.phase === "manual",
+                readyBrowserId: recordingBrowser ? automationNativeBrowser?.sessionId : undefined,
+                openBrowser: (spec, sessionId) => {
+                  const reuse = sameNativeBrowser(automationNativeBrowserRef.current, spec);
+                  if (reuse && ["stopped", "error"].includes(automationTaskState.phase)) automationBrowserControls.current?.restart();
+                  if (!reuse) setAutomationTaskState({ phase: "opening" });
+                  setAuthoringSessionId(sessionId);
+                  setAutomationBrowserId(spec.sessionId);
+                  setAutomationNativeBrowser(spec);
+                  setAutomationBrowserOpen(true);
+                },
+                closeBrowser: spec => {
+                  if (!sameNativeBrowser(automationNativeBrowserRef.current, spec)) return;
+                  setAutomationNativeBrowser(null);
+                  setAutomationBrowserId(null);
+                  setAutomationBrowserOpen(false);
+                },
+              } : undefined}
               onAgentEnd={handleAgentEnd}
               onAttentionNeeded={handleAttentionNeeded}
               onSessionCreated={handleSessionCreated}
+              onNewSessionFirstMessage={handleNewSessionFirstMessage}
               onSessionForked={handleSessionForked}
               modelsRefreshKey={modelsRefreshKey}
               chatInputRef={chatInputRef}
@@ -2108,6 +2273,8 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
               onSystemPromptLoaderChange={handleSystemPromptLoaderChange}
               onSessionStatsChange={handleSessionStatsChange}
               onOpenFile={handleOpenLinkedFile}
+              onPreviewRecording={handlePreviewRecording}
+              onTaskArtifactsChange={handleTaskArtifactsChange}
               onOpenChanges={handleOpenTurnChanges}
               onOpenComposerReference={handleOpenComposerReference}
               playDoneSound={playDoneSound}
@@ -2179,8 +2346,6 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
                 aria-controls="file-panel"
                 className={`panel-resize-handle right-panel-resize-handle${rightPanelResizer.isResizing ? " is-resizing" : ""}`}
                 data-resize-handle="right-panel"
-                onPointerEnter={() => setHoveredResizeHandle("right")}
-                onPointerLeave={() => setHoveredResizeHandle((current) => current === "right" ? null : current)}
               />
             }
           />
@@ -2198,12 +2363,11 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
           "--right-panel-width": `${rightPanelResizer.width}px`,
           display: mainView === "chat" || mainView === "automation" ? "flex" : "none",
           flexDirection: "column",
-          borderLeft: `1px solid ${(hoveredResizeHandle === "right" || rightPanelResizer.isResizing) ? "#b8b7b7" : "var(--border)"}`,
           background: "var(--chat-bg)",
         } as React.CSSProperties}
       >
         {automationNativeBrowser && <div style={{ display: (mainView === "automation"||homeNativeBrowser) && automationBrowserOpen ? "flex" : "none", flex: 1, minHeight: 0 }}>
-          <NativeBrowserPanel key={`${automationNativeBrowser.ownerKey}:${automationNativeBrowser.sessionId}:${automationNativeBrowser.websiteUrl}:${automationNativeBrowser.accountId ?? automationNativeBrowser.browserMode ?? "default"}:${automationNativeBrowser.applicationRunId??"manual"}:${automationNativeBrowser.applicationTaskId??""}`} spec={automationNativeBrowser} controlRef={automationBrowserControls} onTaskState={setAutomationTaskState} visible={(mainView === "automation"||homeNativeBrowser) && automationBrowserOpen && !settingsOpen && !projectTrustDialogOpen} onHide={() => { if (sameNativeBrowser(automationNativeBrowserRef.current, automationNativeBrowser)) setAutomationBrowserOpen(false); }} onClose={() => { if (!sameNativeBrowser(automationNativeBrowserRef.current, automationNativeBrowser)) return; setAutomationNativeBrowser(null); setAutomationBrowserId(null); setAutomationBrowserOpen(false); setAutomationTaskState({ phase: "stopped" }); }} />
+          <NativeBrowserPanel key={`${automationNativeBrowser.ownerKey}:${automationNativeBrowser.sessionId}:${automationNativeBrowser.websiteUrl}:${automationNativeBrowser.accountId ?? automationNativeBrowser.browserMode ?? "default"}:${automationNativeBrowser.applicationRunId??"manual"}:${automationNativeBrowser.applicationTaskId??""}`} spec={automationNativeBrowser} controlRef={automationBrowserControls} onTaskState={setAutomationTaskState} onPageVisit={homeNativeBrowser ? rememberConversationPage : undefined} visible={(mainView === "automation"||homeNativeBrowser) && automationBrowserOpen && !settingsOpen && !projectTrustDialogOpen} onHide={() => { if (sameNativeBrowser(automationNativeBrowserRef.current, automationNativeBrowser)) setAutomationBrowserOpen(false); }} onClose={() => { if (!sameNativeBrowser(automationNativeBrowserRef.current, automationNativeBrowser)) return; setAutomationNativeBrowser(null); setAutomationBrowserId(null); setAutomationBrowserOpen(false); setAutomationTaskState({ phase: "stopped" }); }} />
         </div>}
         {homeNativeBrowser?null:mainView === "automation" ? null : rightPanelMode === "browser" && browserSessionId && rightPanelOpen ? (
           <BrowserPanel key={browserSessionId} sessionId={browserSessionId} onHide={() => setRightPanelOpen(false)} />
@@ -2237,10 +2401,15 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
         }}>
           <div style={{ flex: 1, overflow: "hidden" }}>
             <TabBar
-              tabs={fileTabs}
-              activeTabId={activeFileTabId ?? ""}
+              tabs={rightPanelTabs}
+              activeTabId={activeRightPanelTabId ?? ""}
               onSelectTab={setActiveFileTabId}
-              onCloseTab={handleCloseFileTab}
+              onCloseTab={handleCloseRightPanelTab}
+              onNewTab={() => {
+                setNewTabOpen(true);
+                setActiveFileTabId(NEW_RIGHT_PANEL_TAB_ID);
+                setNewTabFocusRequest((request) => request + 1);
+              }}
             />
           </div>
           <LabelTooltip content={translate("files.hidePanel")}><button
@@ -2266,10 +2435,11 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
 
         {/* Only the active viewer is mounted. Lightweight per-tab state is restored on activation. */}
         <div style={{ flex: 1, overflow: "hidden", paddingBottom: "env(safe-area-inset-bottom)" }}>
-          {activeFileTab?.filePath ? (
+          {activeFileTab ? (
             <FileViewer
               key={`${activeFileTab.id}:${activeFileTab.viewerRevision ?? 0}`}
-              filePath={activeFileTab.filePath}
+              filePath={activeFileTab.filePath ?? activeFileTab.label}
+              recording={activeFileTab.recording}
               cwd={activeCwd ?? undefined}
               sourceSessionId={activeFileTab.sourceSessionId}
               gitRefreshKey={explorerRefreshKey}
@@ -2290,10 +2460,18 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
                 { sourceSessionId: activeFileTab.sourceSessionId },
               )}
             />
-          ) : (
-            <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-dim)", fontSize: 12 }}>
-               {translate("files.noneOpen")}
+          ) : activeWebTab ? (
+            rightPanelOpen && <BrowserPanel key={WORKSPACE_BROWSER_SESSION_ID} sessionId={WORKSPACE_BROWSER_SESSION_ID}
+              workspaceTabId={activeWebTab.id} onHide={() => setRightPanelOpen(false)} />
+          ) : activeImage ? (
+            <div className="h-full overflow-auto px-4">
+              <GeneratedImageResult key={activeImage} id={activeImage} />
             </div>
+          ) : (
+            <RightPanelNewTab cwd={launcherCwd} historyKey={rightPanelHistoryKey} focusRequest={newTabFocusRequest}
+              artifacts={newTabItems}
+              onViewChanges={currentArtifacts?.files.length ? () => handleOpenTurnChanges({ files: currentArtifacts.files }) : undefined}
+              onOpenFile={handleOpenWorkspaceFile} onOpenPage={handleOpenWorkspacePage} />
           )}
         </div>
         </>}

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = await readFile(new URL("../../features/workspace/ui/AppShell.tsx", import.meta.url), "utf8");
+const fileViewer = await readFile(new URL("../../features/files/ui/FileViewer.tsx", import.meta.url), "utf8");
 
 function fileContentBlock() {
   const start = source.indexOf("{/* Only the active viewer");
@@ -14,9 +15,20 @@ function fileContentBlock() {
 
 test("only the active file tab mounts a FileViewer", () => {
   const block = fileContentBlock();
-  assert.match(block, /activeFileTab\?\.filePath \? \(/);
+  assert.match(block, /activeFileTab \? \(/);
   assert.doesNotMatch(block, /fileTabs\.map\(/);
   assert.equal(block.match(/<FileViewer/g)?.length, 1);
+});
+
+test("recordings open as their own tabs in the right file panel", () => {
+  assert.match(source, /onPreviewRecording=\{handlePreviewRecording\}/);
+  assert.match(source, /const id = `recording:\$\{recording\.sessionId\}:\$\{recording\.recordingId\}`/);
+  assert.match(source, /tabs\.some\(tab => tab\.id === id\) \? tabs : \[\.\.\.tabs, \{ id, label, recording \}\]/);
+  assert.match(fileContentBlock(), /<FileViewer[\s\S]*?recording=\{activeFileTab\.recording\}/);
+  assert.match(fileViewer, /recordingFileUrl\(recording\)/);
+  assert.match(fileViewer, /JSON\.stringify\(JSON\.parse\(json\), null, 2\), language: "json"/);
+  assert.doesNotMatch(fileViewer, /chat\.recordingDownload/);
+  assert.match(source, /const homeNativeBrowser = mainView === "chat" && automationBrowserOpen &&/);
 });
 
 test("the active viewer restores tab state and saves it with a revision", () => {

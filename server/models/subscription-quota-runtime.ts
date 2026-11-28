@@ -117,7 +117,7 @@ function toAccount(id: string, name: string, report: UsageReport): SubscriptionA
   return { id, name, plan: metric(report, "plan"), email: metric(report, "email"), status: windows.length ? "ready" : "unavailable", windows };
 }
 
-async function readAccount(extension: Extension, runtime: ModelRuntime, agentDir: string, id: string, signal: AbortSignal, preview: boolean): Promise<SubscriptionAccount> {
+async function readAccount(extension: Extension, runtime: ModelRuntime, agentDir: string, id: string, signal: AbortSignal, preview: boolean, includeResetSummary: boolean): Promise<SubscriptionAccount> {
   const adapter = extension.usage.adapterForProvider(id);
   const name = adapter?.displayName ?? runtime.getProvider(id)?.name ?? id;
   const unavailable: SubscriptionAccount = { id, name, status: "unavailable", windows: [] };
@@ -129,7 +129,7 @@ async function readAccount(extension: Extension, runtime: ModelRuntime, agentDir
     const usageAuth = canReset(id) ? scopeCodexUsageAuth(auth, extension.codexAccount) : auth;
     const report = await extension.usage.queryProviderUsage(adapter, usageAuth, signal, QUERY_TIMEOUT_MS);
     const account = toAccount(id, name, report);
-    if (!canReset(id) || account.status !== "ready" || signal.aborted) return account;
+    if (!includeResetSummary || !canReset(id) || account.status !== "ready" || signal.aborted) return account;
     try {
       const resetAuth = await resolveResetAuth(extension, ctx, agentDir);
       if (resetAuth.usageFingerprint !== auth.fingerprint) return unavailable;
@@ -147,7 +147,7 @@ async function readAccount(extension: Extension, runtime: ModelRuntime, agentDir
   }
 }
 
-export async function readSubscriptionQuotas(signal: AbortSignal, preview: boolean): Promise<SubscriptionQuotas> {
+export async function readSubscriptionQuotas(signal: AbortSignal, preview: boolean, includeResetSummary = true): Promise<SubscriptionQuotas> {
   const agentDir = getAgentDir();
   const extension = await loadExtension();
   const runtime = await getProviderModelRuntime(agentDir);
@@ -155,7 +155,7 @@ export async function readSubscriptionQuotas(signal: AbortSignal, preview: boole
     (type === "oauth" && (Boolean(extension.usage.adapterForProvider(providerId)) || runtime.isUsingSubscription(providerId)))
     || (type === "api_key" && providerId === "opencode-go"),
   ).map(({ providerId }) => providerId);
-  const accounts = await Promise.all(ids.map((id) => readAccount(extension, runtime, agentDir, id, signal, preview)));
+  const accounts = await Promise.all(ids.map((id) => readAccount(extension, runtime, agentDir, id, signal, preview, includeResetSummary)));
   return { accounts };
 }
 

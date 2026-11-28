@@ -5,6 +5,7 @@ declare module "lucide-react" {
 
   export const ArchiveIcon: LucideIcon;
   export const ArchiveRestoreIcon: LucideIcon;
+  export const AppWindowIcon: LucideIcon;
   export const ArrowLeftIcon: LucideIcon;
   export const ArrowRightIcon: LucideIcon;
   export const ArrowUpIcon: LucideIcon;
@@ -33,6 +34,7 @@ declare module "lucide-react" {
   export const CpuIcon: LucideIcon;
   export const EyeIcon: LucideIcon;
   export const FolderIcon: LucideIcon;
+  export const FolderOpenIcon: LucideIcon;
   export const FolderGit2Icon: LucideIcon;
   export const FolderPlusIcon: LucideIcon;
   export const GitBranchIcon: LucideIcon;
@@ -49,6 +51,8 @@ declare module "lucide-react" {
   export const MinusIcon: LucideIcon;
   export const LocateFixedIcon: LucideIcon;
   export const SquareIcon: LucideIcon;
+  export const MonitorIcon: LucideIcon;
+  export const SmartphoneIcon: LucideIcon;
   export const PlayIcon: LucideIcon;
   export const PlugIcon: LucideIcon;
   export const PlusIcon: LucideIcon;

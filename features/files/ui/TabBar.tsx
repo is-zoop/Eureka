@@ -1,31 +1,33 @@
 "use client";
 
 import { useState } from "react";
+import { AppWindowIcon, GlobeIcon, PlusIcon } from "lucide-react";
 import { getFileIcon } from "./FileIcons";
 import { useI18n } from "@/hooks/useI18n";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { FileViewerDisplayMode, FileViewerState } from "@/features/files/shared/file-viewer-state";
 import type { GitDiffMode } from "@/features/files/shared/git-types";
+import type { RecordingFileRef } from "@/features/browser-recording/shared/recording-transcript";
 
-export interface Tab {
+export type Tab = {
   id: string;
   label: string;
-  filePath: string;
   sourceSessionId?: string | null;
   initialDisplayMode?: FileViewerDisplayMode;
   gitDiffMode?: GitDiffMode;
   viewerState?: FileViewerState;
   viewerRevision?: number;
-}
+} & ({ filePath: string; recording?: never } | { recording: RecordingFileRef; filePath?: never });
 
 interface Props {
-  tabs: Tab[];
+  tabs: { id: string; label: string; filePath?: string; kind?: "new" | "web" }[];
   activeTabId: string;
   onSelectTab: (id: string) => void;
   onCloseTab: (id: string) => void;
+  onNewTab: () => void;
 }
 
-export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab }: Props) {
+export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab, onNewTab }: Props) {
   const { t } = useI18n();
   const [hoveredClose, setHoveredClose] = useState<string | null>(null);
 
@@ -33,19 +35,18 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab }: Props) {
     <div
       style={{
         display: "flex",
-        alignItems: "flex-end",
+        alignItems: "center",
         background: "var(--bg-panel)",
-        overflowX: "auto",
         flexShrink: 0,
         height: 36,
       }}
     >
+      <div style={{ display: "flex", minWidth: 0, overflowX: "auto", scrollbarWidth: "none" }}>
       {tabs.map((tab) => {
         const isActive = tab.id === activeTabId;
         return (
           <div
             key={tab.id}
-            onClick={() => onSelectTab(tab.id)}
             onMouseDown={(e) => {
               if (e.button === 1) e.preventDefault();
             }}
@@ -60,7 +61,6 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab }: Props) {
               alignItems: "center",
               gap: 6,
               height: 36,
-              paddingLeft: 12,
               paddingRight: 6,
               borderRight: "1px solid var(--border)",
               background: isActive ? "var(--bg)" : "var(--bg-panel)",
@@ -75,27 +75,36 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab }: Props) {
               transition: "background 0.1s, color 0.1s",
             }}
           >
-            <span style={{ flexShrink: 0, opacity: isActive ? 1 : 0.7, display: "flex", alignItems: "center" }}>
-              {getFileIcon(tab.label, 13)}
-            </span>
             <Tooltip>
               <TooltipTrigger
                 render={
-                  <span
+                  <button type="button" aria-pressed={isActive} onClick={() => onSelectTab(tab.id)}
                     style={{
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
                       flex: 1,
+                      minWidth: 0,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      padding: "0 0 0 12px",
+                      height: "100%",
+                      border: 0,
+                      background: "transparent",
+                      color: "inherit",
+                      cursor: "pointer",
                       fontWeight: isActive ? 500 : 400,
                     }}
                   >
-                    {tab.label}
-                  </span>
+                    <span style={{ flexShrink: 0, opacity: isActive ? 1 : 0.7, display: "flex", alignItems: "center" }}>
+                      {tab.kind === "new" ? <AppWindowIcon size={14} aria-hidden="true" />
+                        : tab.kind === "web" ? <GlobeIcon size={14} aria-hidden="true" /> : getFileIcon(tab.label, 13)}
+                    </span>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{tab.label}</span>
+                  </button>
                 }
               />
-              <TooltipContent>{tab.filePath}</TooltipContent>
+              <TooltipContent>{tab.filePath ?? tab.label}</TooltipContent>
             </Tooltip>
-            <Tooltip>
+            {(tab.kind !== "new" || tabs.length > 1) && <Tooltip>
               <TooltipTrigger
                 render={
                   <button
@@ -125,10 +134,18 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab }: Props) {
                 }
               />
               <TooltipContent>{t("i18n.close")}</TooltipContent>
-            </Tooltip>
+            </Tooltip>}
           </div>
         );
       })}
+      </div>
+      <Tooltip>
+        <TooltipTrigger render={<button type="button" aria-label={t("rightPanel.addTab")} onClick={onNewTab}
+          className="flex size-9 shrink-0 items-center justify-center border-0 bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]">
+          <PlusIcon size={16} aria-hidden="true" />
+        </button>} />
+        <TooltipContent>{t("rightPanel.addTab")}</TooltipContent>
+      </Tooltip>
     </div>
   );
 }

@@ -19,7 +19,9 @@ import settingsStyles from "./ModelsSettings.module.css";
 import type { ModelCatalogPreset, ModelCatalogRecommendation } from "@/server/models/model-catalog";
 import type { DiscoveredModel } from "@/features/settings/shared/model-discovery";
 import {
+  getProvidersForSave,
   hasModelCostDraftValue,
+  isLegacyCustomProviderDraft,
   modelCostToDraft,
   parseCompleteModelCost,
   serializeHeaderRows,
@@ -232,7 +234,7 @@ function Select({ value, onChange, options, required }: { value: string; onChang
   return (
     <select value={value} onChange={(e) => onChange(e.target.value)}
       style={{ ...inputStyle, color: value ? "var(--text)" : "var(--text-dim)" }}>
-       {!required && <option value="">— {t("i18n.default")} / none —</option>}
+      {!required && <option value="">{t("models.providerDefaults")}</option>}
       {options.map((o) => <option key={o} value={o}>{o}</option>)}
     </select>
   );
@@ -254,8 +256,9 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 
 // ── Provider detail ───────────────────────────────────────────────────────────
 
-function ProviderDetail({ name, provider, onChange, onRename, onDelete, onAddModels, autoDiscoveryEnabled, onAutoDiscoveryChange }: {
+function ProviderDetail({ name, provider, needsBaseUrl, onChange, onRename, onDelete, onAddModels, autoDiscoveryEnabled, onAutoDiscoveryChange }: {
   name: string; provider: ProviderEntry;
+  needsBaseUrl: boolean;
   onChange: (p: ProviderEntry) => void; onRename: (n: string) => void; onDelete: () => void;
   onAddModels: (models: DiscoveredModel[]) => void;
   autoDiscoveryEnabled: boolean;
@@ -353,8 +356,8 @@ function ProviderDetail({ name, provider, onChange, onRename, onDelete, onAddMod
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
          <SectionTitle>{t("i18n.provider")}</SectionTitle>
-        <button onClick={onDelete}
-          style={{ padding: "3px 8px", background: "none", border: "1px solid rgba(239,68,68,0.3)", borderRadius: 4, color: "#ef4444", cursor: "pointer", fontSize: 11 }}>
+        <button type="button" className={settingsStyles.destructiveAction} onClick={onDelete}
+          style={{ padding: "3px 8px", border: "1px solid rgba(239,68,68,0.3)", borderRadius: 4, fontSize: 11 }}>
            {t("i18n.delete")}
         </button>
       </div>
@@ -369,34 +372,35 @@ function ProviderDetail({ name, provider, onChange, onRename, onDelete, onAddMod
         )}
       </Field>
 
-      <Field label="Base URL">
+      <Field label={t("models.baseUrl")}>
         <TextInput value={provider.baseUrl ?? ""} onChange={(v) => set("baseUrl", v || undefined)}
           placeholder="https://api.example.com/v1" mono />
+        {needsBaseUrl && <span style={{ fontSize: 10, color: "var(--text-dim)" }}>{t("models.providerDraftNeedsBaseUrl")}</span>}
       </Field>
 
-      <Field label="API Key">
+      <Field label={t("models.apiKey")}>
         <SecretTextInput value={provider.apiKey ?? ""} onChange={(v) => set("apiKey", v || undefined)}
-          placeholder="ENV_VAR_NAME, !shell-command, or literal key" mono />
+          placeholder={t("models.customApiKeyPlaceholder")} mono />
         <span style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-          Prefix with <code style={{ fontFamily: "var(--font-mono)" }}>!</code> to run a shell command, or use an env var name
+          {t("models.customApiKeyHelp", { prefix: "!" })}
         </span>
       </Field>
 
-      <Field label="API">
+      <Field label={t("models.apiProtocol")}>
         <Select value={provider.api ?? "openai-completions"} onChange={(v) => set("api", v)} options={API_OPTIONS} required />
       </Field>
 
-      <Field label="Headers">
+      <Field label={t("models.headers")}>
         <HeaderListEditor
           headers={provider.headers}
           onChange={(headers) => set("headers", headers)}
         />
         <span style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-          Added to every request from this provider (e.g. User-Agent). Useful for gateways with bot detection.
+          {t("models.providerHeadersHelp", { example: "User-Agent" })}
         </span>
       </Field>
 
-      <Field label="Automatic model sync">
+      <Field label={t("models.autoSync")}>
         <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: provider.baseUrl?.trim() ? "pointer" : "not-allowed", fontSize: 11, color: provider.baseUrl?.trim() ? "var(--text-muted)" : "var(--text-dim)" }}>
           <input
             type="checkbox"
@@ -405,10 +409,10 @@ function ProviderDetail({ name, provider, onChange, onRename, onDelete, onAddMod
             onChange={(event) => onAutoDiscoveryChange(event.target.checked)}
             style={{ accentColor: "var(--accent)" }}
           />
-          Check this provider daily and add newly available models
+          {t("models.autoSyncDaily")}
         </label>
         <span style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-          Existing models are never overwritten or removed. Command-based credentials are not run automatically.
+          {t("models.autoSyncHelp")}
         </span>
       </Field>
 
@@ -536,6 +540,7 @@ function ThinkingLevelMapEditor({
   value: Record<string, string | null> | undefined;
   onChange: (v: Record<string, string | null> | undefined) => void;
 }) {
+  const { t } = useI18n();
   const map = value ?? {};
 
   const setLevel = (level: ThinkingLevel, entry: string | null | "omit") => {
@@ -600,7 +605,7 @@ function ThinkingLevelMapEditor({
                 color: state === "null" ? "var(--text-dim)" : "var(--text-muted)",
                 textDecoration: state === "null" ? "line-through" : "none",
               }}>
-                {level}
+                {t(`models.thinkingLevel.${level}`)}
               </span>
             </div>
 
@@ -609,13 +614,13 @@ function ThinkingLevelMapEditor({
                 onClick={() => setLevel(level, "omit")}
                 style={{ ...btnBase, ...(state === "omit" ? btnActive : {}) }}
               >
-                Default
+                {t("i18n.default")}
               </button>
               <button
                 onClick={() => setLevel(level, null)}
                 style={{ ...btnBase, borderLeft: "1px solid var(--border)", ...(state === "null" ? btnActiveDisabled : {}) }}
               >
-                Disabled
+                {t("i18n.disabled")}
               </button>
             </div>
 
@@ -624,7 +629,7 @@ function ThinkingLevelMapEditor({
                 onClick={() => setLevel(level, strVal || level)}
                 style={{ ...btnBase, ...(state === "string" ? btnActive : {}), borderRight: "1px solid var(--border)", flexShrink: 0 }}
               >
-                Custom
+                {t("i18n.custom")}
               </button>
               <input
                 value={strVal}
@@ -688,6 +693,7 @@ function HeaderListEditor({ headers, onChange }: {
   headers: Record<string, string> | undefined;
   onChange: (h: Record<string, string> | undefined) => void;
 }) {
+  const { t } = useI18n();
   const [rows, setRows] = useState<HeaderRow[]>(() => Object.entries(headers ?? {}).map(
     ([name, value], id) => ({ id, name, value }),
   ));
@@ -718,10 +724,12 @@ function HeaderListEditor({ headers, onChange }: {
       {rows.map((row) => (
         <div key={row.id} style={{ display: "flex", gap: 6 }}>
           <input value={row.name} onChange={(e) => setEntry(row.id, { name: e.target.value })}
-            placeholder="Header-Name" style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
+            placeholder={t("models.headerName")} aria-label={t("models.headerName")}
+            style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
           <input value={row.value} onChange={(e) => setEntry(row.id, { value: e.target.value })}
-            placeholder="value" style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
-          <button onClick={() => removeEntry(row.id)} style={rowBtnStyle}>✕</button>
+            placeholder={t("models.headerValue")} aria-label={t("models.headerValue")}
+            style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
+          <button type="button" onClick={() => removeEntry(row.id)} aria-label={t("models.removeHeader")} style={rowBtnStyle}>✕</button>
         </div>
       ))}
       <button onClick={() => setRows((current) => [
@@ -729,7 +737,7 @@ function HeaderListEditor({ headers, onChange }: {
         { id: nextRowIdRef.current++, name: "", value: "" },
       ])}
         style={{ padding: "5px 9px", background: "none", border: "1px solid var(--border)", borderRadius: 4, color: "var(--text-muted)", cursor: "pointer", fontSize: 11, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5, alignSelf: "flex-start" }}>
-        + Add header
+        + {t("models.addHeader")}
       </button>
     </div>
   );
@@ -976,7 +984,7 @@ function ModelDetail({
   }
   compatibilityOverrideCount += remainingCompatKeys.size;
   const advancedSummaryParts = [
-    model.api ? `API: ${model.api}` : null,
+    model.api ? t("models.apiSummary", { api: model.api }) : null,
     Object.keys(model.headers ?? {}).length
       ? t("models.headersSummary", { count: Object.keys(model.headers ?? {}).length })
       : null,
@@ -1025,16 +1033,16 @@ function ModelDetail({
             )}
              {testState.phase === "testing" ? t("i18n.checking") : testState.phase === "success" ? t("common.ok") : t("i18n.test")}
           </button></LabelTooltip>
-          <button onClick={onDelete}
-            style={{ height: 24, padding: "0 8px", background: "none", border: "1px solid rgba(239,68,68,0.3)", borderRadius: 4, color: "#ef4444", cursor: "pointer", fontSize: 11, boxSizing: "border-box" }}>
+          <button type="button" className={settingsStyles.destructiveAction} onClick={onDelete}
+            style={{ height: 24, padding: "0 8px", border: "1px solid rgba(239,68,68,0.3)", borderRadius: 4, fontSize: 11, boxSizing: "border-box" }}>
              {t("i18n.remove")}
           </button>
         </div>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-        <Field label="ID *"><TextInput value={model.id} onChange={(v) => set("id", v)} placeholder="model-id" mono /></Field>
-        <Field label="Name"><TextInput value={model.name ?? ""} onChange={(v) => set("name", v || undefined)} placeholder="Display name" /></Field>
+        <Field label={`${t("models.modelId")} *`}><TextInput value={model.id} onChange={(v) => set("id", v)} placeholder="model-id" mono /></Field>
+        <Field label={t("models.modelDisplayName")}><TextInput value={model.name ?? ""} onChange={(v) => set("name", v || undefined)} /></Field>
       </div>
 
       <div style={{ padding: "2px 0" }}>
@@ -1361,8 +1369,8 @@ function OAuthDetail({ provider, onRefresh, compact = false }: { provider: OAuth
 
   const disconnectButton = provider.loggedIn ? (
     <button type="button" onClick={handleLogout}
-      className={compact ? settingsStyles.disconnect : undefined}
-      style={compact ? undefined : { padding: "6px 12px", background: "none", border: "1px solid var(--danger)", borderRadius: 6, color: "var(--danger)", cursor: "pointer", fontSize: 12 }}>
+      className={settingsStyles.destructiveAction}
+      style={compact ? undefined : { padding: "6px 12px", border: "1px solid var(--danger)" }}>
       {t("i18n.disconnect")}
     </button>
   ) : null;
@@ -1564,7 +1572,7 @@ function ApiKeyDetail({ provider, onRefresh, compact = false }: { provider: ApiK
       <div className={settingsStyles.authFooter}>
         <span className={settingsStyles.savedHint}>{t(provider.configured ? "models.keyStored" : "i18n.notConfigured")}</span>
         <div className={settingsStyles.actions}>
-          {provider.configured && <button type="button" className={settingsStyles.disconnect} disabled={removing || saving} onClick={handleRemove}>{t(removing ? "i18n.removing" : "i18n.disconnect")}</button>}
+          {provider.configured && <button type="button" className={settingsStyles.destructiveAction} disabled={removing || saving} onClick={handleRemove}>{t(removing ? "i18n.removing" : "i18n.disconnect")}</button>}
           <Button type="button" size="sm" disabled={saving || removing || !apiKey.trim() || savedOk} onClick={handleSave}>{t(savedOk ? "i18n.saved" : saving ? "i18n.saving" : "models.saveChanges")}</Button>
         </div>
       </div>
@@ -1628,13 +1636,13 @@ function ApiKeyDetail({ provider, onRefresh, compact = false }: { provider: ApiK
 
       {provider.configured && (
         <button
+          type="button"
+          className={settingsStyles.destructiveAction}
           onClick={handleRemove}
           disabled={removing}
           style={{
             alignSelf: "flex-start", padding: "5px 12px",
-            background: "none", border: "1px solid rgba(239,68,68,0.3)",
-            borderRadius: 5, color: "#ef4444",
-            cursor: removing ? "not-allowed" : "pointer", fontSize: 12,
+            border: "1px solid rgba(239,68,68,0.3)", borderRadius: 5,
           }}
         >
            {removing ? t("i18n.removing") : t("i18n.disconnect")}
@@ -1746,6 +1754,7 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
   const isMobile = useIsMobile();
   const { t } = useI18n();
   const [config, setConfig] = useState<ModelsJson>({ providers: {} });
+  const [addedProviders, setAddedProviders] = useState<ReadonlySet<string>>(() => new Set());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -1756,7 +1765,8 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
   const [discoveryProviders, setDiscoveryProviders] = useState<Record<string, { enabled: boolean }>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [openingConfig, setOpeningConfig] = useState(false);
-  const lastSavedConfigRef = useRef<string | null>(null);
+  const lastSavedConfigRef = useRef<ModelsJson | null>(null);
+  const saveQueueRef = useRef(Promise.resolve());
 
   const openConfigFile = async () => {
     if (openingConfig) return;
@@ -1804,7 +1814,11 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
       .then((r) => r.json())
       .then((d: ModelsJson) => {
         const normalized = d.providers ? d : { ...d, providers: {} };
-        lastSavedConfigRef.current = JSON.stringify(normalized);
+        lastSavedConfigRef.current = normalized;
+        const legacyDrafts = Object.entries(normalized.providers ?? {})
+          .filter(([name, provider]) => isLegacyCustomProviderDraft(name, provider))
+          .map(([name]) => name);
+        setAddedProviders(new Set(legacyDrafts));
         setConfig(normalized);
         const keys = Object.keys(normalized.providers ?? {});
         if (!embedded && keys.length > 0) setSelection({ type: "provider", name: keys[0] });
@@ -1822,6 +1836,7 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
     let finalName = "new-provider";
     let n = 1;
     while (config.providers?.[finalName]) finalName = `new-provider-${n++}`;
+    setAddedProviders((prev) => new Set([...prev, finalName]));
     setConfig((prev) => ({ ...prev, providers: { ...(prev.providers ?? {}), [finalName]: { api: "openai-completions" } } }));
     setSelection({ type: "provider", name: finalName });
   }, [config.providers]);
@@ -1838,7 +1853,7 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
     });
     const data = await res.json() as { providers?: Record<string, { enabled: boolean }> };
     if (!res.ok || !data.providers) {
-      notify({ type: "error", message: "Save this provider before enabling automatic model sync." });
+      notify({ type: "error", message: t("models.autoSyncSaveRequired") });
       return;
     }
     setDiscoveryProviders(data.providers);
@@ -1854,9 +1869,16 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
         })
         .catch(() => {});
     }
-  }, []);
+  }, [t]);
 
   const renameProvider = useCallback((oldName: string, newName: string) => {
+    setAddedProviders((prev) => {
+      if (!prev.has(oldName)) return prev;
+      const next = new Set(prev);
+      next.delete(oldName);
+      next.add(newName);
+      return next;
+    });
     setConfig((prev) => {
       const entries = Object.entries(prev.providers ?? {});
       const idx = entries.findIndex(([k]) => k === oldName);
@@ -1873,6 +1895,12 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
   }, []);
 
   const deleteProvider = useCallback((name: string) => {
+    setAddedProviders((prev) => {
+      if (!prev.has(name)) return prev;
+      const next = new Set(prev);
+      next.delete(name);
+      return next;
+    });
     setConfig((prev) => {
       const providers = { ...(prev.providers ?? {}) };
       delete providers[name];
@@ -1931,37 +1959,50 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
     setSelection({ type: "provider", name: providerName });
   }, []);
 
-  const handleSave = useCallback(async () => {
-    setSaving(true);
-    setSaveError(null);
-    setSavedOk(false);
-    try {
-      const res = await fetch("/api/models-config", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(config),
-      });
-      const d = await res.json() as { success?: boolean; error?: string };
-      if (!res.ok || d.error) setSaveError(d.error ?? `HTTP ${res.status}`);
-      else {
-        lastSavedConfigRef.current = JSON.stringify(config);
+  const handleSave = useCallback(() => {
+    saveQueueRef.current = saveQueueRef.current.then(async () => {
+      const lastSaved = lastSavedConfigRef.current;
+      if (!lastSaved) return;
+      const snapshot = {
+        ...config,
+        providers: getProvidersForSave(config.providers ?? {}, addedProviders, lastSaved.providers),
+      };
+      const body = JSON.stringify(snapshot);
+      if (body === JSON.stringify(lastSaved)) return;
+
+      setSaving(true);
+      setSaveError(null);
+      setSavedOk(false);
+      try {
+        const res = await fetch("/api/models-config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body,
+        });
+        const d = await res.json() as { success?: boolean; error?: string };
+        if (!res.ok || !d.success) {
+          setSaveError(d.error ?? `HTTP ${res.status}`);
+          return;
+        }
+        lastSavedConfigRef.current = snapshot;
         invalidateSubscriptionQuotaPreview();
         setSavedOk(true);
         notify({ type: "success", message: t("i18n.saved") });
         setTimeout(() => setSavedOk(false), 2000);
+      } catch (e) {
+        setSaveError(String(e));
+      } finally {
+        setSaving(false);
       }
-    } catch (e) {
-      setSaveError(String(e));
-    } finally {
-      setSaving(false);
-    }
-  }, [config, t]);
+    });
+    return saveQueueRef.current;
+  }, [addedProviders, config, t]);
 
   useEffect(() => {
-    if (!embedded || loading || JSON.stringify(config) === lastSavedConfigRef.current) return;
+    if (!embedded || loading) return;
     const timer = window.setTimeout(() => { void handleSave(); }, 600);
     return () => window.clearTimeout(timer);
-  }, [config, embedded, handleSave, loading]);
+  }, [embedded, handleSave, loading]);
 
   const providers = Object.entries(config.providers ?? {});
   const activeOAuth = oauthProviders.filter((p) => p.loggedIn);
@@ -1997,6 +2038,7 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
           key={selection.name}
           name={selection.name}
           provider={provider}
+          needsBaseUrl={addedProviders.has(selection.name) && !provider.baseUrl?.trim()}
           onChange={(p) => updateProvider(selection.name, p)}
           onRename={(n) => renameProvider(selection.name, n)}
           onDelete={() => deleteProvider(selection.name)}
@@ -2033,8 +2075,8 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
           <PiCatalogSync settings />
         </SettingsSection>
         <SettingsSection title={t("models.providersHeading")} meta={t("models.configuredCount", { count: configuredCount })}>
-          <SettingsCard aria-busy={loading}>
-            {loading && <p className={settingsStyles.empty}>{t("common.loading")}</p>}
+          <SettingsCard aria-busy={loading || saving}>
+            {loading && <p className={settingsStyles.empty}>{t("i18n.loading")}</p>}
             {shownOAuth.map((provider) => {
               const expanded = selection?.type === "oauth" && selection.providerId === provider.id;
               return <SettingsProviderRow key={`oauth-${provider.id}`} name={provider.name} subtitle={t("models.accountAuthorization")} status={t(provider.loggedIn ? "i18n.connected" : "i18n.notConnected")} connected={provider.loggedIn}
@@ -2056,7 +2098,7 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
                   {expanded && detailContent}
                   <div className={settingsStyles.modelListHeading}><h3>{t("models.customModels")} <span>{provider.models?.length ?? 0}</span></h3><Button type="button" variant="outline" size="sm" onClick={() => addModel(name)}>＋ {t("i18n.model")}</Button></div>
                   {(provider.models ?? []).map((model, index) => <button type="button" className={settingsStyles.modelRow} key={`${index}-${model.id}`} onClick={() => setSelection({ type: "model", providerName: name, index })}>
-                    <span><span className={settingsStyles.modelName}>{model.name || model.id || t("i18n.unnamed")}</span>{model.name && <code>{model.id}</code>}</span>
+                    <span><span className={settingsStyles.modelName}>{model.name || model.id || t("i18n.newModel")}</span>{model.name && <code>{model.id}</code>}</span>
                     <span className={settingsStyles.modelEdit}>{t("models.editModel")} <span aria-hidden="true">›</span></span>
                   </button>)}
                   {!provider.models?.length && <p className={settingsStyles.emptyModels}>{t("models.noCustomModels")}</p>}
@@ -2065,8 +2107,6 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
             })}
             {!loading && !shownOAuth.length && !shownApiKey.length && !providers.length && <div className={settingsStyles.empty}><p>{t("models.noProvidersDescription")}</p><Button type="button" variant="outline" size="sm" onClick={() => setPickerOpen(true)}>{t("models.addProvider")}</Button></div>}
           </SettingsCard>
-          <p className={settingsStyles.sectionNote}>{t("models.providersDescription")}</p>
-          {providers.length > 0 && <p className={settingsStyles.saveStatus} role="status">{t(saving ? "i18n.saving" : savedOk ? "i18n.saved" : "models.autoSaveDescription")}</p>}
           <NotificationNotice message={saveError} type="error" />
         </SettingsSection>
         <details className={settingsStyles.advanced}>

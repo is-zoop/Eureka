@@ -7,11 +7,11 @@ import { Button } from "../../../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../../../components/ui/tabs";
 import { LabelTooltip } from "../../workspace/ui/LabelTooltip";
 
-export function ExtensionDetailsPanel({ name, icon, badge, tabs, tab, onTabChange, onClose, children, footer, dialogs }: {
+export function ExtensionDetailsPanel({ name, icon, badge, tabs, tab, onTabChange, onClose, children, footer, dialogs, documentTab = false }: {
   name: string; icon: ReactNode; badge?: ReactNode;
   tabs: { value: string; label: string; icon?: ReactNode }[];
   tab: string; onTabChange: (value: string) => void; onClose: () => void;
-  children: ReactNode; footer?: ReactNode; dialogs?: ReactNode;
+  children: ReactNode; footer?: ReactNode; dialogs?: ReactNode; documentTab?: boolean;
 }) {
   const { t } = useI18n();
   return <div className="flex h-full min-h-0 flex-col bg-[var(--sidebar-bg)] text-[var(--text)]">
@@ -21,7 +21,7 @@ export function ExtensionDetailsPanel({ name, icon, badge, tabs, tab, onTabChang
       </div>
       <Tabs value={tab} onValueChange={onTabChange} className="mt-4"><TabsList className="grid h-8 w-full" style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}>{tabs.map(item => <TabsTrigger key={item.value} value={item.value} className="gap-1 text-xs">{item.icon}{item.label}</TabsTrigger>)}</TabsList></Tabs>
     </header>
-    <main className="min-h-0 flex-1 overflow-y-auto bg-[var(--sidebar-bg)] p-4">{children}</main>
+    <main className={`min-h-0 flex-1 overflow-y-auto bg-[var(--sidebar-bg)] p-4${documentTab ? " extension-document-content" : ""}`}>{children}</main>
     {footer && <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--sidebar-bg)] p-4">{footer}</footer>}
     {dialogs}
   </div>;

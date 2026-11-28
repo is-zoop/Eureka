@@ -93,7 +93,7 @@ test("normal session teardown paths use graceful extension shutdown", async () =
 
   assert.match(idleSource, /this\.shutdown\(\)/);
   assert.match(forkSource, /await this\.shutdown\(\)/);
-  assert.match(deleteRouteSource, /await getRpcSession\(id\)\?\.shutdown\(\)/);
+  assert.match(deleteRouteSource, /await peekRpcSession\(id\)\?\.shutdown\(\)/);
   assert.match(trustRouteSource, /await destroyRpcSessionsForCwd\(result\.cwd\)/);
 });
 

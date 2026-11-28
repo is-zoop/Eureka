@@ -6,7 +6,7 @@ import { extensionCatalogCache } from "../../server/extensions/extension-catalog
 import { getIdentityProvider } from "@/lib/auth/provider";
 import { readAuthSession } from "@/lib/auth/session";
 import { refreshRuntimeHazeSession } from "@/lib/auth/runtime-session";
-import type { AuthSession } from "@/lib/auth/types";
+import { isIdentityProviderUnavailable, type AuthSession } from "@/lib/auth/types";
 
 type RefreshResult = { session: AuthSession; refreshed: boolean };
 
@@ -17,7 +17,16 @@ export function hasMarketplaceAccess(session: AuthSession | null) {
 export async function refreshMarketplaceSession(force = false): Promise<RefreshResult | null> {
   const current = await readAuthSession();
   if (!current) return null;
-  const session = await refreshRuntimeHazeSession(current);
+  try {
+    return await verifyMarketplaceSession(current, force);
+  } catch (error) {
+    if (isIdentityProviderUnavailable(error)) return null;
+    throw error;
+  }
+}
+
+export async function verifyMarketplaceSession(current: AuthSession, force: boolean): Promise<RefreshResult | null> {
+  const session = await refreshRuntimeHazeSession(current, true);
   if (!session?.accessToken) return null;
   if (force) {
     const provider = getIdentityProvider();
@@ -30,7 +39,10 @@ export async function refreshMarketplaceSession(force = false): Promise<RefreshR
       const principal = await extensionCatalogCache.read(key, 0, () => provider.userInfo(session.accessToken!));
       if (principal.subject !== current.principal.subject) return null;
       return { session: { ...session, principal }, refreshed: true };
-    } catch { return null; }
+    } catch (error) {
+      if (isIdentityProviderUnavailable(error)) throw error;
+      return null;
+    }
   }
   return { session, refreshed: current.refreshToken !== session.refreshToken };
 }

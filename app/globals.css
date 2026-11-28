@@ -748,21 +748,28 @@ a {
   color: var(--text);
   word-break: break-word;
 }
-/* Only the bounded, newly arrived text tail animates. No layout/scroll changes. */
-@keyframes stream-character-reveal {
-  from { opacity: 0; filter: blur(6px); }
-  to { opacity: 1; filter: blur(0); }
+/* New text is revealed in short batches without reparsing Markdown per frame. */
+@keyframes stream-text-reveal {
+  from { opacity: 0; }
+  20% { opacity: .5; }
+  to { opacity: 1; }
 }
-.stream-reveal-character {
-  animation: stream-character-reveal 120ms ease-out backwards;
+span.stream-reveal-batch,
+tr.stream-reveal-batch > :is(th, td) {
+  animation: stream-text-reveal 140ms ease-out backwards;
+}
+/* A table row shares one clock; the cells own the animation and paint. */
+tr.stream-reveal-batch > :is(th, td) {
+  animation-delay: inherit;
 }
 @media (prefers-reduced-motion: reduce), print {
-  .stream-reveal-character { animation: none; }
+  span.stream-reveal-batch,
+  tr.stream-reveal-batch > :is(th, td) { animation: none; }
 }
 
 .markdown-body p { margin: 0 0 12px; }
-/* Streaming stays stable; settled prose can spend a little more on line breaks. */
-.markdown-body[data-streaming="false"] :where(p, li, blockquote) {
+/* Keep line breaks stable while a live reply becomes its completed record. */
+.markdown-body[data-streaming="false"]:not(:has(.stream-reveal-batch)) :where(p, li, blockquote) {
   text-wrap: pretty;
 }
 /* Reset only the wrap algorithm: retain pre/code/table white-space behavior. */
@@ -1746,6 +1753,11 @@ a {
   }
 }
 
+.file-viewer-content { background: var(--bg); }
+html:not(.dark) :is(.file-viewer-content, .extension-document-content) {
+  background: var(--bg-panel);
+}
+
 /* File viewer markdown preview — larger headings */
 .markdown-file-preview h1 { font-size: 1.8em; }
 .markdown-file-preview h2 { font-size: 1.4em; }
@@ -1767,6 +1779,9 @@ a {
   background: var(--bg-panel);
   padding: 1px 5px;
   border-radius: 3px;
+}
+html:not(.dark) .markdown-file-preview :not(pre) > code {
+  background: var(--bg);
 }
 .markdown-file-preview pre code {
   background: none;
@@ -1895,7 +1910,7 @@ span.linenumber {
 .tool-activity-label { flex-shrink: 0; }
 .tool-activity-separator { flex-shrink: 0; opacity: .5; }
 
-.tool-activity-file, .tool-activity-preview {
+.tool-activity-filename, .tool-activity-preview {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -1903,7 +1918,12 @@ span.linenumber {
 }
 
 .tool-activity-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
   max-width: 60%;
+  overflow: hidden;
   padding: 0 6px;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -2106,7 +2126,20 @@ span.linenumber {
   to   { stroke-dashoffset: 0;  opacity: 1; }
 }
 
-/* Keep the panel border as the idle separator; this element only expands the hit target. */
+/* Highlight the existing panel borders when their resize handles are active. */
+#session-sidebar {
+  border-right: 1px solid var(--panel-divider-color, var(--border));
+}
+
+#file-panel {
+  border-left: 1px solid var(--panel-divider-color, var(--border));
+}
+
+#session-sidebar:has(+ .sidebar-resize-handle:is(:hover, .is-resizing)),
+.right-panel-resize-handle:is(:hover, .is-resizing) + #file-panel {
+  --panel-divider-color: color-mix(in srgb, var(--text-muted) 30%, var(--border));
+}
+
 .panel-resize-handle {
   position: relative;
   z-index: 220;
@@ -2381,10 +2414,91 @@ html.dark [data-slot="switch-thumb"] {
 .composer-plugin-tags { display:flex; flex-wrap:wrap; gap:6px; padding:4px 0; }
 .plugin-tag { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--border); border-radius:8px; padding:3px 8px; font-size:12px; color:var(--accent); background:var(--bg-panel); }
 .plugin-tag button { border:0; background:transparent; color:var(--text-muted); cursor:pointer; }
-.composer-command-chip button { opacity:.65; }
-.composer-command-chip button:hover,.composer-command-chip button:focus-visible { opacity:1; }
+.composer-command-chip.message-resource-tag button { opacity:.65; }
+.composer-command-chip.message-resource-tag button:hover,
+.composer-command-chip.message-resource-tag button:focus-visible { opacity:1; }
+.composer-command-chip.message-resource-tag button:disabled { cursor:default; opacity:.35; }
 .composer-command-chip button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
-.composer-command-chip button:disabled { cursor:default; opacity:.35; }
+
+.recording-receipt > .markdown-body { display: contents; }
+.recording-receipt > .markdown-body > p:last-child { display: inline; margin: 0; }
+
+.composer-command-chip[data-builtin] {
+  --command-fill: #f2f4f7;
+  --command-border: #d9dfe7;
+  --command-text: #202630;
+  --command-icon: #285eb5;
+  --command-remove: #505c6c;
+}
+
+.composer-command-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+html.dark .composer-command-chip[data-builtin] {
+  --command-fill: #2e333b;
+  --command-border: #49515d;
+  --command-text: #f0f2f5;
+  --command-icon: #93baff;
+  --command-remove: #b4bdca;
+}
+
+.composer-command-chip[data-builtin] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 0 3px 0 7px;
+  border: 1px solid var(--command-border);
+  border-radius: 5px;
+  background: var(--command-fill);
+  color: var(--command-text);
+  font: 600 var(--message-font-size)/1.25 var(--font-ui);
+}
+
+.composer-command-chip[data-builtin] .message-resource-label {
+  /* The glyphs sit slightly below the optical center of the line box. */
+  position: relative;
+  inset-block-start: -1px;
+}
+
+.composer-command-chip[data-builtin] > svg {
+  display: block;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--command-icon);
+}
+
+.composer-command-chip[data-builtin] button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--command-remove);
+  cursor: pointer;
+}
+
+.composer-command-chip[data-builtin] button:hover:enabled {
+  background: var(--command-border);
+  color: var(--command-text);
+}
+
+.composer-command-chip[data-builtin] button:disabled {
+  cursor: default;
+  opacity: .45;
+}
 .browser-panel { display:flex; flex-direction:column; min-height:0; height:100%; flex:1; background:var(--bg-panel); color:var(--text); }
 .browser-toolbar { display:flex; align-items:center; gap:6px; padding:8px; border-bottom:1px solid var(--border); min-width:0; font-size:12px; }
 .browser-panel button { display:inline-flex; align-items:center; justify-content:center; border:0; border-radius:5px; padding:5px; background:transparent; color:var(--text-muted); cursor:pointer; }

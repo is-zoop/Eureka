@@ -1,6 +1,7 @@
 import { getDisplayableAssistantBlocks, splitFinalAssistantBlocks } from "./message-display";
 import { isEditToolName, isWriteToolName } from "./tool-names";
-import type { AssistantContentBlock, AssistantMessage, ToolResultMessage } from "../../../lib/types";
+import type { AgentMessage, AssistantContentBlock, AssistantMessage, ToolResultMessage } from "../../../lib/types";
+import { BROWSER_RECORDING_MESSAGE, isRecordingApiReplayResult } from "../../browser-recording/shared/recording-transcript";
 import type { ClarificationGroup } from "./clarification";
 
 export type TaskTurnStatus = "running" | "completed" | "failed" | "stopped" | "incomplete" | "waiting_input";
@@ -30,6 +31,12 @@ export interface TaskTurnView {
   status: TaskTurnStatus;
   answerSource?: TaskPhaseSource;
   answerBlockIndices: number[];
+}
+
+export function isTaskTurnAnchor(message: AgentMessage): boolean {
+  if (message.role === "user") return true;
+  return message.role === "custom" && (message.customType === "compaction"
+    || (message.customType === BROWSER_RECORDING_MESSAGE && !isRecordingApiReplayResult(message)));
 }
 
 function matchesCommittedMessage(stream: AssistantMessage, saved: AssistantMessage): boolean {

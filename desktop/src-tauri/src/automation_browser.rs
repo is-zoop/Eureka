@@ -7,6 +7,11 @@ use tauri::{webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder}, Logical
 use crate::automation_accounts as accounts;
 use crate::browser_overlay::Overlay;
 
+#[path = "browser_recording.rs"]
+pub mod recording;
+#[path = "browser_ticket_http.rs"]
+mod browser_ticket_http;
+
 #[derive(Default)]
 pub struct BrowserState {
     operation: tauri::async_runtime::Mutex<()>,
@@ -16,6 +21,7 @@ pub struct BrowserState {
     // kind can execute IPC commands until explicitly presented and re-claimed.
     parked: Mutex<Vec<Session>>,
     next: AtomicU64,
+    recording: Mutex<Option<recording::Recording>>,
 }
 struct Session {
     account_id: Option<String>,
@@ -33,6 +39,7 @@ struct Session {
     touched: Instant,
     snapshot: Snapshot,
     ui_blocked: bool,
+    recording_hooks: bool,
 }
 impl Session {
     fn matches_task_page(&self, owner: &str, id: &str, account: &Option<String>, generation: u64, entry: &str) -> bool {
@@ -142,6 +149,7 @@ fn dispose(app: &tauri::AppHandle, session: Session) {
 }
 pub fn close_all(app: &tauri::AppHandle) {
     let state = app.state::<BrowserState>();
+    state.recording.lock().unwrap().take();
     let old = state.session.lock().unwrap().take();
     if let Some(session) = old { dispose(app, session); }
     let parked = std::mem::take(&mut *state.parked.lock().unwrap());
@@ -178,11 +186,11 @@ fn park(app: &tauri::AppHandle, mut session: Session) {
 }
 pub fn release_current(app: &tauri::AppHandle) {
     let old = app.state::<BrowserState>().session.lock().unwrap().take();
-    if let Some(session) = old { park(app, session); }
+    if let Some(session) = old { recording::interrupt(app, &session.label); park(app, session); }
 }
 fn close_current(app: &tauri::AppHandle) {
     let old = app.state::<BrowserState>().session.lock().unwrap().take();
-    if let Some(session) = old { dispose(app, session); }
+    if let Some(session) = old { recording::discard(app, &session.label); dispose(app, session); }
 }
 fn page_snapshot(app: &tauri::AppHandle, owner: &str, id: &str) -> Snapshot {
     let state = app.state::<BrowserState>();
@@ -204,6 +212,7 @@ fn close_page(app: &tauri::AppHandle, owner: &str, id: &str) {
         removed = pages.iter().position(|s| s.owner == owner && s.id == id && !s.id.is_empty()).map(|index| pages.remove(index));
     }
     let Some(mut session) = removed else { return; };
+    recording::discard(app, &session.label);
     let same_environment = |s: &Session| s.owner == session.owner && s.account_id == session.account_id && s.account_generation == session.account_generation && app.get_webview(&s.label).is_some();
     let another_current = state.session.lock().unwrap().as_ref().is_some_and(&same_environment);
     let another = another_current || state.parked.lock().unwrap().iter().any(same_environment);
@@ -265,6 +274,7 @@ pub async fn desktop_automation_browser(
     url: Option<String>, bounds: Option<Bounds>, account_id: Option<String>, temporary: Option<bool>,
     zoom_percent: Option<u16>,
     overlay: Option<Overlay>,
+    defer_navigation: Option<bool>,
 ) -> Result<Snapshot, String> {
     if !trusted_caller(&webview) { return Err("仅 Eureka 本机界面可管理网站视图".into()); }
     if owner.len() != 64 || !owner.bytes().all(|c| c.is_ascii_hexdigit()) || !session_id.starts_with("automation:") || session_id.len() > 100 {
@@ -315,6 +325,7 @@ pub async fn desktop_automation_browser(
     if action == "open" {
         let raw = url.clone().ok_or("缺少网站地址")?;
         let target = destination(&raw)?;
+        let deferred = defer_navigation == Some(true) && session_id.starts_with("automation:recording:");
         let area = area.clone().ok_or("缺少浏览器显示区域")?;
         let account = if let Some(id) = account_id.as_deref() {
             let (dir, account) = if id == accounts::DEFAULT_ID { accounts::ensure_default(&app, &owner)? } else { accounts::active(&app, &owner, id)? };
@@ -366,14 +377,16 @@ pub async fn desktop_automation_browser(
                 account_id: account_id.clone(), account_generation, _account_lease: account_lease,
                 control_token: None, control_sequence: 0,
                 ui_blocked: overlay.as_ref().is_some_and(Overlay::blocks_input),
-                revision: 0,
+                revision: 0, recording_hooks: false,
                 owner: owner.clone(), id: session_id.clone(), label: label.clone(), initial_url: raw,
                 profile: profile.clone(), touched: Instant::now(),
-                snapshot: Snapshot { controlled: false, opened: true, active: true, title: "网页".into(), url: display_url(&target), loading: true, notice: None, zoom_percent: 100 },
+                snapshot: Snapshot { controlled: false, opened: true, active: true, title: "网页".into(),
+                    url: if deferred { "about:blank".into() } else { display_url(&target) }, loading: !deferred, notice: None, zoom_percent: 100 },
             });
             let nav_app = app.clone(); let nav_label = label.clone();
             let popup_app = app.clone(); let popup_label = label.clone();
-            let builder = WebviewBuilder::new(&label, WebviewUrl::External(target))
+            let first_page = if deferred { tauri::Url::parse("about:blank").expect("static URL") } else { target };
+            let builder = WebviewBuilder::new(&label, WebviewUrl::External(first_page))
                 .data_directory(profile).incognito(account_id.is_none()).focused(false)
                 // Use browser defaults for site networking and verification.
                 .additional_browser_args("")
@@ -383,10 +396,13 @@ pub async fn desktop_automation_browser(
                         s.label == nav_label && s.snapshot.controlled && tauri::Url::parse(&s.snapshot.url).is_ok_and(|current| current.origin() != url.origin()));
                     let allowed = !external_while_controlled && (url.as_str() == "about:blank" || destination(url.as_str()).is_ok());
                     if external_while_controlled { update(&nav_app, &nav_label, |s| s.notice = Some("跨站跳转需要暂停 AI 后由你操作".into())); }
-                    if allowed { update(&nav_app, &nav_label, |s| { s.url = display_url(url); s.loading = true; }); }
+                    if allowed { update(&nav_app, &nav_label, |s| { s.url = display_url(url); s.loading = !deferred || url.as_str() != "about:blank"; }); }
                     allowed
                 })
-                .on_page_load(|view, payload| update(view.app_handle(), view.label(), |s| { s.url = display_url(payload.url()); s.loading = payload.event() == PageLoadEvent::Started; }))
+                .on_page_load(move |view, payload| {
+                    update(view.app_handle(), view.label(), |s| { s.url = display_url(payload.url()); s.loading = payload.event() == PageLoadEvent::Started && (!deferred || payload.url().as_str() != "about:blank"); });
+                    if payload.event() == PageLoadEvent::Finished { recording::document_ready(&view, payload.url()); }
+                })
                 .on_document_title_changed(|view, title| update(view.app_handle(), view.label(), |s| s.title = title.chars().take(200).collect()))
                 .on_download(|view, _| { update(view.app_handle(), view.label(), |s| s.notice = Some("本阶段尚未开放网页文件下载".into())); false })
                 .on_new_window(move |url, _| {
@@ -442,8 +458,12 @@ pub async fn desktop_automation_browser(
             view.show()
         }
         "zoom" => { sync_browser_zoom(&view, Some(zoom_percent.ok_or("缺少缩放比例")?)).await?; Ok(()) }
-        "hide" => view.hide(),
-        "navigate" => view.navigate(destination(&url.ok_or("缺少网站地址")?)?),
+        "hide" => { recording::interrupt(&app, &label); view.hide() }
+        "navigate" => {
+            let target = destination(&url.ok_or("缺少网站地址")?)?;
+            recording::manual_navigation(&view, &target);
+            view.navigate(target)
+        }
         "back" => view.eval("history.back()"),
         "forward" => view.eval("history.forward()"),
         "reload" => view.reload(),
@@ -507,17 +527,29 @@ async fn evaluate_page(view: &tauri::Webview, script: String) -> Result<serde_js
 
 fn consume_application_ticket(ticket: &str, payload: &str) -> Result<(), String> { application_ticket(ticket,payload,false) }
 fn application_ticket(ticket: &str, payload: &str, check_only:bool) -> Result<(), String> {
-    use std::{io::{Read, Write}, net::{SocketAddr, TcpStream}};
+    use std::{io::{ErrorKind, Write}, net::{SocketAddr, TcpStream}};
     if ticket.len() != 64 || !ticket.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("网页派发凭证无效".into()); }
     let address: SocketAddr = "127.0.0.1:8080".parse().map_err(|_| "本机地址无效")?;
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|_| "本机网页授权服务未连接")?;
-    stream.set_read_timeout(Some(Duration::from_secs(6))).map_err(|_| "网页授权读取失败")?;
     stream.set_write_timeout(Some(Duration::from_secs(3))).map_err(|_| "网页授权写入失败")?;
     let header = format!("POST /api/automation/browser-ticket HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nX-Eureka-Browser-Ticket: {ticket}\r\nX-Eureka-Browser-Ticket-Check: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", if check_only {1}else{0}, payload.len());
     stream.write_all(header.as_bytes()).and_then(|_| stream.write_all(payload.as_bytes())).map_err(|_| "网页授权发送失败")?;
-    let mut reply = Vec::new(); stream.take(4096).read_to_end(&mut reply).map_err(|_| "网页授权响应未知，本次不会重复派发")?;
-    let text = String::from_utf8_lossy(&reply);
-    if text.starts_with("HTTP/1.1 204 ") || text.starts_with("HTTP/1.0 204 ") { Ok(()) } else { Err("网页授权已撤销、过期或运行已停止".into()) }
+    // A development route may compile on its first call after startup.
+    let timeout = if !check_only && std::env::var_os("EUREKA_DEV_URL").is_some() { 20 } else { 6 };
+    let impact = if check_only { "无法继续确认当前请求的授权" } else { "网站请求未派发" };
+    match browser_ticket_http::read_status(&mut stream, Duration::from_secs(timeout)) {
+        Ok(204) => Ok(()),
+        Ok(409) => Err("网页授权已撤销、过期或运行已停止".into()),
+        Ok(status) => Err(format!("本机网页授权服务返回 HTTP {status}，{impact}")),
+        Err(error) => {
+            let reason = match error.kind() {
+                ErrorKind::TimedOut | ErrorKind::WouldBlock => "本机网页授权响应超时",
+                ErrorKind::UnexpectedEof | ErrorKind::InvalidData => "本机网页授权响应不完整或格式无效",
+                _ => "本机网页授权连接中断",
+            };
+            Err(format!("{reason}，{impact}"))
+        }
+    }
 }
 
 /// Generic applications use a fixed DOM adapter and a final one-use server gate.
@@ -604,17 +636,18 @@ pub async fn desktop_automation_app(webview: tauri::Webview, owner: String, sess
 }
 
 // Fixed internal operations only; no CDP method or JavaScript supplied by an application.
-async fn upload_protocol(view:&tauri::Webview,method:&'static str,parameters:serde_json::Value)->Result<serde_json::Value,String>{
+async fn page_protocol(view:&tauri::Webview,method:&'static str,parameters:serde_json::Value)->Result<serde_json::Value,String>{
     let(tx,rx)=std::sync::mpsc::channel();let parameters=parameters.to_string();
     view.with_webview(move|platform|unsafe{
         let completion=tx.clone();let callback=webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move|status,result|{let _=completion.send(if status.is_ok(){Ok(result)}else{Err(())});Ok(())}));
         let method=windows::core::HSTRING::from(method);let parameters=windows::core::HSTRING::from(parameters);
         if platform.controller().CoreWebView2().and_then(|core|core.CallDevToolsProtocolMethod(&method,&parameters,&callback)).is_err(){let _=tx.send(Err(()));}
-    }).map_err(|_|"浏览器上传不可用")?;
-    let raw=tauri::async_runtime::spawn_blocking(move||rx.recv_timeout(Duration::from_secs(6))).await.map_err(|_|"浏览器上传不可用")?.map_err(|_|"浏览器上传结果未知，不自动重试")?.map_err(|_|"浏览器上传未确认，不自动重试")?;
-    if raw.len()>32000{return Err("浏览器上传回执过大".into());}
-    let value:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"浏览器上传回执无效")?;
-    if value.get("error").is_some()||value.get("exceptionDetails").is_some(){return Err("浏览器上传未完成，不自动重试".into());}Ok(value)
+    }).map_err(|_|"浏览器协议不可用")?;
+    let raw=tauri::async_runtime::spawn_blocking(move||rx.recv_timeout(Duration::from_secs(6))).await.map_err(|_|"浏览器协议不可用")?.map_err(|_|"浏览器操作结果未知，不自动重试")?.map_err(|_|"浏览器操作未确认，不自动重试")?;
+    let limit = if matches!(method, "Network.getResponseBody" | "Network.getRequestPostData") { 6 * 16 * 1024 * 1024 + 64_000 } else { 32_000 };
+    if raw.len() > limit { return Err("浏览器协议回执过大".into()); }
+    let value:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"浏览器协议回执无效")?;
+    if value.get("error").is_some()||value.get("exceptionDetails").is_some(){return Err("浏览器操作未完成，不自动重试".into());}Ok(value)
 }
 fn browser_upload_paths(operation:&serde_json::Value,files:&[serde_json::Value])->Result<(Vec<String>,Vec<std::fs::File>),String>{
     use std::os::windows::fs::{MetadataExt,OpenOptionsExt};
@@ -634,15 +667,15 @@ fn browser_upload_paths(operation:&serde_json::Value,files:&[serde_json::Value])
 async fn native_upload_files(view:&tauri::Webview,key:&str,operation:&serde_json::Value,files:&[serde_json::Value])->Result<(),String>{
     let(paths,_handles)=browser_upload_paths(operation,files)?;
     let expression=format!("(()=>{{const s=window.__eurekaAppUpload;delete window.__eurekaAppUpload;return s&&s.id==={}&&s.target?.isConnected?s.target:null;}})()",serde_json::json!(key));
-    let remote=upload_protocol(view,"Runtime.evaluate",serde_json::json!({"expression":expression,"returnByValue":false,"objectGroup":"eureka-upload"})).await?;
+    let remote=page_protocol(view,"Runtime.evaluate",serde_json::json!({"expression":expression,"returnByValue":false,"objectGroup":"eureka-upload"})).await?;
     let object=remote.pointer("/result/objectId").and_then(|v|v.as_str()).ok_or("上传控件已变化，未派发")?;
     let outcome=async{
-        let node=upload_protocol(view,"DOM.describeNode",serde_json::json!({"objectId":object})).await?;
+        let node=page_protocol(view,"DOM.describeNode",serde_json::json!({"objectId":object})).await?;
         let backend=node.pointer("/node/backendNodeId").and_then(|v|v.as_u64()).ok_or("上传控件已失效")?;
         if node.pointer("/node/nodeName").and_then(|v|v.as_str())!=Some("INPUT"){return Err("上传目标不是文件控件".into());}
-        upload_protocol(view,"DOM.setFileInputFiles",serde_json::json!({"files":paths,"backendNodeId":backend})).await?;Ok(())
+        page_protocol(view,"DOM.setFileInputFiles",serde_json::json!({"files":paths,"backendNodeId":backend})).await?;Ok(())
     }.await;
-    let _=upload_protocol(view,"Runtime.releaseObject",serde_json::json!({"objectId":object})).await;outcome
+    let _=page_protocol(view,"Runtime.releaseObject",serde_json::json!({"objectId":object})).await;outcome
 }
 
 // Browser-owned password storage and prompts only; no credentials cross IPC.
@@ -780,6 +813,51 @@ fn validate_account_session(app: &tauri::AppHandle, require_site: bool) -> Resul
     Ok(())
 }
 
+// Called under the browser operation lock after authorizing a recorded API request.
+// API transport only needs the profile's cookie store. Never present a task page
+// or navigate to the recorded site to obtain it.
+fn recording_cookie_store(caller: &tauri::Webview, owner: &str) -> Result<(tauri::Webview, u64), String> {
+    let app = caller.app_handle();
+    let state = app.state::<BrowserState>();
+    let (dir, account) = accounts::ensure_default(app, owner)?;
+    let generation = account.generation;
+    let matches_profile = |s: &Session| s.owner == owner && s.account_id.as_deref() == Some(accounts::DEFAULT_ID)
+        && s.account_generation == generation;
+    let existing = {
+        let current = state.session.lock().unwrap();
+        let parked = state.parked.lock().unwrap();
+        current.iter().chain(parked.iter()).filter(|s| matches_profile(s))
+            .find_map(|s| app.get_webview(&s.label))
+    };
+    if let Some(view) = existing { return Ok((view, generation)); }
+
+    let lease = Arc::new(accounts::lease(&dir)?);
+    let latest = accounts::read(&dir)?;
+    if latest.deleted || latest.generation != generation { return Err("accountMissing".into()); }
+    let profile = accounts::profile(&dir, generation);
+    std::fs::create_dir_all(&profile).map_err(|_| "无法打开后台登录环境")?;
+    let number = state.next.fetch_add(1, Ordering::Relaxed);
+    let label = format!("automation-browser-{}-{number}", std::process::id());
+    let builder = WebviewBuilder::new(&label, WebviewUrl::External(tauri::Url::parse("about:blank").unwrap()))
+        .data_directory(profile.clone()).focused(false).additional_browser_args("")
+        .on_navigation(|url| url.as_str() == "about:blank")
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+    let view = caller.window().add_child(builder, LogicalPosition::new(-2.0, -2.0), LogicalSize::new(1.0, 1.0))
+        .map_err(|_| "无法打开后台登录环境")?;
+    if view.hide().is_err() {
+        let _ = view.close();
+        return Err("无法隐藏后台登录环境".into());
+    }
+    // Use the existing blank keeper lifecycle, including account reset and app exit.
+    state.parked.lock().unwrap().push(Session {
+        account_id: Some(accounts::DEFAULT_ID.into()), account_generation: generation,
+        _account_lease: Some(lease), control_token: None, control_sequence: 0, revision: 0,
+        owner: owner.into(), id: String::new(), label, initial_url: String::new(),
+        profile, touched: Instant::now(), snapshot: Snapshot::default(), ui_blocked: true, recording_hooks: false,
+    });
+    Ok((view, generation))
+}
+
 #[tauri::command]
 pub async fn desktop_automation_accounts(webview: tauri::Webview, owner: String, action: String,
     id: Option<String>, name: Option<String>, origin: Option<String>, enabled: Option<bool>) -> Result<serde_json::Value, String> {
@@ -873,7 +951,7 @@ mod tests {
         let mut page = Session { account_id: Some("profile-a".into()), account_generation: 1, _account_lease: None,
             control_token: None, control_sequence: 7, revision: 0, owner: "owner-a".into(), id: "task-a".into(),
             label: "page-a".into(), initial_url: "https://example.com/start".into(), profile: PathBuf::from("fixture"),
-            touched: Instant::now(), snapshot: Snapshot::default(), ui_blocked: true };
+            touched: Instant::now(), snapshot: Snapshot::default(), ui_blocked: true, recording_hooks: false };
         assert!(page.matches_task_page("owner-a", "task-a", &Some("profile-a".into()), 1, "https://example.com/start"));
         assert!(!page.matches_task_page("owner-a", "task-b", &Some("profile-a".into()), 1, "https://example.com/start"));
         assert!(!page.matches_task_page("owner-b", "task-a", &Some("profile-a".into()), 1, "https://example.com/start"));

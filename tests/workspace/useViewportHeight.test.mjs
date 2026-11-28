@@ -49,3 +49,16 @@ test("keeps the dynamic viewport height when the visual viewport is not reduced"
     viewportScale: 1,
   }), false);
 });
+
+test("the remote mobile layout follows the visible viewport with the keyboard closed", () => {
+  const viewport = {
+    hasFocusedEditable: false,
+    innerHeight: 844,
+    viewportHeight: 810,
+    viewportScale: 1,
+  };
+  assert.equal(shouldUseVisualViewportHeight(viewport, true), true);
+  assert.equal(shouldUseVisualViewportHeight({ ...viewport, viewportHeight: 844 }, true), true);
+  assert.equal(shouldUseVisualViewportHeight({ ...viewport, viewportScale: 2 }, true), false);
+  assert.equal(shouldUseVisualViewportHeight({ ...viewport, viewportHeight: 0 }, true), false);
+});

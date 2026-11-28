@@ -68,6 +68,27 @@ test("keeps the model selector visible when a model error leaves no options", ()
   assert.match(html, /data-base-ui-tooltip-trigger=""/);
 });
 
+test("shows a cold model-list loader and keeps a cached default usable during refresh", () => {
+  const render = (props) => renderToStaticMarkup(React.createElement(
+    I18nProvider,
+    null,
+    React.createElement(ChatInput, { onSend() {}, onAbort() {}, onModelChange() {}, isStreaming: false, ...props }),
+  ));
+  const cold = render({ modelsLoading: true, isAutoModelSelection: true });
+  assert.match(cold, /<button(?=[^>]*disabled="")(?=[^>]*aria-busy="true")[^>]*aria-label="Loading models…"/);
+  assert.match(cold, />Loading models…<\/span>/);
+
+  const warm = render({
+    modelsLoading: true,
+    isAutoModelSelection: true,
+    model: { provider: "test", modelId: "cached" },
+    modelList: [{ provider: "test", id: "cached", name: "Cached default" }],
+  });
+  assert.match(warm, /<button(?![^>]*disabled)(?![^>]*aria-busy)[^>]*aria-label="[^"]*Cached default"/);
+  assert.doesNotMatch(warm, />Loading models…<\/span>/);
+  assert.match(render({ modelsLoading: false, isAutoModelSelection: true }), />No models<\/span>/);
+});
+
 test("keeps tool permissions and manual compaction out of the bottom toolbar", () => {
   const html = renderToStaticMarkup(
     React.createElement(
@@ -277,6 +298,26 @@ test("compact errors leave the composer available without inserting an inline al
   assert.doesNotMatch(html, /role="alert"/);
   assert.doesNotMatch(html, /Compaction failed: OpenAI API error/);
   assert.match(html, /<textarea/);
+});
+
+test("selected built-in commands have a removable row above the message text", () => {
+  const draftKey = "built-in-command-row";
+  setDraft(draftKey, { value: "/compact 保留待办\n继续处理", images: [] });
+  try {
+    const html = renderToStaticMarkup(React.createElement(I18nProvider, null,
+      React.createElement(ChatInput, { onSend() {}, onAbort() {}, isStreaming: false, draftKey }),
+    ));
+    const commandRow = html.match(/<div class="composer-command-row[^"]*"[^>]*>.*?<\/div>/s)?.[0];
+    assert.match(commandRow, /class="composer-command-chip[^"]*"/);
+    assert.match(commandRow, /aria-label="Remove command Compact context"/);
+    assert.match(commandRow, />Compact context<\/span>/);
+    const textarea = html.match(/<textarea[^>]*>保留待办\n继续处理<\/textarea>/)?.[0];
+    assert.ok(textarea);
+    assert.doesNotMatch(textarea, /text-indent:/);
+    assert.ok(html.indexOf(commandRow) + commandRow.length <= html.indexOf(textarea));
+  } finally {
+    clearDraft(draftKey);
+  }
 });
 
 test("text uses the full composer width during both idle and streaming runs", () => {

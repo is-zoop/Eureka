@@ -4,15 +4,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeftIcon as ArrowLeft, ArrowRightIcon as ArrowRight, GlobeIcon as Globe, PlusIcon as Plus, RefreshCwIcon as RefreshCw, XIcon as X } from "lucide-react";
 import { useI18n } from "@/hooks/useI18n";
 import { Button } from "@/components/ui/button";
+import { BrowserZoomControls } from "./BrowserZoomControls";
 import type { BrowserAction, BrowserEvent, BrowserState } from "@/features/workspace/platform/browser-types";
 import type { AutomationTaskState } from "@/features/automation/shared/automation-task-state";
 
-export function BrowserPanel({ sessionId, onHide, automation = false, onTaskState }: { sessionId: string; onHide: () => void; automation?: boolean; onTaskState?: (state: AutomationTaskState) => void }) {
+export function BrowserPanel({ sessionId, onHide, automation = false, onTaskState, workspaceTabId }: { sessionId: string; onHide: () => void; automation?: boolean; onTaskState?: (state: AutomationTaskState) => void; workspaceTabId?: string }) {
   const { t } = useI18n();
   const [state, setState] = useState<BrowserState>({ sessionId, tabs: [], activeTabId: null });
   const [address, setAddress] = useState("");
   const [error, setError] = useState("");
   const [ready, setReady] = useState<boolean | null>(null);
+  const [zoomPending, setZoomPending] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -24,7 +26,8 @@ export function BrowserPanel({ sessionId, onHide, automation = false, onTaskStat
   const lastResize = useRef("");
   const lastMove = useRef(0);
   const alive = useRef(true);
-  active.current = state.activeTabId;
+  const activeTabId = workspaceTabId ?? state.activeTabId;
+  active.current = activeTabId;
   const directWindow = state.presentation === "window";
 
   const command = useCallback((action: BrowserAction | { action: "close" }) => {
@@ -42,18 +45,23 @@ export function BrowserPanel({ sessionId, onHide, automation = false, onTaskStat
   useEffect(() => {
     alive.current = true;
     const abort = new AbortController();
+    let receivedState = false;
     fetch(`/api/browser?sessionId=${encodeURIComponent(sessionId)}`, { signal: abort.signal }).then(async (res) => {
-      const data = await res.json(); if (!res.ok) throw new Error(data.error); setState(data.state); setReady(data.ready);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      if (abort.signal.aborted) return;
+      if (!receivedState) setState(data.state);
+      setReady(data.ready);
     }).catch((e) => { if (!abort.signal.aborted) setError(e.message); });
     const source = new EventSource(`/api/browser/events?sessionId=${encodeURIComponent(sessionId)}&frames=1`);
     source.onmessage = (message) => {
       const event = JSON.parse(message.data) as BrowserEvent;
-      if (event.type === "state") { setState(event.state); if (event.state.error) setError(event.state.error); return; }
+      if (event.type === "state") { receivedState = true; setState(event.state); if (event.state.error) setError(event.state.error); return; }
       if (event.tabId !== active.current) return;
       const next = ++sequence.current;
       const image = new Image();
       image.onload = () => {
-        if (!alive.current || next !== sequence.current || !canvas.current) return;
+        if (!alive.current || event.tabId !== active.current || next !== sequence.current || !canvas.current) return;
         const target = canvas.current;
         target.width = image.naturalWidth; target.height = image.naturalHeight;
         target.getContext("2d")?.drawImage(image, 0, 0);
@@ -65,32 +73,36 @@ export function BrowserPanel({ sessionId, onHide, automation = false, onTaskStat
     return () => { alive.current = false; abort.abort(); source.close(); };
   }, [sessionId]);
 
-  const currentTab = state.tabs.find((tab) => tab.id === state.activeTabId);
+  useEffect(() => {
+    if (workspaceTabId) void command({ action: "select-tab", tabId: workspaceTabId }).catch(() => {});
+  }, [command, workspaceTabId]);
+
+  const currentTab = state.tabs.find((tab) => tab.id === activeTabId);
   const taskPhase = error ? "error" : ready === null ? "opening" : !state.tabs.length ? "stopped" : currentTab?.loading ? "loading" : "manual";
   useEffect(() => { onTaskState?.({ phase: taskPhase, ...(error ? { message: error } : {}) }); }, [taskPhase, error, onTaskState]);
   useEffect(() => { setAddress(currentTab?.url === "about:blank" ? "" : currentTab?.url ?? ""); }, [currentTab?.url, currentTab?.id]);
   useEffect(() => {
     canvas.current?.getContext("2d")?.clearRect(0, 0, canvas.current.width, canvas.current.height);
     lastResize.current = "";
-  }, [state.activeTabId, directWindow]);
+  }, [activeTabId, directWindow]);
   useEffect(() => {
     const target = viewport.current;
-    if (!target || !state.activeTabId || directWindow) return;
+    if (!target || !activeTabId || directWindow) return;
     let timer: ReturnType<typeof setTimeout>;
     const observer = new ResizeObserver(() => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         const width = Math.min(2560, Math.max(240, Math.floor(target.clientWidth)));
         const height = Math.min(1600, Math.max(180, Math.floor(target.clientHeight)));
-        const signature = `${state.activeTabId}:${width}:${height}`;
+        const signature = `${activeTabId}:${width}:${height}`;
         if (signature === lastResize.current) return;
         lastResize.current = signature;
-        void command({ action: "resize", tabId: state.activeTabId!, width, height }).catch(() => {});
+        void command({ action: "resize", tabId: activeTabId, width, height }).catch(() => {});
       }, 150);
     });
     observer.observe(target);
     return () => { observer.disconnect(); clearTimeout(timer); };
-  }, [command, state.activeTabId, directWindow]);
+  }, [command, activeTabId, directWindow]);
 
   const mouse = (event: React.MouseEvent | React.WheelEvent, kind: "mousePressed" | "mouseReleased" | "mouseMoved" | "mouseWheel") => {
     if (!active.current || !canvas.current) return;
@@ -127,7 +139,7 @@ export function BrowserPanel({ sessionId, onHide, automation = false, onTaskStat
   </section>;
 
   return <section className="browser-panel" aria-label={automation ? t("automation.windowPanel") : "内置浏览器"}>
-    <header className="browser-toolbar"><Globe size={16} /><strong>浏览器</strong>{currentTab?.loading && <span role="status">加载中…</span>}<span style={{ flex: 1 }} />
+    {!workspaceTabId && <><header className="browser-toolbar"><Globe size={16} /><strong>浏览器</strong>{currentTab?.loading && <span role="status">加载中…</span>}<span style={{ flex: 1 }} />
       {automation && state.activeTabId && <button onClick={() => { void command({ action: "show-window", tabId: state.activeTabId! }).catch(() => {}); }}>{t("automation.popOut")}</button>}
       <LabelTooltip content="关闭浏览器并清理网页登录状态"><button aria-label="关闭浏览器并清理网页登录状态" onClick={() => { void command({ action: "close" }).then(onHide).catch(() => {}); }}><X size={16} /></button></LabelTooltip><button onClick={onHide}>{t("automation.hidePanel")}</button></header>
     <div className="browser-tabs">
@@ -144,17 +156,22 @@ export function BrowserPanel({ sessionId, onHide, automation = false, onTaskStat
       <LabelTooltip content="新建标签页">
         <button aria-label="新建标签页" onClick={() => { void command({ action: "new-tab" }).catch(() => {}); }}><Plus size={15} /></button>
       </LabelTooltip>
-    </div>
-    <form className="browser-toolbar" onSubmit={(event) => { event.preventDefault(); setError(""); const url = /^https?:\/\//i.test(address) ? address : `https://${address}`; void command(state.activeTabId ? { action: "navigate", tabId: state.activeTabId, url } : { action: "open", url }).catch(() => {}); }}>
-      <LabelTooltip content="后退"><button type="button" aria-label="后退" disabled={!state.activeTabId} onClick={() => { void command({ action: "back", tabId: state.activeTabId! }).catch(() => {}); }}><ArrowLeft size={15} /></button></LabelTooltip>
-      <LabelTooltip content="前进"><button type="button" aria-label="前进" disabled={!state.activeTabId} onClick={() => { void command({ action: "forward", tabId: state.activeTabId! }).catch(() => {}); }}><ArrowRight size={15} /></button></LabelTooltip>
-      <LabelTooltip content="刷新"><button type="button" aria-label="刷新" disabled={!state.activeTabId} onClick={() => { void command({ action: "reload", tabId: state.activeTabId! }).catch(() => {}); }}><RefreshCw size={15} /></button></LabelTooltip>
+    </div></>}
+    <form className="browser-toolbar" onSubmit={(event) => { event.preventDefault(); setError(""); const url = /^https?:\/\//i.test(address) ? address : `https://${address}`; void command(activeTabId ? { action: "navigate", tabId: activeTabId, url } : { action: "open", url }).catch(() => {}); }}>
+      <LabelTooltip content="后退"><button type="button" aria-label="后退" disabled={!activeTabId} onClick={() => { if (activeTabId) void command({ action: "back", tabId: activeTabId }).catch(() => {}); }}><ArrowLeft size={15} /></button></LabelTooltip>
+      <LabelTooltip content="前进"><button type="button" aria-label="前进" disabled={!activeTabId} onClick={() => { if (activeTabId) void command({ action: "forward", tabId: activeTabId }).catch(() => {}); }}><ArrowRight size={15} /></button></LabelTooltip>
+      <LabelTooltip content="刷新"><button type="button" aria-label="刷新" disabled={!activeTabId} onClick={() => { if (activeTabId) void command({ action: "reload", tabId: activeTabId }).catch(() => {}); }}><RefreshCw size={15} /></button></LabelTooltip>
       <input aria-label="网页地址" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="输入网页地址" /><button type="submit" disabled={!address.trim()}>打开</button>
+      <BrowserZoomControls zoom={currentTab?.zoomPercent ?? 100} disabled={!currentTab || zoomPending} onChange={(zoomPercent) => {
+        if (!currentTab || zoomPending) return;
+        setZoomPending(true);
+        void command({ action: "zoom", tabId: currentTab.id, zoomPercent }).catch(() => {}).finally(() => setZoomPending(false));
+      }} />
     </form>
     {ready === false && <div className="browser-notice">未安装浏览器运行时。请在 Eureka 服务端运行 <code>npm run browser:install</code>，然后重试。</div>}
     {error && <div className="browser-notice" role="status">{error}<button onClick={() => setError("")}>×</button></div>}
     <div ref={viewport} className="browser-viewport">
-      {!state.activeTabId ? <div className="browser-empty">输入地址打开网页，或让插件打开选数页面。<br />网页登录状态仅在当前浏览器会话期间保留。</div> : <>
+      {!activeTabId ? <div className="browser-empty">输入地址打开网页，或让插件打开选数页面。<br />网页登录状态仅在当前浏览器会话期间保留。</div> : <>
         <canvas ref={canvas} className="browser-canvas" />
         <textarea ref={input} className="browser-input" aria-label="网页交互区域，支持点击、滚动和输入" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
           onMouseDown={(e) => { input.current?.focus(); mouse(e, "mousePressed"); }} onMouseUp={(e) => mouse(e, "mouseReleased")} onMouseMove={(e) => mouse(e, "mouseMoved")} onWheel={(e) => mouse(e, "mouseWheel")} onContextMenu={(e) => e.preventDefault()}

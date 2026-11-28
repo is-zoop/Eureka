@@ -7,6 +7,7 @@ import { getFileName, getRelativeFilePath } from "@/features/files/shared/file-p
 import { getWrittenFileStats, summarizeWrittenFiles, type ChangeLineStats, type OpenTurnChanges, type WrittenFile } from "@/features/files/shared/turn-written-files";
 import { LabelTooltip } from "../../workspace/ui/LabelTooltip";
 import { getFileIcon } from "./FileIcons";
+import { FileContextMenu } from "./FileContextMenu";
 
 export function ChangeStats({ stats }: { stats: ChangeLineStats | null }) {
   const { t } = useI18n();
@@ -62,12 +63,12 @@ export function TurnWrittenFiles({ files, cwd, sessionId, onOpenFile, onOpenChan
         </LabelTooltip>}
       </header>
       <div className="py-0.5">
-        {visibleFiles.map((file) => <LabelTooltip key={file.filePath} content={file.filePath}>
+        {visibleFiles.map((file) => <FileContextMenu key={file.filePath} tooltip={file.filePath} target={{ path: file.filePath, sessionId }} onPreview={onOpenFile && (() => onOpenFile(file.filePath))}>
           <button type="button" aria-label={t("chat.viewFileChanges", { path: file.filePath })} disabled={!onOpenChanges && !onOpenFile} onClick={() => openChanges(file.filePath)} className="flex h-9 w-full cursor-pointer items-center gap-3 border-0 bg-transparent px-3 hover:bg-[var(--bg-hover)] disabled:cursor-default">
             <WrittenFilePath filePath={file.filePath} cwd={cwd} />
             <ChangeStats stats={getWrittenFileStats(file)} />
           </button>
-        </LabelTooltip>)}
+        </FileContextMenu>)}
       </div>
       {files.length > 3 && <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)} className="flex w-full cursor-pointer items-center gap-1 border-0 bg-transparent px-3 py-2 text-left text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)]">
         {expanded ? t("chat.collapseFiles") : t("chat.showMoreFiles", { count: files.length - 3 })}

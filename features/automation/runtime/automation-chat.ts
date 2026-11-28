@@ -47,9 +47,15 @@ export async function listAutomationComposerApps(cwd: string): Promise<ComposerP
     }
     try {
       const detail = await auth.store.detail(app.id), digest = app.versions.find(v => v.version === app.activeVersion)!.digest;
+      const automationIcon = app.managedPlugin ? {
+        managedPlugin: { source: app.managedPlugin.source, capabilityId: app.managedPlugin.capabilityId },
+      } : app.presentation?.icon ? {
+        presentation: { icon: app.presentation.icon },
+        identity: { ownerKey: auth.ownerKey, runtimeId: auth.runtimeId },
+      } : undefined;
       entries.push({ source: auth.issuer, capabilityId: `automation:${app.id}`, digest,
         name: app.displayName, description: detail.manifest.description, skills: [], state: "loaded", selectionMode: "persistent", subject: auth.subject,
-        automation: { id: app.id, revision: app.revision, version: app.activeVersion } });
+        automation: { id: app.id, revision: app.revision, version: app.activeVersion }, automationIcon });
     } catch { /* Damaged/uninstalled applications are not executable commands. */ }
   }
   auth.assertIdentity(); return entries;

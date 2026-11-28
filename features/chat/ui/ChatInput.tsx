@@ -5,13 +5,14 @@ import { LOCAL_AUTOMATION_SOURCE, dedupePlugins, retainedPluginSelection, splitP
 import { NotificationNotice } from "@/features/workspace/ui/Notifications";
 import { OrganizationCapabilityIcon } from "../../extensions/ui/OrganizationCapabilityIcon";
 import { MessageCapabilityIcon } from "./MessageResourceTags";
-import { AutomationIcon } from "../../automation/ui/AutomationIcon";
+import { BUILTIN_SLASH_COMMANDS, CommandChip, CommandPaletteIcon, getSlashLabel, SlashCommandPaletteIcon, type SlashCommandPaletteItem, type SlashCommandSource } from "./CommandChip";
 import { invoke } from "@tauri-apps/api/core";
 import type { ComposerAttachments } from "@/features/chat/shared/composer-attachments";
 import { getRelativeFilePath } from "@/features/files/shared/file-paths";
 import { bindNativeFileDrop, containsPhysicalDrop } from "@/features/chat/shared/composer-drop";
 import { annotateSkillCommandCapabilities } from "@/features/extensions/shared/organization-capability";
-import { composerCommandLabel, parseComposerCommand, restoreComposerCommand } from "@/features/chat/shared/composer-command";
+import { parseComposerCommand, restoreComposerCommand } from "@/features/chat/shared/composer-command";
+import { isRecordReplayCommand, RECORD_REPLAY_COMMAND } from "@/features/browser-recording/shared/recording-command";
 
 
 import React, { useRef, useState, useCallback, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, KeyboardEvent } from "react";
@@ -43,6 +44,7 @@ import {
 } from "@/features/files/shared/file-fuzzy";
 import { FolderIcon, getFileIcon } from "../../files/ui/FileIcons";
 import { useTheme } from "@/features/workspace/client/useTheme";
+import { ComposerActionButton, ComposerSurface } from "./ChatComposerParts";
 import { useIsMobile } from "@/features/workspace/client/useIsMobile";
 import { useFontSize } from "@/features/workspace/client/useFontSize";
 import { useI18n } from "@/hooks/useI18n";
@@ -96,6 +98,7 @@ interface Props {
   isAutoModelSelection?: boolean;
   modelNames?: Record<string, string>;
   modelList?: { id: string; name: string; provider: string }[];
+  modelsLoading?: boolean;
   modelError?: string | null;
   /** Diagnostics from resolving `enabledModels`, e.g. a pattern that matched nothing. */
   modelScopeWarnings?: string[];
@@ -113,6 +116,7 @@ interface Props {
   automationMode?: { enabled: boolean; ready: boolean; changing: boolean; error?: string | null };
   automationPrompt?: { taskId: string; text: string };
   onAutomationModeChange?: (enabled: boolean) => Promise<void> | void;
+  browserRecordingAvailable?: boolean;
   onAutomationRetry?: () => void;
   onCancelPlan?: () => Promise<unknown> | unknown;
   onOpenPlanReview?: () => void;
@@ -198,24 +202,7 @@ function formatTokenCount(tokens: number): string {
   return tokens.toLocaleString();
 }
 
-type SlashCommandPaletteItem = SlashCommandInfo | {
-  name: string;
-  description: string;
-  source: "builtin";
-} | {
-  name: string; description: string; source: "plugin"; plugin: ComposerPlugin;
-};
-
-type SlashCommandSource = SlashCommandPaletteItem["source"];
-
-const BUILTIN_SLASH_COMMANDS: SlashCommandPaletteItem[] = [
-  { name: "automation", description: "automation.command.description", source: "builtin" },
-  { name: "compact", description: "chat.commandCompact", source: "builtin" },
-  { name: "reload", description: "chat.commandReload", source: "builtin" },
-  { name: "name", description: "chat.commandName", source: "builtin" },
-  { name: "session", description: "chat.commandSession", source: "builtin" },
-  { name: "copy", description: "chat.commandCopy", source: "builtin" },
-];
+export { SlashCommandPaletteIcon } from "./CommandChip";
 
 const SLASH_SOURCES: SlashCommandSource[] = ["builtin", "extension", "prompt", "skill", "plugin"];
 
@@ -242,16 +229,43 @@ const SLASH_SOURCE_ORDER: Record<SlashCommandSource, number> = {
 
 function slashMatchRank(command: SlashCommandPaletteItem, query: string, t: (key: string) => string): number {
   const name = command.name.toLowerCase();
+  const label = command.source === "builtin" ? getSlashLabel(command, t).toLowerCase() : name;
   const description = getSlashDescription(command, t).toLowerCase();
-  if (name === query) return 0;
-  if (name.startsWith(query)) return 1;
-  if (name.includes(query)) return 2;
+  if (name === query || label === query) return 0;
+  if (name.startsWith(query) || label.startsWith(query)) return 1;
+  if (name.includes(query) || label.includes(query)) return 2;
   if (description.includes(query)) return 3;
   return 4;
 }
 
 function getSlashDescription(command: SlashCommandPaletteItem, t: (key: string) => string): string {
   return command.source === "builtin" ? t(command.description) : command.description ?? "";
+}
+
+export function filterSlashCommands(
+  commands: SlashCommandPaletteItem[],
+  query: string,
+  t: (key: string) => string,
+) {
+  const normalizedQuery = query.trim().toLowerCase();
+  return commands
+    .filter((command) => {
+      if (!normalizedQuery) return true;
+      const name = command.name.toLowerCase();
+      const description = getSlashDescription(command, t).toLowerCase();
+      return name.includes(normalizedQuery) || description.includes(normalizedQuery) || getSlashLabel(command, t).toLowerCase().includes(normalizedQuery);
+    })
+    .sort((a, b) => {
+      const rankDelta = normalizedQuery
+        ? slashMatchRank(a, normalizedQuery, t) - slashMatchRank(b, normalizedQuery, t)
+        : 0;
+      const recordingPriority = Number(b.source === "builtin" && b.name === RECORD_REPLAY_COMMAND)
+        - Number(a.source === "builtin" && a.name === RECORD_REPLAY_COMMAND);
+      return rankDelta
+        || SLASH_SOURCE_ORDER[a.source] - SLASH_SOURCE_ORDER[b.source]
+        || recordingPriority
+        || MODEL_OPTION_COLLATOR.compare(a.name, b.name);
+    });
 }
 
 // Skill slash commands are named "skill:<skillName>"; look the skill up in the
@@ -290,58 +304,6 @@ export function buildSlashCommandLayout(
     commands: groups.flatMap((group) => group.items.map(({ command }) => command)),
     groups,
   };
-}
-
-function CommandPaletteIcon({ kind, commandName }: { kind: "add" | "plan" | CommandPaletteSource; commandName?: string }) {
-  const common = {
-    width: 16,
-    height: 16,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.6,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-    "aria-hidden": true,
-  };
-
-  if (kind === "builtin") {
-    switch (commandName) {
-      case "automation":
-        return <AutomationIcon size={16} />;
-      case "compact":
-        return <svg {...common}><path d="m4 4 5 5M4 9h5V4m11 16-5-5m5 0h-5v5" /></svg>;
-      case "copy":
-        return <svg {...common}><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>;
-      case "name":
-        return <svg {...common}><path d="m16 3 5 5L8 21H3v-5L16 3ZM13 6l5 5" /></svg>;
-      case "reload":
-        return <svg {...common}><path d="M20 7v5h-5M4 17v-5h5" /><path d="M6.1 6.1a8 8 0 0 1 13.2 3.2L20 12M4 12l.7 2.7a8 8 0 0 0 13.2 3.2" /></svg>;
-      case "session":
-        return <svg {...common}><path d="M4 3v17h17M9 16v-4M14 16V8M19 16V5" /></svg>;
-    }
-  }
-
-  if (kind === "add") {
-    return <svg {...common}><path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5l10-10a4 4 0 0 1 5.7 5.7l-10 10a2 2 0 0 1-2.8-2.8l9.2-9.2" /></svg>;
-  }
-  if (kind === "plan") {
-    return <svg {...common}><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5" /><path d="M9 18h6" /><path d="M10 22h4" /></svg>;
-  }
-  if (kind === "extension") {
-    return <svg {...common}><path d="M17 19a1 1 0 0 1-1-1v-2a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2a1 1 0 0 1-1 1z" /><path d="M17 21v-2" /><path d="M19 14V6.5a1 1 0 0 0-7 0v11a1 1 0 0 1-7 0V10" /><path d="M21 21v-2" /><path d="M3 5V3" /><path d="M4 10a2 2 0 0 1-2-2V6a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2a2 2 0 0 1-2 2z" /><path d="M7 5V3" /></svg>;
-  }
-  if (kind === "skill") {
-    return <svg {...common}><path d="M12 5v16" /><path d="M16 13h2" /><path d="M16 9h2" /><path d="M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z" /><path d="M6 13h2" /><path d="M6 9h2" /></svg>;
-  }
-  return <svg {...common}><path d="M10 22v-8" /><path d="M2.336 8.89 10 14l11.715-7.029" /><path d="M22 14a2 2 0 0 1-.971 1.715l-10 6a2 2 0 0 1-2.138-.05l-6-4A2 2 0 0 1 2 16v-6a2 2 0 0 1 .971-1.715l10-6a2 2 0 0 1 2.138.05l6 4A2 2 0 0 1 22 8z" /></svg>;
-}
-
-export function SlashCommandPaletteIcon({ command, source }: { command: SlashCommandPaletteItem; source: CommandPaletteSource }) {
-  if (command.source === "plugin") return command.plugin.capabilityId.startsWith("automation:") ? <AutomationIcon size={16} /> : <OrganizationCapabilityIcon capability={command.plugin} size={16} />;
-  if ("organizationCapability" in command && command.organizationCapability)
-    return <OrganizationCapabilityIcon capability={command.organizationCapability} size={16} type={command.source === "skill" ? "Skill" : "MCP"} />;
-  return <CommandPaletteIcon kind={source} commandName={command.source === "builtin" ? command.name : undefined} />;
 }
 
 function CommandPaletteItem({ tooltip, ...props }: Omit<React.ComponentProps<typeof CommandItem>, "title"> & { tooltip?: string }) {
@@ -491,9 +453,9 @@ export function ModelScopeWarningBanner({ warnings }: { warnings?: string[] }) {
 
 export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function ChatInput({
   contextControl,
-  onSend, onAbort, onSteer, onFollowUp, isStreaming, inputLocked = false, model, isAutoModelSelection, modelNames, modelList, modelError, modelScopeWarnings, onModelChange, modelSwitching,
+  onSend, onAbort, onSteer, onFollowUp, isStreaming, inputLocked = false, model, isAutoModelSelection, modelNames, modelList, modelsLoading, modelError, modelScopeWarnings, onModelChange, modelSwitching,
   onAbortCompaction, isCompacting, compactError, compactResult,
-  planMode, onPlanModeChange, onCancelPlan, onOpenPlanReview, automationMode, automationPrompt, onAutomationModeChange, onAutomationRetry,
+  planMode, onPlanModeChange, onCancelPlan, onOpenPlanReview, automationMode, automationPrompt, onAutomationModeChange, onAutomationRetry, browserRecordingAvailable,
   thinkingLevel, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
   retryInfo, queuedMessages, inputHistory = [], onRecallQueue,
   slashCommands, slashCommandsLoading, onLoadSlashCommands,
@@ -515,6 +477,9 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   const composerText = composerCommand?.arguments ?? value;
   const composerCommandName = composerCommand?.name;
   const hasComposerCommand = composerCommand !== null;
+  const builtInComposerCommand = BUILTIN_SLASH_COMMANDS.find((command) => command.name === composerCommandName);
+  const hasBuiltInCommand = builtInComposerCommand !== undefined;
+  const textareaMinHeight = hasBuiltInCommand ? 30 : isMobile ? 52 : 56;
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [modelFilter, setModelFilter] = useState("");
   const [thinkingDropdownOpen, setThinkingDropdownOpen] = useState(false);
@@ -606,7 +571,6 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   const resizeTextarea = useCallback((target = textareaRef.current) => {
     if (!target) return;
     const maxHeight = 200;
-    const minHeight = isMobile ? 52 : 56;
     // Chromium can size a textarea from its content without retaining a
     // previous inline height. This avoids a stale 200px measurement after a
     // multi-line draft has been shortened. Keep the manual path for older
@@ -620,10 +584,10 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
     // Reset before measuring so deletion can shrink the fallback layout too.
     target.style.height = "auto";
     const contentHeight = target.scrollHeight;
-    const nextHeight = Math.max(minHeight, Math.min(contentHeight, maxHeight));
+    const nextHeight = Math.max(textareaMinHeight, Math.min(contentHeight, maxHeight));
     target.style.height = `${nextHeight}px`;
     target.style.overflowY = contentHeight > maxHeight ? "auto" : "hidden";
-  }, [isMobile]);
+  }, [textareaMinHeight]);
 
   const removeComposerCommand = useCallback(() => {
     if (!composerCommand) return;
@@ -1103,26 +1067,6 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
     };
   }, [fontSize, scheduleTextareaResize, value]);
 
-  useLayoutEffect(() => {
-    const chip = commandChipRef.current;
-    const textarea = textareaRef.current;
-    if (!hasComposerCommand || !chip || !textarea) return;
-    // Reserve only the first line for the chip, so wrapped and pasted lines
-    // retain the full input width. Keep the native textarea for selection/IME.
-    const syncCommandLayout = () => {
-      textarea.style.setProperty("--composer-command-indent", `${Math.ceil(chip.getBoundingClientRect().width) + 8}px`);
-      chip.style.transform = `translateY(${-textarea.scrollTop}px)`;
-      resizeTextarea(textarea);
-    };
-    syncCommandLayout();
-    const observer = new ResizeObserver(syncCommandLayout);
-    observer.observe(chip);
-    return () => {
-      observer.disconnect();
-      textarea.style.removeProperty("--composer-command-indent");
-    };
-  }, [hasComposerCommand, composerCommandName, resizeTextarea]);
-
   useEffect(() => {
     return () => {
       attachedImagesRef.current.forEach(revokeImagePreview);
@@ -1134,7 +1078,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
     if (!msg && !attachedImages.length && !references.length) return;
     if (isStreaming || inputLocked || attachmentJobsRef.current || automationMode?.enabled && (!automationMode.ready || automationMode.changing || automationMode.error)) return;
     onAudioUnlock?.();
-    if (msg.startsWith("/") && onBuiltinCommand && (!attachedImages.length && !references.length || /^\/(?:automation|自动化)(?:\s|$)/.test(msg))) {
+    if (msg.startsWith("/") && !isRecordReplayCommand(msg) && onBuiltinCommand && (!attachedImages.length && !references.length || /^\/(?:automation|自动化)(?:\s|$)/.test(msg))) {
       const result = await onBuiltinCommand(msg);
       if (result.handled) {
         if (!result.error) {
@@ -1182,32 +1126,36 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   const pluginCommands: SlashCommandPaletteItem[] = composerPlugins.map((plugin) => ({ source: "plugin", name: plugin.name, description: plugin.description, plugin }));
   const skillCommands = annotateSkillCommandCapabilities(slashCommands ?? [], cwd && skillDormancyState?.cwd === cwd ? skillDormancyState.skills ?? [] : []);
   const allSlashCommands = [...(isStreaming ? [] : BUILTIN_SLASH_COMMANDS), ...skillCommands, ...pluginCommands]
+    .filter(command => command.source !== "builtin" || command.name !== RECORD_REPLAY_COMMAND || browserRecordingAvailable)
     .filter((command) => command.source !== "extension" || !HIDDEN_EXTENSION_COMMANDS.has(command.name));
   const activeComposerCommand: SlashCommandPaletteItem | undefined = composerCommand
-    ? [...BUILTIN_SLASH_COMMANDS, ...skillCommands].find((command) => command.name === composerCommand.name)
+    ? builtInComposerCommand ?? skillCommands.find((command) => command.name === composerCommand.name)
       ?? { source: composerCommand.name.startsWith("skill:") ? "skill" : "extension", name: composerCommand.name }
     : undefined;
-  const filterSlashCommands = (query: string) => {
-    const normalizedQuery = query.trim().toLowerCase();
-    return [...allSlashCommands]
-      .filter((command) => {
-        if (!normalizedQuery) return true;
-        const name = command.name.toLowerCase();
-        const description = getSlashDescription(command, t).toLowerCase();
-        return name.includes(normalizedQuery) || description.includes(normalizedQuery);
-      })
-      .sort((a, b) => {
-        const rankDelta = normalizedQuery
-          ? slashMatchRank(a, normalizedQuery, t) - slashMatchRank(b, normalizedQuery, t)
-          : 0;
-        if (rankDelta !== 0) return rankDelta;
-        return SLASH_SOURCE_ORDER[a.source] - SLASH_SOURCE_ORDER[b.source]
-          || MODEL_OPTION_COLLATOR.compare(a.name, b.name);
-      });
-  };
+  const hasInlineCommand = hasComposerCommand && !hasBuiltInCommand;
 
-  const filteredSlashCommands = slashQuery === null ? [] : filterSlashCommands(slashQuery);
-  const filteredAddMenuCommands = filterSlashCommands(addMenuQuery);
+  useLayoutEffect(() => {
+    const chip = commandChipRef.current;
+    const textarea = textareaRef.current;
+    if (!hasInlineCommand || !chip || !textarea) return;
+    // Reserve only the first line for the inline chip, so wrapped and pasted
+    // lines retain the full input width.
+    const syncCommandLayout = () => {
+      textarea.style.setProperty("--composer-command-indent", `${Math.ceil(chip.getBoundingClientRect().width) + 8}px`);
+      chip.style.transform = `translateY(${-textarea.scrollTop}px)`;
+      resizeTextarea(textarea);
+    };
+    syncCommandLayout();
+    const observer = new ResizeObserver(syncCommandLayout);
+    observer.observe(chip);
+    return () => {
+      observer.disconnect();
+      textarea.style.removeProperty("--composer-command-indent");
+    };
+  }, [hasInlineCommand, composerCommandName, resizeTextarea]);
+
+  const filteredSlashCommands = slashQuery === null ? [] : filterSlashCommands(allSlashCommands, slashQuery, t);
+  const filteredAddMenuCommands = filterSlashCommands(allSlashCommands, addMenuQuery, t);
 
   const {
     commands: displayedSlashCommands,
@@ -1423,7 +1371,9 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
         window.alert(`${command.name}（${command.plugin.state}）：请在组织插件详情检查认证、启用状态并重载会话。`);
         return;
       }
-      setSelectedPlugins((current) => { const next = dedupePlugins([...current, command.plugin]); selectedPluginsRef.current = next; return next; });
+      const selection = { ...command.plugin };
+      delete selection.automationIcon;
+      setSelectedPlugins((current) => { const next = dedupePlugins([...current, selection]); selectedPluginsRef.current = next; return next; });
       removedPluginSelectionsRef.current.get(draftKeyRef.current ?? "")?.delete(`${command.plugin.source}\0${command.plugin.capabilityId}`);
       setAddMenuOpen(false); setSlashMenuOpen(false); setAddMenuQuery("");
       setValue((text) => text.startsWith("/") && !/\s/.test(text) ? "" : text);
@@ -1842,6 +1792,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
     ? (modelOptions.find((o) => o.modelId === effectiveModel.modelId && o.provider === effectiveModel.provider)?.name ?? effectiveModel.modelId)
     : null;
   const currentName = displayModelName;
+  const waitingForModels = Boolean(modelsLoading && !currentName && modelOptions.length === 0);
 
   const compactSavedTokens = compactResult
     ? Math.max(0, compactResult.tokensBefore - compactResult.estimatedTokensAfter)
@@ -1891,7 +1842,15 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
     if (!isMobile) setControlsMenuOpen(false);
   }, [isMobile]);
 
-
+  const commandLabel = activeComposerCommand ? getSlashLabel(activeComposerCommand, t) : "";
+  const composerActionsInset = hasBuiltInCommand ? 8 : 10;
+  const compactActionStyle: React.CSSProperties | undefined = hasBuiltInCommand
+    ? { height: 28, padding: "0 10px", borderRadius: 7, fontSize: 12, lineHeight: "16px", boxShadow: "none" }
+    : undefined;
+  const commandChip = activeComposerCommand && <CommandChip
+    command={activeComposerCommand} label={commandLabel} editorRef={hasInlineCommand ? commandChipRef : undefined}
+    remove={{ label: t("chat.removeCommand", { name: commandLabel }), disabled: inputLocked, action: removeComposerCommand }}
+  />;
 
   return (
     <div
@@ -2085,7 +2044,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
                       {group.items.map(({ command }) => {
                         const dormant = isDormantSkillCommand(command, skillDormancy);
                         const description = getSlashDescription(command, t);
-                        const label = command.source === "builtin" && command.name === "automation" ? t("automation.command.label") : command.source === "plugin" ? command.name : composerCommandLabel(command.name);
+                        const label = getSlashLabel(command, t);
                         return (
                           <CommandPaletteItem
                             key={`${command.source}:${command.name}`}
@@ -2225,7 +2184,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
                         const active = index === slashActiveIndex;
                         const dormant = isDormantSkillCommand(command, skillDormancy);
                         const description = getSlashDescription(command, t);
-                        const label = command.source === "builtin" && command.name === "automation" ? t("automation.command.label") : command.source === "plugin" ? command.name : composerCommandLabel(command.name);
+                        const label = getSlashLabel(command, t);
                         return (
                           <CommandPaletteItem
                             key={`${command.source}:${command.name}`}
@@ -2362,28 +2321,16 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
               )}
             </div>
           )}
-          <div
+          <ComposerSurface
             ref={nativeDropTarget}
             data-native-file-drag={nativeFileDrag || undefined}
             className={planModeActive ? `plan-mode-composer${planModeGlowReady ? " plan-mode-composer-active" : ""}` : undefined}
             style={{
-              position: "relative",
-              // The bottom control bar deliberately overlaps the lower part of
-              // the composer. Do not create a stacking context here: both send
-              // and stop must stay above that bar, even with the drawer open.
-              zIndex: "auto",
-              minWidth: 0,
-              display: "flex",
-              flexDirection: "column",
-              gap: 8,
-              alignItems: "flex-start",
-              background: "var(--input-bg)",
+              ...(hasBuiltInCommand ? { borderRadius: 9, padding: "10px 12px 8px", gap: 7 } : {}),
               border: `1px solid ${planModeActive && planModeGlowReady ? "color-mix(in srgb, #60a5fa 54%, var(--border))" : bashMode ? "var(--tool-bg)" : "color-mix(in srgb, var(--border) 70%, transparent)"}`,
-              borderRadius: "var(--radius-card)",
-              padding: "10px 10px 10px 14px",
               boxShadow: planModeActive && planModeGlowReady
                 ? "0 9px 24px rgba(37, 99, 235, 0.16), 0 0 0 1px rgba(96, 165, 250, 0.3), 0 0 16px rgba(59, 130, 246, 0.16)"
-                : "var(--shadow-soft)",
+                : hasBuiltInCommand ? "0 2px 5px rgb(0 0 0 / 8%)" : "var(--shadow-soft)",
               transition: planModeActive
                 ? "border-color 860ms cubic-bezier(0.16, 1, 0.3, 1), background var(--transition-ui), box-shadow 860ms cubic-bezier(0.16, 1, 0.3, 1)"
                 : "border-color var(--transition-ui), background var(--transition-ui), box-shadow var(--transition-ui)",
@@ -2448,17 +2395,17 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
                 );
               })}
           </div>}
+          {hasBuiltInCommand && (
+            <div className="composer-command-row" role="group" aria-label={t("chat.builtIn")}>
+              {commandChip}
+            </div>
+          )}
           {/* The controls below intentionally overlap the composer. Keep their
               reserved space outside the textarea so content sizing can never
               consume it. */}
-          <div style={{ width: "100%", minWidth: 0, paddingBottom: 42 }}>
+          <div style={{ width: "100%", minWidth: 0, paddingBottom: hasBuiltInCommand ? 32 : 42 }}>
           <div className="composer-command-editor" style={{ position: "relative", minWidth: 0 }}>
-          {composerCommand && activeComposerCommand ? <div style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none" }}>
-          <LabelTooltip content={composerCommand.label}><span ref={commandChipRef} className="composer-command-chip message-resource-tag message-resource-capability" style={{ display: "inline-flex", alignItems: "center", gap: 6, position: "absolute", top: 0, left: 0, zIndex: 1, pointerEvents: "auto", maxWidth: "calc(100% - 48px)", height: "max(28px, var(--message-line-height))", boxSizing: "border-box", padding: "2px 6px 2px 8px", border: "1px solid color-mix(in srgb, var(--accent) 12%, var(--border))", borderRadius: "var(--radius-card)", background: "color-mix(in srgb, var(--accent) 7%, var(--bg-panel))", color: "var(--accent)", fontWeight: 600, fontSize: "var(--message-font-size)", lineHeight: "20px" }}>
-            <SlashCommandPaletteIcon command={activeComposerCommand} source={activeComposerCommand.source === "prompt" ? "builtin" : activeComposerCommand.source} />
-            <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500 }}>{composerCommand.label}</span>
-            <button type="button" disabled={inputLocked} onClick={removeComposerCommand} aria-label={t("chat.removeCommand", { name: composerCommand.label })} style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0, width: 20, height: 20, border: 0, borderRadius: 4, background: "transparent", color: "inherit", cursor: inputLocked ? "default" : "pointer" }}>×</button>
-          </span></LabelTooltip></div> : null}
+          {hasInlineCommand && <div style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none" }}>{commandChip}</div>}
           <textarea
             ref={textareaRef}
             value={composerText}
@@ -2484,9 +2431,9 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
               const el = e.currentTarget;
               updateAtQuery(composerPrefix + el.value, el.selectionStart + composerPrefix.length);
             }}
-            onScroll={(event) => {
+            onScroll={hasInlineCommand ? (event) => {
               if (commandChipRef.current) commandChipRef.current.style.transform = `translateY(${-event.currentTarget.scrollTop}px)`;
-            }}
+            } : undefined}
             onPaste={handlePaste}
             data-composer-attachments
             onKeyDownCapture={event => {
@@ -2517,17 +2464,17 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
               // Geometry must update immediately when the inline chip changes.
               transitionProperty: "color, opacity",
               fontSize: "var(--message-font-size)",
-              lineHeight: hasComposerCommand ? "max(26px, var(--message-line-height))" : "var(--message-line-height)",
+              lineHeight: hasInlineCommand ? "max(26px, var(--message-line-height))" : "var(--message-line-height)",
               fontFamily: "var(--font-ui)",
               fontWeight: 400,
-              minHeight: isMobile ? 52 : 56,
+              minHeight: textareaMinHeight,
               maxHeight: 200,
               overflowY: "hidden",
               boxSizing: "border-box",
               // Let modern Chromium grow and shrink this element from its
               // content. The max height above takes over as a scroll limit.
               fieldSizing: "content",
-              textIndent: hasComposerCommand ? "var(--composer-command-indent, 0px)" : undefined,
+              textIndent: hasInlineCommand ? "var(--composer-command-indent, 0px)" : undefined,
               paddingTop: 0,
               paddingLeft: 0,
               paddingBottom: 0,
@@ -2537,7 +2484,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
           </div>
           </div>
 
-          <div data-composer-actions style={{ position: "absolute", zIndex: 3, right: 24, bottom: 10, display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          <div data-composer-actions style={{ position: "absolute", zIndex: 3, right: hasBuiltInCommand ? 12 : 24, bottom: composerActionsInset, minHeight: 32, display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
           {contextControl}
           {isStreaming && canQueueStreamingMessage && planMode?.phase !== "executing" ? (
             <div style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>
@@ -2556,6 +2503,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
                     fontSize: 13, fontWeight: 500, letterSpacing: "-0.01em",
                     boxShadow: "0 4px 12px rgba(0,0,0,0.25)",
                     transition: "background var(--transition-ui), box-shadow var(--transition-ui)",
+                    ...compactActionStyle,
                   }}
                   onMouseEnter={(event) => { event.currentTarget.style.opacity = "0.86"; }}
                   onMouseLeave={(event) => { event.currentTarget.style.opacity = "1"; }}
@@ -2570,56 +2518,31 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
             </div>
           ) : isStreaming ? (
             <Tooltip>
-            <TooltipTrigger render={<button
+            <TooltipTrigger render={<ComposerActionButton
+              action="stop"
+              isDark={isDark}
+              style={compactActionStyle}
               onClick={planMode?.phase === "executing" && onCancelPlan ? () => setStopPlanConfirmOpen(true) : onAbort}
-                  aria-label={planMode?.phase === "executing" ? t("plan.stop") : t("chat.stopAgent")}
-              style={{
-                pointerEvents: "auto",
-                display: "flex", alignItems: "center", gap: 6,
-                padding: "7px 14px", height: 32,
-                background: isDark ? "#ffffff" : "#080707",
-                border: "none", borderRadius: 16,
-                color: isDark ? "#080707" : "#fff",
-                cursor: "pointer", fontSize: 13, fontWeight: 500,
-                letterSpacing: "-0.01em", boxShadow: "0 4px 12px rgba(0,0,0,0.25)",
-              }}
+              aria-label={planMode?.phase === "executing" ? t("plan.stop") : t("chat.stopAgent")}
             >
-              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" rx="1.5" fill="currentColor" /></svg>
               {planMode?.phase === "executing" ? t("plan.stop") : t("chat.stop")}
-            </button>} />
+            </ComposerActionButton>} />
             <TooltipContent>{t("chat.stopAgent")}</TooltipContent>
             </Tooltip>
           ) : !isStreaming && (
-            <button
-              type="button"
+            <ComposerActionButton
+              action="send"
+              isDark={isDark}
+              style={compactActionStyle}
+              emphasized={Boolean(value.trim() || attachedImages.length || references.length)}
               onClick={handleSend}
               disabled={inputLocked || attachmentJobs > 0 || Boolean(automationMode?.enabled && (!automationMode.ready || automationMode.changing || automationMode.error)) || (!value.trim() && !attachedImages.length && !references.length)}
-              style={{
-                pointerEvents: "auto",
-                flexShrink: 0,
-                display: "flex", alignItems: "center", gap: 6,
-                padding: "7px 14px", height: 32,
-                background: (value.trim() || attachedImages.length || references.length) ? (isDark ? "#ffffff" : "#080707") : "var(--bg-panel)",
-                border: "none",
-                borderRadius: 16,
-                color: (value.trim() || attachedImages.length || references.length) ? (isDark ? "#080707" : "#fff") : "var(--text-dim)",
-                cursor: (value.trim() || attachedImages.length || references.length) ? "pointer" : "not-allowed",
-                fontSize: 13,
-                fontWeight: 500,
-                letterSpacing: "-0.01em",
-                boxShadow: (value.trim() || attachedImages.length || references.length) ? "0 4px 12px rgba(0,0,0,0.25)" : "none",
-                transition: "background var(--transition-ui), box-shadow var(--transition-ui)",
-              }}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                <path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z" />
-                <path d="m21.854 2.147-10.94 10.939" />
-              </svg>
               {t("chat.send")}
-            </button>
+            </ComposerActionButton>
           )}
           </div>
-          </div>
+          </ComposerSurface>
           <AlertDialog open={stopPlanConfirmOpen} onOpenChange={setStopPlanConfirmOpen}>
             <AlertDialogContent>
               <div className="flex flex-col px-6 pb-5 pt-6 text-center">
@@ -2649,7 +2572,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
 
         {/* Bottom bar: left | center (context) | right */}
         <div style={{
-          marginTop: isMobile ? 8 : -42,
+          marginTop: isMobile ? 8 : -(32 + composerActionsInset),
           padding: isMobile ? undefined : `0 ${composerActionReservation}px 0 6px`,
           position: "relative",
           zIndex: 1,
@@ -2703,7 +2626,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
 
             </div>
             {/* Model selector: searchable provider groups. */}
-            {(modelOptions.length > 0 || currentName || modelError) && onModelChange && (
+            {(waitingForModels || modelOptions.length > 0 || currentName || modelError || isAutoModelSelection) && onModelChange && (
               <Popover.Root open={modelDropdownOpen} onOpenChange={(open) => {
                 setModelDropdownOpen(open);
                 if (!open) setModelFilter("");
@@ -2712,9 +2635,9 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
                 <Tooltip>
                   <Popover.Trigger render={<TooltipTrigger render={<button
                     type="button"
-                    disabled={modelSwitching}
-                    aria-busy={modelSwitching || undefined}
-                    aria-label={currentName ? t("chat.changeModelTo", { model: currentName }) : t("chat.changeModel")}
+                    disabled={modelSwitching || waitingForModels}
+                    aria-busy={modelSwitching || waitingForModels || undefined}
+                    aria-label={waitingForModels ? t("chat.loadingModels") : currentName ? t("chat.changeModelTo", { model: currentName }) : t("chat.changeModel")}
                     className={`${selectorStyles.trigger} ${selectorStyles.modelTrigger}`}
                     onKeyDown={(event) => {
                       if (event.key === "ArrowDown") {
@@ -2723,11 +2646,11 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
                       }
                     }}
                   >
-                    {modelSwitching && <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" style={{ animation: "spin 0.8s linear infinite", flexShrink: 0 }} aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36" /></svg>}
-                    <span className={selectorStyles.name}>{currentName ?? t(modelOptions.length > 0 ? "chat.selectModel" : "chat.noModels")}</span>
+                    {(modelSwitching || waitingForModels) && <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" style={{ animation: "spin 0.8s linear infinite", flexShrink: 0 }} aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36" /></svg>}
+                    <span className={selectorStyles.name}>{currentName ?? t(waitingForModels ? "chat.loadingModels" : modelOptions.length > 0 ? "chat.selectModel" : "chat.noModels")}</span>
                     <ChevronDownIcon size={13} aria-hidden="true" />
                   </button>} />} />
-                  <TooltipContent>{t(modelSwitching ? "chat.switchingModel" : modelOptions.length > 0 ? "chat.changeModel" : "chat.noAvailableModels")}</TooltipContent>
+                  <TooltipContent>{t(waitingForModels ? "chat.loadingModels" : modelSwitching ? "chat.switchingModel" : modelOptions.length > 0 ? "chat.changeModel" : "chat.noAvailableModels")}</TooltipContent>
                 </Tooltip>
                 <Popover.Portal>
                   <Popover.Positioner side="top" align="start" sideOffset={6} collisionPadding={8} style={{ zIndex: 1200 }}>

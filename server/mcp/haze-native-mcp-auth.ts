@@ -1,7 +1,5 @@
-import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getAuthConfig } from "../../lib/auth/config";
-import { readRuntimeHazeSession } from "../../lib/auth/runtime-session";
+import { getRuntimeHazeConfig, readRuntimeHazeSession } from "../../lib/auth/runtime-session";
 import { matchesHazeRuntimeSession, refreshHazeRuntimeSession } from "../../lib/auth/haze-runtime-store.mjs";
 
 export interface HazeMcpIdentity {
@@ -24,8 +22,8 @@ export function assertHazeMcpIdentity(binding: HazeMcpIdentity): void {
 export async function resolveHazeNativeMcpHeaders(binding: HazeMcpIdentity, signal?: AbortSignal | null): Promise<Record<string, string>> {
   signal?.throwIfAborted();
   assertHazeMcpIdentity(binding);
-  const config = getAuthConfig()!;
-  const session = await refreshHazeRuntimeSession({ ...config, path: join(getAgentDir(), "eureka-haze-runtime-session.json") }, binding, async (token: string) => {
+  const config = getRuntimeHazeConfig()!;
+  const session = await refreshHazeRuntimeSession(config, binding, async (token: string) => {
     // A refresh may rotate the token. Finish and persist it under the shared
     // file lock even when the requesting MCP operation was cancelled meanwhile.
     const response = await fetch(`${config.issuer}/api/oauth/token`, {

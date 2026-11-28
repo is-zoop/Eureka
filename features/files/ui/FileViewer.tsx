@@ -11,6 +11,7 @@ import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
 import { editorDarkTheme, editorLightTheme } from "@/components/content/code-theme";
 import ReactMarkdown from "react-markdown";
 import { useTheme } from "@/features/workspace/client/useTheme";
+import { recordingFileUrl, type RecordingFileRef } from "@/features/browser-recording/shared/recording-transcript";
 import {
   DOCX_PREVIEW_MAX_BYTES,
   getFileExt,
@@ -47,6 +48,7 @@ export type { FileViewerState } from "@/features/files/shared/file-viewer-state"
 
 interface Props {
   filePath: string;
+  recording?: RecordingFileRef;
   cwd?: string;
   sourceSessionId?: string | null;
   onOpenFile?: (filePath: string) => void;
@@ -231,14 +233,14 @@ function getFileApiUrl(
   return `/api/files/${encoded}?${searchParams.toString()}`;
 }
 
-function DownloadLink({ filePath, sourceSessionId }: { filePath: string; sourceSessionId?: string | null }) {
+function DownloadLink({ filePath, sourceSessionId, href }: { filePath: string; sourceSessionId?: string | null; href?: string }) {
   const { t } = useI18n();
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <a
-            href={getFileApiUrl(filePath, "download", sourceSessionId)}
+            href={href ?? getFileApiUrl(filePath, "download", sourceSessionId)}
             download={getFileName(filePath)}
             aria-label={t("i18n.downloadFile")}
             className="file-viewer-icon-button"
@@ -763,6 +765,7 @@ function AudioViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Pr
 
 function DocumentViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Props) {
   const { t } = useI18n();
+  const { theme, isDark } = useTheme();
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
   const [size, setSize] = useState<number | null>(null);
@@ -774,7 +777,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }:
   const isPdf = ext === "pdf";
   const previewUrl = isPdf
     ? getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined)
-    : getFileApiUrl(filePath, "preview", sourceSessionId, bust ? { v: bust } : undefined);
+    : getFileApiUrl(filePath, "preview", sourceSessionId, { theme, ...(bust ? { v: bust } : {}) });
 
   useEffect(() => {
     setBust(0);
@@ -921,10 +924,11 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }:
         ) : (
           <iframe
             key={previewUrl}
+            className="file-viewer-content"
             src={previewUrl}
             sandbox={isPdf ? undefined : "allow-same-origin"}
             title={t("i18n.previewFile", { file: getFileName(filePath) })}
-            style={{ width: "100%", height: "100%", border: "none", background: isPdf ? "var(--bg)" : "#eef1f5" }}
+            style={{ width: "100%", height: "100%", border: "none", background: !isPdf && isDark ? "#eef1f5" : undefined }}
           />
         )}
       </div>
@@ -934,6 +938,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }:
 
 export function FileViewer({
   filePath,
+  recording,
   cwd,
   sourceSessionId,
   onOpenFile,
@@ -958,23 +963,25 @@ export function FileViewer({
   return (
     <TextFileViewer
       filePath={filePath}
-      cwd={cwd}
+      recording={recording}
+      cwd={recording ? undefined : cwd}
       sourceSessionId={sourceSessionId}
       onOpenFile={onOpenFile}
-      onMentionLines={onMentionLines}
-      onAtMention={onAtMention}
+      onMentionLines={recording ? undefined : onMentionLines}
+      onAtMention={recording ? undefined : onAtMention}
       gitRefreshKey={gitRefreshKey}
       gitDiffMode={gitDiffMode}
       initialDisplayMode={initialDisplayMode}
       initialState={initialState}
       onStateChange={onStateChange}
-      watchEnabled={watchEnabled}
+      watchEnabled={!recording && watchEnabled}
     />
   );
 }
 
 function TextFileViewer({
   filePath,
+  recording,
   cwd,
   sourceSessionId,
   onOpenFile,
@@ -989,6 +996,8 @@ function TextFileViewer({
 }: Props) {
   const { isDark } = useTheme();
   const { t } = useI18n();
+  const recordingUrl = recording && recordingFileUrl(recording);
+  const recordingError = recordingUrl ? t("chat.fileUnavailable") : undefined;
   const [data, setData] = useState<FileData | null>(null);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
   const [gitDiffLoading, setGitDiffLoading] = useState(false);
@@ -1063,8 +1072,14 @@ function TextFileViewer({
 
   const fetchContent = useCallback((filePath: string) => {
     const requestId = ++contentRequestRef.current;
-    return fetch(getFileApiUrl(filePath, "read", sourceSessionId))
-      .then((r) => r.json())
+    return fetch(recordingUrl ?? getFileApiUrl(filePath, "read", sourceSessionId), recordingUrl
+      ? { cache: "no-store", signal: AbortSignal.timeout(15000) } : undefined)
+      .then(async (response) => {
+        if (!recordingUrl) return response.json();
+        if (!response.ok) return { error: recordingError };
+        const json = await response.text();
+        return { content: JSON.stringify(JSON.parse(json), null, 2), language: "json", size: new TextEncoder().encode(json).length };
+      })
       .then((d: FileData & { error?: string }) => {
         if (requestId !== contentRequestRef.current) return null;
         if (d.error) {
@@ -1080,7 +1095,7 @@ function TextFileViewer({
         setError(String(e));
         return null;
       });
-  }, [sourceSessionId]);
+  }, [recordingError, recordingUrl, sourceSessionId]);
 
   const fetchGitDiff = useCallback(async (targetPath: string) => {
     const requestId = ++gitDiffRequestRef.current;
@@ -1340,7 +1355,7 @@ function TextFileViewer({
         <FileViewerTooltip content={metadata}>
           <span className="file-viewer-meta">{metadata}</span>
         </FileViewerTooltip>
-        {!isDeletedDiff && (
+        {!recording && !isDeletedDiff && (
           <FileViewerTooltip content={watching ? t("i18n.liveSync") : t("i18n.notWatching")}>
             <span
               aria-label={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
@@ -1427,7 +1442,7 @@ function TextFileViewer({
             )}
           </div>
 
-          {!isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
+          {!isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} href={recordingUrl} />}
         </div>
       </div>
 
@@ -1439,7 +1454,7 @@ function TextFileViewer({
           viewerStateRef.current.scrollTop = event.currentTarget.scrollTop;
           viewerStateRef.current.scrollLeft = event.currentTarget.scrollLeft;
         }}
-        style={{ flex: 1, overflow: "auto", background: "var(--bg)" }}
+        style={{ flex: 1, overflow: "auto" }}
       >
         {effectiveDisplayMode === "diff" && hasGitDiff ? (
           <DiffView patch={gitDiff.patch!} />
@@ -1447,8 +1462,8 @@ function TextFileViewer({
           <iframe
             srcDoc={content}
             sandbox="allow-scripts"
-            style={{ width: "100%", height: "100%", border: "none", background: "var(--bg)" }}
-             title={t("i18n.htmlPreview")}
+            style={{ width: "100%", height: "100%", border: "none", background: "inherit" }}
+            title={t("i18n.htmlPreview")}
           />
         ) : isMarkdown && effectiveDisplayMode === "preview" ? (
           <div

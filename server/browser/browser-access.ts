@@ -4,13 +4,14 @@ import { readRuntimeHazeSession } from "../../lib/auth/runtime-session";
 import { getAuthConfig } from "../../lib/auth/config";
 import { browserOwner, hasBrowser } from "./browser-runtime";
 import { resolveSessionPath } from "../../features/sessions/server/session-reader";
+import { WORKSPACE_BROWSER_SESSION_ID } from "../../features/workspace/platform/browser-types";
 export async function browserAccess(sessionId: string | null) {
   if (sessionId?.startsWith("automation:")) throw new Error("旧版自动化网页会话已停用，请从应用目录打开独立应用。");
   const auth = await readAuthSession();
   const runtime = readRuntimeHazeSession();
   if (!auth || !runtime || auth.principal.subject !== runtime.principal.subject) throw new Error("请登录当前 Haze 账号后使用浏览器");
   const owner = browserOwner(getAuthConfig()!.issuer, auth.principal.subject);
-  if (!sessionId || (!hasBrowser(owner, sessionId) && !getRpcSession(sessionId)?.isAlive() && !await resolveSessionPath(sessionId))) throw new Error("会话不存在");
+  if (!sessionId || (sessionId !== WORKSPACE_BROWSER_SESSION_ID && !hasBrowser(owner, sessionId) && !getRpcSession(sessionId)?.isAlive() && !await resolveSessionPath(sessionId))) throw new Error("会话不存在");
   return { owner, sessionId };
 }
 export function browserError(error: unknown): string {

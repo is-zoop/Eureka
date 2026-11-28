@@ -15,6 +15,7 @@ import { GUEST_AVATAR_URL, GUEST_AVATAR_URLS } from "@/lib/auth/guest";
 
 export type SidebarUser = {
   name: string;
+  workspaceKey?: string;
   email?: string | null;
   avatarUrl?: string | null;
 };

@@ -10,11 +10,12 @@ import { clearHazeRuntimeSession, readHazeRuntimeState, refreshHazeRuntimeSessio
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "eureka-haze-auth-"));
-  const state = { rotations: 0, rejectedRefreshes: 0, credentials: 0, key: "test-personal-key-one", refresh: "test-refresh-seed", access: null, failProfile: false };
+  const state = { rotations: 0, rejectedRefreshes: 0, credentials: 0, key: "test-personal-key-one", refresh: "test-refresh-seed", access: null, failProfile: false, failRefresh: false };
   const server = createServer(async (request, response) => {
     const send = (status, value) => { response.writeHead(status, { "Content-Type": "application/json" }); response.end(JSON.stringify(value)); };
     if (request.url === "/api/oauth/token") {
       let body = ""; for await (const chunk of request) body += chunk;
+      if (state.failRefresh) return send(503, { error: "temporarily_unavailable" });
       if (new URLSearchParams(body).get("refresh_token") !== state.refresh) {
         state.rejectedRefreshes++; return send(400, { error: "invalid_grant" });
       }
@@ -38,7 +39,7 @@ async function fixture(t) {
   const config = { path: join(root, "eureka-haze-runtime-session.json"), issuer, clientId: "test-client", sessionSecret: "test-only-secret-with-at-least-32-characters" };
   const session = { providerId: "haze-oidc", refreshToken: state.refresh, expiresAt: 0, principal: { subject: "user-a", name: "Test", permissions: ["page.marketplace"] } };
   const login = await startHazeRuntimeSession(config, session);
-  const env = { PI_CODING_AGENT_DIR: root, EUREKA_AUTH_HAZE_ISSUER: issuer, EUREKA_AUTH_CLIENT_ID: config.clientId,
+  const env = { NODE_ENV: "production", PI_CODING_AGENT_DIR: root, EUREKA_AUTH_HAZE_ISSUER: issuer, EUREKA_AUTH_CLIENT_ID: config.clientId,
     EUREKA_AUTH_SESSION_SECRET: config.sessionSecret, EUREKA_AUTH_REDIRECT_URI: "http://localhost/callback" };
   t.after(async () => { server.closeAllConnections(); await new Promise((done) => server.close(done)); await rm(root, { recursive: true, force: true }); });
   const refresh = async (token) => {
@@ -47,16 +48,44 @@ async function fixture(t) {
     if (!response.ok) throw new Error("Refresh rejected");
     return { accessToken: data.access_token, refreshToken: data.refresh_token, expiresIn: data.expires_in };
   };
-  const hook = (overrides = {}) => new Promise((done, reject) => {
+  const hook = (overrides = {}, envOverrides = {}) => new Promise((done, reject) => {
     const guard = { source: issuer, subject: "user-a", url: "http://localhost:3000/api/mcp", ...overrides };
     const child = spawn(process.execPath, [resolve("lib/haze-mcp-request-headers.mjs"), "--plugin-guard", Buffer.from(JSON.stringify(guard)).toString("base64url")],
-      { cwd: process.cwd(), env: { ...process.env, ...env }, windowsHide: true, timeout: 15000, stdio: ["pipe", "pipe", "pipe"] });
+      { cwd: process.cwd(), env: { ...process.env, ...env, ...envOverrides }, windowsHide: true, timeout: 15000, stdio: ["pipe", "pipe", "pipe"] });
     let output = "", error = "";
     child.stdout.on("data", (chunk) => { output += chunk; }); child.stderr.on("data", (chunk) => { error += chunk; });
     child.on("error", reject); child.on("close", (code) => done({ code, output, error }));
     child.stdin.end(JSON.stringify({ url: "http://localhost:3000/api/mcp" }));
   });
   return { root, config, state, login, session, env, refresh, hook };
+}
+
+function withEnvironment(t, env) {
+  const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
+const authCookieName = "eureka_marketplace_session";
+
+async function webAuthFixture(t, f) {
+  withEnvironment(t, f.env);
+  const cookieStub = join(f.root, "cookie.cjs");
+  await writeFile(cookieStub, "exports.cookies = async () => ({ get: (name) => name === 'eureka_marketplace_session' ? { value: globalThis.__hazeAuthCookieTest } : undefined });");
+  t.after(() => { delete globalThis.__hazeAuthCookieTest; });
+  const jiti = createJiti(import.meta.url, { tsconfigPaths: true, alias: {
+    "server-only": resolve("node_modules/next/dist/compiled/server-only/empty.js"),
+    "next/headers": cookieStub,
+  } });
+  const { seal } = await jiti.import("../../lib/auth/crypto.ts");
+  const setCookie = (session) => { globalThis.__hazeAuthCookieTest = seal(session, f.config.sessionSecret); };
+  setCookie(f.login);
+  return { jiti, setCookie };
 }
 
 test("Next and independent MCP processes share single-use token rotation", async (t) => {
@@ -121,18 +150,7 @@ test("failed refresh preserves the encrypted login and cannot emit credentials; 
 
 test("cookie and marketplace paths use shared rotation and preserve it when user-info fails", async (t) => {
   const f = await fixture(t);
-  const previous = Object.fromEntries(Object.keys(f.env).map((key) => [key, process.env[key]])); Object.assign(process.env, f.env);
-  t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
-  const cookieStub = join(f.root, "cookie.cjs");
-  await writeFile(cookieStub, "exports.cookies = async () => ({get: (name) => name === 'eureka_marketplace_session' ? {value: globalThis.__hazeAuthCookieTest} : undefined});");
-  t.after(() => { delete globalThis.__hazeAuthCookieTest; });
-  const jiti = createJiti(import.meta.url, { tsconfigPaths: true, alias: {
-    "server-only": resolve("node_modules/next/dist/compiled/server-only/empty.js"),
-    "next/headers": cookieStub,
-  } });
-  const { seal } = await jiti.import("../../lib/auth/crypto.ts");
-  const setCookie = (session) => { globalThis.__hazeAuthCookieTest = seal(session, f.config.sessionSecret); };
-  setCookie(f.login);
+  const { jiti, setCookie } = await webAuthFixture(t, f);
   const { refreshMarketplaceSession } = await jiti.import("../../lib/auth/marketplace.ts");
   f.state.failProfile = true;
   assert.equal(await refreshMarketplaceSession(true), null);
@@ -147,4 +165,93 @@ test("cookie and marketplace paths use shared rotation and preserve it when user
   assert.equal(await refreshMarketplaceSession(true), null);
   setCookie(f.session); // Cookies predating login binding must reauthenticate.
   assert.equal(await refreshMarketplaceSession(true), null);
+});
+
+test("profile keeps cookies and the current login through Haze outages, then revalidates access", async (t) => {
+  const f = await fixture(t);
+  const { jiti } = await webAuthFixture(t, f);
+  const { GET: profile } = await jiti.import("../../app/api/marketplace-auth/session/route.ts");
+
+  async function assertUnavailable() {
+    const response = await profile();
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal(response.headers.get("Set-Cookie"), null);
+    const body = await response.json();
+    assert.equal(body.authenticated, true);
+    assert.equal(body.guest, false);
+    assert.equal(body.marketplace, false);
+    assert.equal(body.cloudUnavailable, true);
+    assert.equal(body.user.name, f.login.principal.name);
+    assert.deepEqual(body.user.permissions, []);
+    assert.equal(readHazeRuntimeState(f.config).session.runtimeId, f.login.runtimeId);
+  }
+
+  const beforeRefresh = await readFile(f.config.path, "utf8");
+  f.state.failRefresh = true;
+  await assertUnavailable();
+  assert.equal(await readFile(f.config.path, "utf8"), beforeRefresh);
+
+  f.state.failRefresh = false;
+  f.state.failProfile = true;
+  await assertUnavailable();
+  assert.equal(f.state.rotations, 1);
+  assert.equal(readHazeRuntimeState(f.config).session.refreshToken, f.state.refresh);
+
+  const fetch = globalThis.fetch;
+  globalThis.fetch = (url, ...args) => String(url).endsWith("/api/oauth/userinfo")
+    ? Promise.reject(new DOMException("Timed out", "TimeoutError"))
+    : fetch(url, ...args);
+  try {
+    await assertUnavailable();
+  } finally {
+    globalThis.fetch = fetch;
+  }
+
+  f.state.failProfile = false;
+  const recovered = await profile();
+  const body = await recovered.json();
+  assert.equal(body.guest, false);
+  assert.equal(body.marketplace, true);
+  assert.equal(body.cloudUnavailable, false);
+  assert.ok(recovered.cookies.get(authCookieName).maxAge > 0);
+  assert.equal(f.state.rotations, 1);
+  assert.equal(f.state.rejectedRefreshes, 0);
+
+  // An explicit upstream rejection still ends the login.
+  f.state.access = "test-revoked";
+  const rejected = await profile();
+  assert.equal((await rejected.json()).guest, true);
+  assert.equal(rejected.cookies.get(authCookieName).maxAge, 0);
+  assert.equal(readHazeRuntimeState(f.config), null);
+});
+
+test("development Next and MCP share an isolated login while the installed login survives", async (t) => {
+  const f = await fixture(t);
+  const devEnv = { NODE_ENV: "development", EUREKA_AUTH_SESSION_SECRET: "test-development-key-long-enough" };
+  withEnvironment(t, { ...f.env, ...devEnv });
+  const jiti = createJiti(import.meta.url, { tsconfigPaths: true, alias: {
+    "server-only": resolve("node_modules/next/dist/compiled/server-only/empty.js"),
+  } });
+  const { clearRuntimeHazeSession, getRuntimeHazeConfig, readRuntimeHazeSession, writeRuntimeHazeSession } = await jiti.import("../../lib/auth/runtime-session.ts");
+  const { resolveHazeNativeMcpHeaders } = await jiti.import("../../server/mcp/haze-native-mcp-auth.ts");
+  const installed = await readFile(f.config.path, "utf8");
+  assert.equal(readRuntimeHazeSession(), null);
+
+  f.state.access = "test-dev-access";
+  const devLogin = await writeRuntimeHazeSession({ ...f.session, accessToken: f.state.access, expiresAt: Date.now() + 600_000 });
+  assert.equal(getRuntimeHazeConfig().path, join(f.root, "eureka-haze-runtime-session.dev.json"));
+  assert.equal(readRuntimeHazeSession().runtimeId, devLogin.runtimeId);
+  const binding = { source: f.config.issuer, subject: devLogin.principal.subject, providerId: devLogin.providerId, runtimeId: devLogin.runtimeId };
+  const expectedHeaders = { Authorization: `Bearer ${f.state.key}` };
+  assert.deepEqual(await resolveHazeNativeMcpHeaders(binding), expectedHeaders);
+  const hook = await f.hook({}, devEnv);
+  assert.equal(hook.code, 0, hook.error);
+  assert.deepEqual(JSON.parse(hook.output), expectedHeaders);
+
+  assert.equal(await clearRuntimeHazeSession(devLogin), true);
+  assert.equal(readRuntimeHazeSession(), null);
+  assert.equal(await readFile(f.config.path, "utf8"), installed);
+  Object.assign(process.env, f.env);
+  assert.equal(readRuntimeHazeSession().runtimeId, f.login.runtimeId);
 });

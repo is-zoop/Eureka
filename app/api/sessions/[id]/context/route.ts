@@ -3,7 +3,7 @@ import { authorizeCreationSessionId } from "@/features/automation/authoring/auto
 import { NextResponse } from "next/server";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { resolveSessionPath, buildSessionContext, buildSessionHistory, SessionHistoryCursorError } from "@/features/sessions/server/session-reader";
-import { getRpcSession } from "@/server/agent/rpc-manager";
+import { peekRpcSession } from "@/server/agent/rpc-session-registry";
 
 export async function GET(
   req: Request,
@@ -17,8 +17,7 @@ export async function GET(
   const deferToolResultImages = url.searchParams.has("deferMedia");
 
   try {
-    const rpc = getRpcSession(id);
-    const liveRpc = rpc?.isAlive() ? rpc : undefined;
+    const liveRpc = peekRpcSession(id);
     const filePath = liveRpc ? null : await resolveSessionPath(id);
     if (!liveRpc && !filePath) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });

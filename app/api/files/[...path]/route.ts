@@ -364,7 +364,7 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function wrapDocxPreviewHtml(bodyHtml: string, fileName: string): string {
+function wrapDocxPreviewHtml(bodyHtml: string, fileName: string, darkViewer: boolean): string {
   return `<!doctype html>
 <html>
 <head>
@@ -372,7 +372,7 @@ function wrapDocxPreviewHtml(bodyHtml: string, fileName: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root { color-scheme: light; }
-  html, body { margin: 0; min-height: 100%; background: #eef1f5; color: #171717; }
+  html, body { margin: 0; min-height: 100%; background: ${darkViewer ? "#eef1f5" : "#fff"}; color: #171717; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; padding: 28px; }
   main {
     box-sizing: border-box;
@@ -381,7 +381,7 @@ function wrapDocxPreviewHtml(bodyHtml: string, fileName: string): string {
     margin: 0 auto;
     padding: 56px 64px;
     background: #fff;
-    box-shadow: 0 8px 28px rgba(15, 23, 42, 0.14);
+    box-shadow: ${darkViewer ? "0 8px 28px rgba(15, 23, 42, 0.14)" : "none"};
   }
   .file-title {
     margin: 0 0 28px;
@@ -524,7 +524,7 @@ export async function GET(
           convertImage: mammoth.images.dataUri,
         }
       );
-      const html = wrapDocxPreviewHtml(result.value, path.basename(filePath));
+      const html = wrapDocxPreviewHtml(result.value, path.basename(filePath), request.nextUrl.searchParams.get("theme") === "dark");
       return new Response(html, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",

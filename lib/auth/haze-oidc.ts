@@ -12,18 +12,32 @@ function configOrThrow() {
   return config;
 }
 
+async function hazeFetch(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, cache: "no-store", signal: AbortSignal.timeout(8000) });
+  } catch {
+    throw new IdentityProviderError("haze_unavailable", "Haze could not be reached", true);
+  }
+}
+
+function retryableResponseFailure(response: Response): boolean {
+  // This also covers a successful status with an interrupted or malformed body.
+  return response.ok || response.status === 408 || response.status === 429 || response.status >= 500;
+}
+
 async function tokenRequest(values: Record<string, string>): Promise<ProviderTokens> {
   const config = configOrThrow();
-  const response = await fetch(`${config.issuer}/api/oauth/token`, {
+  const response = await hazeFetch(`${config.issuer}/api/oauth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body: new URLSearchParams({ client_id: config.clientId, ...values }),
-    cache: "no-store",
-    signal: AbortSignal.timeout(8000),
   });
-  const body = await response.json().catch(() => ({})) as TokenPayload;
-  if (!response.ok || !body.access_token || !body.refresh_token || !body.expires_in) throw new IdentityProviderError(body.error ?? "token_exchange_failed", body.error_description ?? "Haze token exchange failed");
-  return { accessToken: body.access_token, refreshToken: body.refresh_token, expiresIn: body.expires_in };
+  const body = (await response.json().catch(() => null) ?? {}) as TokenPayload;
+  const expiresIn = body.expires_in;
+  if (!response.ok || !body.access_token || !body.refresh_token || typeof expiresIn !== "number" || !Number.isFinite(expiresIn) || expiresIn <= 0) {
+    throw new IdentityProviderError(body.error ?? "token_exchange_failed", body.error_description ?? "Haze token exchange failed", retryableResponseFailure(response));
+  }
+  return { accessToken: body.access_token, refreshToken: body.refresh_token, expiresIn };
 }
 
 export const hazeOidcProvider: IdentityProvider = {
@@ -44,9 +58,11 @@ export const hazeOidcProvider: IdentityProvider = {
   },
   async userInfo(accessToken) {
     const config = configOrThrow();
-    const response = await fetch(`${config.issuer}/api/oauth/userinfo`, { headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" }, cache: "no-store", signal: AbortSignal.timeout(8000) });
-    const body = await response.json().catch(() => ({})) as UserInfoPayload;
-    if (!response.ok || !body.sub || !body.name) throw new IdentityProviderError(body.error ?? "userinfo_failed", body.error_description ?? "Haze user info request failed");
+    const response = await hazeFetch(`${config.issuer}/api/oauth/userinfo`, { headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" } });
+    const body = (await response.json().catch(() => null) ?? {}) as UserInfoPayload;
+    if (!response.ok || !body.sub || !body.name) {
+      throw new IdentityProviderError(body.error ?? "userinfo_failed", body.error_description ?? "Haze user info request failed", retryableResponseFailure(response));
+    }
     return { subject: body.sub, name: body.name, phone: body.phone, email: body.email, avatarUrl: body.avatar_url, permissions: body.permissions ?? [] };
   },
 };

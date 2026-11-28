@@ -6,55 +6,58 @@ import ReactMarkdown from "react-markdown";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { advanceStreamReveal, rehypeStreamReveal } = await jiti.import("../../features/chat/shared/stream-reveal.ts");
+const { advanceStreamReveal, rehypeStreamReveal, streamRevealParts, ChatTextReveals, assistantRevealKey } = await jiti.import("../../features/chat/shared/stream-reveal.ts");
 const { markdownRehypePlugins, markdownRemarkPlugins } = await jiti.import("../../components/content/markdown.ts");
 
 function reveal(source, previous = "") {
   return advanceStreamReveal(advanceStreamReveal(null, previous, true, 1000), source, true, 1010);
 }
-function render(state) {
+function render(state, revealStructured = false) {
   return renderToStaticMarkup(React.createElement(ReactMarkdown, {
     remarkPlugins: markdownRemarkPlugins,
-    rehypePlugins: [...markdownRehypePlugins, [rehypeStreamReveal, state]],
+    rehypePlugins: [...markdownRehypePlugins, [rehypeStreamReveal, state, revealStructured]],
   }, state.source));
 }
 
-test("snapshots, rewritten Markdown, and finished messages have no entrance animation", () => {
+test("history and recovered snapshots are static and the final tail keeps its animation clock", () => {
   const initial = advanceStreamReveal(null, "Already loaded", true, 1000);
-  assert.equal(initial.characters.length, 0);
+  assert.equal(initial.batches.length, 0);
   const added = advanceStreamReveal(initial, "Already loaded!", true, 1010);
-  assert.equal(added.characters.length, 1);
-  assert.equal(advanceStreamReveal(added, "Replaced", true, 1020).characters.length, 0);
-  assert.equal(advanceStreamReveal(added, added.source, false, 1020).characters.length, 0);
+  assert.equal(added.batches.length, 1);
+  assert.equal(advanceStreamReveal(added, "Replaced", true, 1020).batches.length, 0);
+  const finished = advanceStreamReveal(added, "Already loaded! Last batch arrives on completion.", false, 1020);
+  assert.deepEqual(finished.batches[0], added.batches[0]);
+  assert.equal(finished.batches.at(-1).end, finished.source.length);
+  assert.equal(advanceStreamReveal(finished, finished.source, false, 1400).batches.length, 0);
   assert.doesNotMatch(render(initial), /data-stream/);
 });
 
 test("burst output catches up with bounded animated DOM and delay", () => {
   const state = reveal("字".repeat(10000));
-  assert.equal(state.characters.length, 24);
-  assert.equal(Math.max(...state.characters.map((character) => character.delay)), 90);
-  assert.deepEqual(state.characters.slice(0, 4).map((character) => character.delay), [0, 30, 60, 90]);
-  assert.equal(state.characters[0].offset, 9976);
-  assert.equal((render(state).match(/data-stream-born-at/g) ?? []).length, 24);
+  assert.equal(state.batches.length, 8);
+  assert.equal(state.batches[0].delay, 0);
+  assert.equal(state.batches[0].start, 0);
+  assert.equal(state.batches.at(-1).delay, 112);
+  assert.equal(state.batches.at(-1).end, state.source.length);
+  assert.equal(streamRevealParts(state).map(({ text }) => text).join(""), state.source);
+  assert.equal((render(state).match(/data-stream-born-at/g) ?? []).length, 8);
 });
 
-test("new batches preserve animation clocks and drop expired characters", () => {
+test("new batches preserve animation clocks and drop expired ranges", () => {
   const first = reveal("abc");
   const next = advanceStreamReveal(first, "abcd", true, 1050);
-  assert.deepEqual(next.characters.slice(0, 3), first.characters);
+  assert.deepEqual(next.batches.slice(0, 1), first.batches);
   const late = advanceStreamReveal(next, "abcde", true, 1500);
-  assert.equal(late.characters.length, 1);
-  assert.equal(late.characters[0].offset, 4);
+  assert.equal(late.batches.length, 1);
+  assert.equal(late.batches[0].start, 4);
 });
 
 test("Chinese, combining marks and joined emoji remain whole graphemes", () => {
   const text = "中e\u0301👨‍👩‍👧‍👦👍🏽";
   const state = reveal(text);
-  assert.equal(state.characters.length, 4);
-  const html = render(state);
-  assert.match(html, />e\u0301<\/span>/u);
-  assert.match(html, />👨‍👩‍👧‍👦<\/span>/u);
-  assert.match(html, />👍🏽<\/span>/u);
+  const parts = streamRevealParts(state);
+  assert.equal(parts.map(({ text }) => text).join(""), text);
+  for (const grapheme of ["e\u0301", "👨‍👩‍👧‍👦", "👍🏽"]) assert.ok(parts.some(({ text }) => text.includes(grapheme)));
 });
 
 test("Markdown formatting and link destinations stay intact while new labels animate", () => {
@@ -62,7 +65,7 @@ test("Markdown formatting and link destinations stay intact while new labels ani
   const html = render(state);
   assert.match(html, /<strong>bold<\/strong>/);
   assert.match(html, /href="https:\/\/example.com"/);
-  assert.match(html, />e<\/span>/);
+  assert.match(html, /<a[^>]*><span data-stream/);
   assert.equal(html.replace(/<[^>]+>/g, ""), "Existing bold new");
 });
 
@@ -73,7 +76,45 @@ test("code, tables, Mermaid, formulas, escapes and entities remain untouched", (
   }
 });
 
+test("recording tables use staggered row timings without splitting cell text or Markdown links", () => {
+  const markdown = String.raw`录制完成。
+
+| 请求 | 状态 |
+| --- | --- |
+| [示例](https://example.test/) | 200 |
+| second\_request | 204 |`;
+  const markup = render(advanceStreamReveal(null, markdown, false, 1000, true), true);
+  const starts = [...markup.matchAll(/<tr [^>]*data-stream-delay="([^"]+)"/g)].map((row) => Number(row[1]));
+  assert.equal(starts.length, 3);
+  assert.ok(starts[0] < starts[1] && starts[1] < starts[2]);
+  assert.ok(starts.at(-1) <= 112);
+  assert.match(markup, /<td><a href="https:\/\/example\.test\/">示例<\/a><\/td>/);
+  assert.match(markup, /<td>second_request<\/td>/);
+});
+
 test("animations do not split an existing emoji when a later delta adds a joiner", () => {
   const state = reveal("👨‍👩", "👨");
   assert.doesNotMatch(render(state), /data-stream/);
+});
+
+test("fresh completed text starts with a small batch while cached history is immediately readable", () => {
+  const text = "网页回放结束。".repeat(15);
+  const fresh = advanceStreamReveal(null, text, false, 1000, true);
+  assert.equal(fresh.batches[0].start, 0);
+  assert.ok(fresh.batches[0].end < text.length / 2);
+  assert.equal(fresh.batches.at(-1).end, text.length);
+  assert.equal(advanceStreamReveal(null, text, false, 1400).batches.length, 0);
+});
+
+test("live and completed block views share a cache even when the provider changes the timestamp", () => {
+  const reveals = new ChatTextReveals();
+  const start = assistantRevealKey(10);
+  const completion = assistantRevealKey(20);
+  reveals.observe(start);
+  reveals.get(start).parts.set(3, reveal("partial"));
+  reveals.alias(start, completion);
+  const final = advanceStreamReveal(reveals.get(completion).parts.get(3), "partial tail", false, 1020);
+  assert.equal(final.batches[0].start, 0);
+  assert.equal(final.batches.find(({ bornAt }) => bornAt === 1020).start, 7);
+  assert.equal(final.batches.at(-1).end, final.source.length);
 });

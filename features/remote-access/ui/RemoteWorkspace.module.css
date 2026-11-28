@@ -1,0 +1,137 @@
+.surface :is(button, select) {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.surface :is(button, select):focus-visible {
+  outline: 2px solid var(--text-muted);
+  outline-offset: -2px;
+}
+
+.surface [data-selected="true"] {
+  border-color: transparent;
+}
+
+.drawerBackdrop {
+  position: absolute;
+  z-index: 20;
+  inset: 0;
+  width: 100%;
+  border: 0;
+  background: rgb(0 0 0 / 35%);
+}
+
+.drawer {
+  position: absolute;
+  z-index: 21;
+  inset-block: 0;
+  inset-inline-start: 0;
+  display: flex;
+  width: min(320px, calc(100% - 40px));
+  min-height: 0;
+  flex-direction: column;
+  border-inline-end: 1px solid var(--border);
+  background: var(--sidebar-bg);
+  padding-block-start: env(safe-area-inset-top);
+  padding-inline-start: env(safe-area-inset-left);
+}
+
+.accountFooter {
+  padding: 2px 10px 3px;
+  border-color: color-mix(in srgb, var(--border) 65%, transparent);
+  background: var(--sidebar-bg);
+}
+
+.drawer .accountFooter {
+  padding-block-end: max(3px, env(safe-area-inset-bottom));
+}
+
+.anchorMenu { width: var(--anchor-width); }
+.compactMenu { width: 128px; }
+.wideMenu { width: min(240px, calc(100vw - 24px)); }
+
+.modelGroup {
+  border-top: 1px solid var(--border);
+}
+
+.modelGroup:first-child {
+  border-top: 0;
+}
+
+.modelGroup > [cmdk-group-heading] {
+  display: none;
+}
+
+.groupHeading {
+  display: flex;
+  width: 100%;
+  min-height: 28px;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: start;
+}
+
+.groupHeading[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+
+.control {
+  display: flex;
+  min-width: 0;
+  min-height: 36px;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  padding: 0 6px;
+  color: var(--text-muted);
+  font: 500 13px/20px var(--font-ui);
+  text-align: start;
+}
+
+.control:is(:hover, [data-popup-open]) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.control:disabled {
+  opacity: .55;
+}
+
+.projectControl {
+  width: 100%;
+  border-color: var(--border);
+  padding: 0 8px;
+}
+
+.projectControl svg {
+  margin-inline-start: auto;
+}
+
+.addControl {
+  flex: none;
+  width: 36px;
+  justify-content: center;
+  background: var(--bg-hover);
+}
+
+.menuRow {
+  min-height: 36px;
+  font-size: 13px;
+}
+
+.menuRow[data-selected="true"] {
+  background: var(--bg-hover);
+}
+
+.search {
+  font-size: 13px;
+}
+
+@supports (-webkit-touch-callout: none) {
+  .search:focus {
+    font-size: 16px;
+  }
+}

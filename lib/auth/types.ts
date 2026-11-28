@@ -42,8 +42,12 @@ export interface IdentityProvider {
 }
 
 export class IdentityProviderError extends Error {
-  constructor(public readonly code: string, message?: string) {
+  constructor(public readonly code: string, message?: string, public readonly retryable = false) {
     super(message ?? code);
     this.name = "IdentityProviderError";
   }
+}
+
+export function isIdentityProviderUnavailable(error: unknown): boolean {
+  return error instanceof IdentityProviderError && error.retryable;
 }

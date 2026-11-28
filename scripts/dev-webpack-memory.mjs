@@ -1,8 +1,9 @@
 import { join } from "node:path";
 
-/** Release obsolete compilation generations sooner. Production is unchanged. */
+/** Limit temporary allocations and release obsolete compilation data in development. */
 export function configureDevWebpackMemory(config, dev, root) {
   if (!dev) return config;
+  config.parallelism = Math.min(config.parallelism ?? 16, 16);
   if (root) {
     config.resolve ??= {};
     config.resolve.alias ??= {};
@@ -13,7 +14,11 @@ export function configureDevWebpackMemory(config, dev, root) {
   for (const plugin of config.plugins ?? []) {
     if (plugin?.constructor?.name === "MemoryWithGcCachePlugin" && "maxGenerations" in plugin) plugin.maxGenerations = 1;
   }
-  if (config.cache && config.cache.type === "filesystem") config.cache.allowCollectingMemory = true;
+  if (config.cache?.type === "filesystem") {
+    config.cache.allowCollectingMemory = true;
+    // Flush pending cache writes earlier so their data spends less time in memory.
+    config.cache.idleTimeout = Math.min(config.cache.idleTimeout ?? 10_000, 10_000);
+  }
   if (process.env.EUREKA_DEV_MEMORY_REPORT === "1") {
     config.plugins ??= [];
     config.plugins.push({ apply(compiler) {

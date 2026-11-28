@@ -1,17 +1,15 @@
 "use client";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
-import { ArrowLeftIcon, ArrowRightIcon, RefreshCwIcon, XIcon, GlobeIcon, MinusIcon, PlusIcon, ChevronDownIcon } from "lucide-react";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
-import { Button } from "@/components/ui/button";
+import { ArrowLeftIcon, ArrowRightIcon, RefreshCwIcon, XIcon, GlobeIcon } from "lucide-react";
+import { BrowserZoomControls } from "./BrowserZoomControls";
 import { LabelTooltip } from "./LabelTooltip";
 import { browserSlotBounds, browserOverlay, nativeBrowserCommand, nativeBrowserObservation, nativeBrowserControl, nativeBrowserApplication, sameNativeBrowser, type NativeBrowserSpec, type NativeBrowserSnapshot } from "@/features/workspace/platform/native-browser";
 import { parsePageObservation } from "@/features/automation/shared/automation-observation";
 import { automationBrowserError, type AutomationBrowserControls, type AutomationTaskState } from "@/features/automation/shared/automation-task-state";
 import { useI18n } from "@/hooks/useI18n";
+import { recentBrowserPage, type RecentPage } from "../shared/right-panel-recents";
 
-const ZOOM_LEVELS = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200] as const;
-
-export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef, onTaskState }: { spec: NativeBrowserSpec; visible: boolean; onHide: () => void; onClose: () => void; controlRef?: Ref<AutomationBrowserControls>; onTaskState?: (state: AutomationTaskState) => void }) {
+export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef, onTaskState, onPageVisit }: { spec: NativeBrowserSpec; visible: boolean; onHide: () => void; onClose: () => void; controlRef?: Ref<AutomationBrowserControls>; onTaskState?: (state: AutomationTaskState) => void; onPageVisit?: (page: RecentPage) => void }) {
   const { t } = useI18n();
   const slot = useRef<HTMLDivElement>(null);
   const alive = useRef(false);
@@ -63,6 +61,12 @@ export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef,
   const [stopPhase, setStopPhase] = useState<"stopping" | "stopped" | null>(null);
   const phase = stopPhase ?? (error ? "error" : !snapshot.opened || snapshot.active === false ? "opening" : snapshot.loading ? "loading" : "manual");
   useEffect(() => { onTaskState?.({ phase, ...(error ? { message: error } : {}) }); }, [phase, error, onTaskState]);
+  const { url: pageUrl, title: pageTitle } = snapshot;
+  useEffect(() => {
+    if (phase !== "manual" || !onPageVisit) return;
+    const page = recentBrowserPage({ url: pageUrl, title: pageTitle, loading: false });
+    if (page) onPageVisit(page);
+  }, [onPageVisit, pageTitle, pageUrl, phase]);
 
   const stop = useCallback(() => {
     if (stopping.current) return stopping.current;
@@ -166,8 +170,6 @@ export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef,
       if (alive.current && run === generation.current) { zoomBusyRef.current = false; setZoomBusy(false); }
     }
   };
-  const smallerZoom = [...ZOOM_LEVELS].reverse().find(percent => percent < zoom);
-  const largerZoom = ZOOM_LEVELS.find(percent => percent > zoom);
   const zoomDisabled = controlled || zoomBusy || !snapshot.opened || stopPhase !== null;
 
   useEffect(() => {
@@ -182,14 +184,15 @@ export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef,
       const run = generation.current;
       let identityFailed=false;
       try {
-        if (!spec.sessionId.startsWith("automation:app:")) { identityFailed=true;throw new Error("retiredAutomationSession"); }
+        const recording = spec.sessionId.startsWith("automation:recording:");
+        if (!recording && !spec.sessionId.startsWith("automation:app:")) { identityFailed=true;throw new Error("retiredAutomationSession"); }
         const appId = spec.applicationId ?? spec.sessionId.slice("automation:app:".length);
-        const appUrl = `/api/automation/apps/${encodeURIComponent(appId)}/browser?${new URLSearchParams({mode:"spec",runId:spec.applicationRunId??"",siteId:spec.applicationSiteId??"",...(spec.applicationTaskId?{taskId:spec.applicationTaskId}:{})})}`;
+        const appUrl = recording ? "/api/automation/identity" : `/api/automation/apps/${encodeURIComponent(appId)}/browser?${new URLSearchParams({mode:"spec",runId:spec.applicationRunId??"",siteId:spec.applicationSiteId??"",...(spec.applicationTaskId?{taskId:spec.applicationTaskId}:{})})}`;
         const response = await fetch(appUrl, { cache: "no-store", signal: AbortSignal.timeout(8000) });
         const body = await response.json();
         if (cancelled || halted.current || run !== generation.current) return;
         if (!response.ok) { identityFailed=[401,403].includes(response.status);throw new Error("identity"); }
-        if(body.ownerKey!==spec.ownerKey||!sameNativeBrowser(body.native,spec)){identityFailed=true;throw new Error("identity");}
+        if(body.ownerKey!==spec.ownerKey||!recording&&!sameNativeBrowser(body.native,spec)){identityFailed=true;throw new Error("identity");}
         authorized.current = true;
         if (opened.current) {
           const value = await nativeBrowserCommand(spec, "renew");
@@ -216,7 +219,7 @@ export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef,
       cancelled = true; alive.current = false; authorized.current = false; generation.current++;
       clearTimeout(timer);
       void pauseAutomation().catch(() => {});
-      void nativeBrowserCommand(spec, "hide").catch(() => {});
+      void nativeBrowserCommand(spec, spec.sessionId.startsWith("automation:recording:") ? "close" : "hide").catch(() => {});
     };
   }, [spec, retry]);
 
@@ -283,18 +286,7 @@ export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef,
       <LabelTooltip content="前进"><button type="button" aria-label="前进" disabled={controlled || !snapshot.opened || stopPhase !== null} onClick={() => void command("forward")}><ArrowRightIcon size={15} /></button></LabelTooltip>
       <LabelTooltip content="刷新"><button type="button" aria-label="刷新" disabled={controlled || !snapshot.opened || stopPhase !== null} onClick={() => void command("reload")}><RefreshCwIcon size={15} /></button></LabelTooltip>
       <input aria-label="网页地址" disabled={controlled || stopPhase !== null} value={address} onChange={e => { addressDirty.current = true; setAddress(e.target.value); }} onBlur={e => { if (!e.currentTarget.form?.contains(e.relatedTarget)) { addressDirty.current = false; setAddress(snapshot.url || spec.websiteUrl); } }} onKeyDown={e => { if (e.key === "Escape") { addressDirty.current = false; setAddress(snapshot.url || spec.websiteUrl); e.currentTarget.blur(); } }} /><button disabled={controlled || !snapshot.opened || stopPhase !== null || !address.trim()}>打开</button>
-      <div className="browser-zoom" role="group" aria-label="网页缩放">
-        <LabelTooltip content="缩小网页"><Button type="button" variant="ghost" size="sm" aria-label="缩小网页" disabled={zoomDisabled || smallerZoom === undefined} onClick={() => { if (smallerZoom !== undefined) void changeZoom(smallerZoom); }}><MinusIcon size={14} /></Button></LabelTooltip>
-        <DropdownMenu>
-          <LabelTooltip content="选择缩放比例，100% 恢复原始大小"><DropdownMenuTrigger disabled={zoomDisabled} aria-label={`网页缩放 ${zoom}%`} render={<Button type="button" variant="ghost" size="sm" />}>{zoom}%<ChevronDownIcon size={12} /></DropdownMenuTrigger></LabelTooltip>
-          <DropdownMenuContent align="end" style={{ minWidth: 110 }}>
-            <DropdownMenuRadioGroup value={String(zoom)} onValueChange={value => void changeZoom(Number(value))}>
-              {ZOOM_LEVELS.map(percent => <DropdownMenuRadioItem key={percent} value={String(percent)}>{percent}%{percent === 100 ? "（默认）" : ""}</DropdownMenuRadioItem>)}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <LabelTooltip content="放大网页"><Button type="button" variant="ghost" size="sm" aria-label="放大网页" disabled={zoomDisabled || largerZoom === undefined} onClick={() => { if (largerZoom !== undefined) void changeZoom(largerZoom); }}><PlusIcon size={14} /></Button></LabelTooltip>
-      </div>
+      <BrowserZoomControls zoom={zoom} disabled={zoomDisabled} onChange={(percent) => void changeZoom(percent)} />
     </form>
     {error && <div className="browser-notice" role="alert">{error}<LabelTooltip content={t(spec.browserMode !== "temporary" ? "automation.accounts.restartHint" : "automation.restartHint")}><button disabled={stopPhase === "stopping"} onClick={restart}>{t("automation.reopen")}</button></LabelTooltip></div>}
     {snapshot.notice && <div className="browser-notice" role="status">{snapshot.notice}</div>}

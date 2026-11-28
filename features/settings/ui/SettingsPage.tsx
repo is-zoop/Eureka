@@ -17,6 +17,7 @@ import { CompletionSoundSettings } from "./CompletionSoundSettings";
 import { AutomationSettings } from "./AutomationSettings";
 import { SessionArchiveSettings, type SessionArchiveSettingsActions } from "./SessionArchiveSettings";
 import { SettingsLayout, SettingsSection as SettingsGroup, SettingsCard, SettingsRow } from "../../../components/SettingsLayout";
+import { RemoteAccessSettings } from "@/features/remote-access/ui/RemoteAccessSettings";
 
 export type SettingsSection = "system" | "models" | "browser" | "automation" | "usage" | "subscription" | "data";
 
@@ -87,6 +88,7 @@ export function SettingsPage({ onBack, initialSection = "system", onRestoreArchi
                   <CompletionSoundSettings />
                 </SettingsCard>
               </SettingsGroup>
+              <RemoteAccessSettings />
           </SettingsLayout>
         ) : section === "models" ? <ModelsConfig embedded onClose={() => setSection("system")} /> : section === "browser" || section === "automation" ? <AutomationSettings /> : section === "data" ? <SessionArchiveSettings onRestoreArchive={onRestoreArchive} onSessionDeleted={onSessionDeleted} /> : <UsageStatisticsPage initialView={section === "subscription" ? "subscription" : "local"} />}
       </section>

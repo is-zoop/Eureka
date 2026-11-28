@@ -2,7 +2,7 @@ import { createCompatibleModelRuntime } from "@/server/models/model-runtime-comp
 import { NextResponse } from "next/server";
 import { authorizeCreationSessionId } from "@/features/automation/authoring/automation-creation-auth";
 import { SessionManager, SettingsManager, getAgentDir, calculateContextTokens, buildSessionContext } from "@earendil-works/pi-coding-agent";
-import { getRpcSession } from "@/server/agent/rpc-manager";
+import { peekRpcSession } from "@/server/agent/rpc-session-registry";
 import { resolveSessionPath } from "@/features/sessions/server/session-reader";
 import { buildContextDetails, estimateMessageTokens } from "@/features/chat/shared/context-details";
 import { contextRevision, describeLiveContext, readContextSnapshot, saveContextSnapshot } from "@/features/chat/shared/context-snapshot";
@@ -15,8 +15,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   try{await authorizeCreationSessionId(id);}catch{return NextResponse.json({error:"请登录创建该自动化的 Haze 账号"},{status:403});}
   const leafId = new URL(req.url).searchParams.get("leafId") ?? undefined;
   try {
-    const rpc = getRpcSession(id);
-    const live = rpc?.isAlive() ? rpc : undefined;
+    const live = peekRpcSession(id);
     const liveManager = live?.inner.sessionManager;
     const isCurrentContext = liveManager && (!leafId || leafId === liveManager.getLeafId() || (liveManager.getEntry(leafId) && contextRevision(liveManager.getBranch(leafId)) === contextRevision(liveManager.getBranch())));
     if (live && isCurrentContext) {

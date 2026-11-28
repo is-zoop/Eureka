@@ -10,6 +10,7 @@ import { getProjectTrustStatus } from "../../lib/project-trust";
 import { readRuntimeHazeSession } from "../../lib/auth/runtime-session";
 import { assertHazeMcpIdentity, type HazeMcpIdentity } from "./haze-native-mcp-auth";
 import { setHazeNativeMcpBindings, clearHazeNativeMcpBindings, type HazeNativeMcpBinding } from "./haze-native-mcp-bindings";
+import type { McpConfiguredServer } from "../../lib/api-types";
 
 type ManagedMcp = { exposure?: "direct" | "deferred" | "codemode"; capabilityId: string; name: string; serverUrl?: string; type: "MCP" | "Skill"; disabled?: boolean; scope?: "global" | "project"; lifecycle?: "lazy" | "eager" | "keep-alive"; idleTimeout?: number };
 
@@ -28,6 +29,42 @@ async function listEffectiveManagedMcps(cwd: string) {
   const effective = new Map<string, ManagedMcp>(global.filter((item) => item.type === "MCP").map((item) => [item.capabilityId, { ...item, scope: "global" as const }]));
   for (const item of project) if (item.type === "MCP") effective.set(item.capabilityId, { ...item, scope: "project" as const });
   return [...effective.values()];
+}
+
+function managedServerName(install: ManagedMcp): string {
+  return /^[A-Za-z0-9_-]+$/.test(install.name) ? install.name : `haze_mcp_${createHash("sha256").update(install.capabilityId).digest("hex").slice(0, 12)}`;
+}
+
+/** Read install metadata without registering servers or refreshing credentials. */
+export async function listConfiguredHazeMcpServers(cwd: string, projectTrusted: boolean): Promise<McpConfiguredServer[]> {
+  const servers: McpConfiguredServer[] = [];
+  for (const install of await listEffectiveManagedMcps(cwd)) {
+    if (!install.serverUrl || !URL.canParse(install.serverUrl) || !/^https?:$/.test(new URL(install.serverUrl).protocol)) continue;
+    servers.push({
+      name: managedServerName(install), label: install.name,
+      enabled: !install.disabled && (install.scope !== "project" || projectTrusted),
+    });
+  }
+  const source = process.env.EUREKA_AUTH_HAZE_ISSUER?.replace(/\/$/, "");
+  if (!source) return servers;
+  for (const install of effectivePlugins(cwd, source)) {
+    const plugin = install.plugin;
+    if (!plugin || plugin.manifest.automation) continue;
+    let enabled = !install.disabled && (install.scope !== "project" || projectTrusted);
+    if (enabled) {
+      try { installedPluginComposer(cwd, install); }
+      catch { enabled = false; }
+    }
+    for (const server of plugin.manifest.servers) {
+      if (server.auth && !plugin.approvedUrls.includes(server.url)) enabled = false;
+      servers.push({
+        name: pluginMcpName(install, server.name),
+        label: plugin.manifest.servers.length === 1 ? install.name : `${install.name} · ${server.name}`,
+        enabled,
+      });
+    }
+  }
+  return servers;
 }
 
 /** Registers Haze MCPs for one AgentSession without ever persisting their key. */
@@ -57,7 +94,7 @@ export async function installHazeManagedMcpRuntime(pi: ExtensionAPI) {
     for (const install of installs) {
       try {
         if (install.scope === "project" && !getProjectTrustStatus(context.cwd, getAgentDir()).trusted) throw new Error("项目资源尚未受信任，Haze MCP 未加载。");
-        const name = /^[A-Za-z0-9_-]+$/.test(install.name) ? install.name : `haze_mcp_${createHash("sha256").update(install.capabilityId).digest("hex").slice(0, 12)}`;
+        const name = managedServerName(install);
         register({
           name, url: install.serverUrl!, authenticated: true, identity,
           validate: async () => {

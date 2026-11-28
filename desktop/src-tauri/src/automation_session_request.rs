@@ -10,7 +10,7 @@ use tauri::{http::header, webview::cookie::Cookie, Url};
 include!(concat!(env!("OUT_DIR"), "/automation-sdk-limits.rs"));
 
 async fn read_response_body(response: reqwest::Response) -> Result<Vec<u8>, String> { read_response_limited(response,MAX_RESPONSE_BYTES).await }
-async fn read_response_limited(mut response: reqwest::Response, limit:usize) -> Result<Vec<u8>, String> {
+pub(crate) async fn read_response_limited(mut response: reqwest::Response, limit:usize) -> Result<Vec<u8>, String> {
     let too_large = || format!("API 响应超过 {} MiB 宿主上限；请求已派发，不自动重试。请分页或减少返回字段",limit/1024/1024);
     if response.content_length().is_some_and(|length| length > limit as u64) { return Err(too_large()); }
     let mut bytes = Vec::new();
@@ -96,7 +96,7 @@ impl Declaration {
     }
 }
 
-fn client() -> Result<reqwest::Client, String> {
+pub(crate) fn client() -> Result<reqwest::Client, String> {
     if rustls::crypto::CryptoProvider::get_default().is_none() { let _ = rustls::crypto::ring::default_provider().install_default(); }
     reqwest::Client::builder().no_proxy()
         .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never())
@@ -105,7 +105,7 @@ fn client() -> Result<reqwest::Client, String> {
 }
 
 // MTOP specifies MD5; use Windows' existing CNG provider without an extra runtime.
-fn mtop_md5(input: &str) -> Result<String, String> {
+pub(crate) fn mtop_md5(input: &str) -> Result<String, String> {
     use windows_sys::Win32::Security::Cryptography::*;
     let mut algorithm = std::ptr::null_mut();
     let mut hash = std::ptr::null_mut();
@@ -210,7 +210,62 @@ async fn stream_to_file(mut response: reqwest::Response, sink: &StreamDownload, 
     }.await;
     drop(file); result?;partial.complete=true;Ok(bytes)
 }
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReplayFailure {
+    pub stage: &'static str,
+    pub(crate) status: Option<u16>,
+    location: Option<String>,
+    pub(crate) dispatched: Option<bool>,
+}
+
+impl ReplayFailure {
+    pub fn new() -> Self {
+        Self { stage: "browser", status: None, location: None, dispatched: Some(false) }
+    }
+
+    pub(crate) fn observe_response(&mut self, url: &Url, status: u16, headers: &reqwest::header::HeaderMap) {
+        self.status = Some(status);
+        self.dispatched = Some(true);
+        self.stage = match status {
+            304 => "http",
+            300..=399 => "redirect",
+            401 | 403 => "session",
+            400..=999 => "http",
+            _ => "response",
+        };
+        self.location = if (300..400).contains(&status) {
+            headers.get(header::LOCATION).and_then(|value| value.to_str().ok())
+                .and_then(|location| safe_redirect_location(url, location))
+        } else { None };
+    }
+}
+
+fn safe_redirect_location(url: &Url, location: &str) -> Option<String> {
+    if location.trim().is_empty() { return None; }
+    let target = url.join(location).ok()?;
+    if !matches!(target.scheme(), "http" | "https") { return None; }
+    // Preserve common static routes. Keep this allowlist aligned with recording-replay-bridge.ts.
+    let route = target.path_segments()?.take(16).map(|segment| match segment.to_ascii_lowercase().as_str() {
+        "" | "login" | "login.html" | "login.htm" | "login.jsp" | "login.jhtml" | "login.aspx" | "login.php" |
+        "signin" | "sign-in" | "auth" | "oauth" | "oauth2" |
+        "authorize" | "sso" | "passport" | "account" | "accounts" | "verify" | "verification" |
+        "captcha" | "challenge" | "security" | "error" | "denied" | "forbidden" | "redirect" => segment,
+        _ => "[redacted]",
+    }).collect::<Vec<_>>().join("/");
+    Some(format!("{}/{route}", target.origin().ascii_serialization()))
+}
+
 pub async fn execute_with_stream(view: &tauri::Webview, raw: Value, input: Value, origin: &str, sink:Option<StreamDownload>, credential_context:Option<(&tauri::AppHandle,&str,&str,Option<&str>)>, check:impl Fn()->Result<(),String>) -> Result<Value, String> {
+    execute_request(view, raw, input, origin, sink, credential_context, check, None).await
+}
+
+pub(crate) async fn execute_replay(view: &tauri::Webview, raw: Value, input: Value, origin: &str, check:impl Fn()->Result<(),String>, failure: &mut ReplayFailure) -> Result<Value, String> {
+    failure.stage = "prepare";
+    execute_request(view, raw, input, origin, None, None, check, Some(failure)).await
+}
+
+async fn execute_request(view: &tauri::Webview, raw: Value, input: Value, origin: &str, sink:Option<StreamDownload>, credential_context:Option<(&tauri::AppHandle,&str,&str,Option<&str>)>, check:impl Fn()->Result<(),String>, mut failure:Option<&mut ReplayFailure>) -> Result<Value, String> {
 
     let mut raw=raw;let mut input=input;let mut hops=0u8;
     let original:Declaration=serde_json::from_value(raw.clone()).map_err(|_|"API 声明无效")?;
@@ -229,30 +284,21 @@ pub async fn execute_with_stream(view: &tauri::Webview, raw: Value, input: Value
     let alive=||{check()?;if let Some(credential)=&credential{credential.check()?;}Ok(())};
     if let Some(ref sink)=sink {*request.timeout_mut()=Some(Duration::from_millis(sink.timeout_ms));}
     check()?;
+    if let Some(failure) = failure.as_deref_mut() {
+        failure.stage = "transport";
+        failure.dispatched = None;
+    }
     let response = send_checked(request,&alive).await?;
-    check()?;
     let status = response.status().as_u16();
-    // Update the SAME browser environment; neither Set-Cookie nor Location crosses IPC.
-    if declaration.credentials.as_deref() != Some("omit") { for raw in response.headers().get_all(header::SET_COOKIE) {
-        let raw = raw.to_str().map_err(|_| "API 会话更新格式无效")?;
-        let mut cookie = Cookie::parse(raw.to_string()).map_err(|_| "API 会话更新格式无效")?.into_owned();
-        if url.scheme() == "http" && cookie.secure() == Some(true) { continue; }
-        let host = url.host_str().ok_or("API 域名无效")?;
-        if let Some(domain) = cookie.domain() {
-            let domain = domain.trim_start_matches('.');
-            if host != domain && !host.ends_with(&format!(".{domain}")) { return Err("API 返回了不属于目标域名的 Cookie".into()); }
-        } else { cookie.set_domain(host.to_string()); }
-        if cookie.path().is_none() { cookie.set_path(url.path().rsplit_once('/').map(|(path, _)| if path.is_empty() { "/" } else { path }).unwrap_or("/").to_string()); }
-        if !cookie.value().is_empty() { secrets.push(cookie.value().to_string()); }
-        if cookie.name() == "_m_h5_tk" { if let Some(token) = cookie.value().split('_').next().filter(|value| !value.is_empty()) { secrets.push(token.to_string()); } }
-        if let Some(age) = cookie.max_age() {
-            if age.whole_seconds() <= 0 { view.delete_cookie(cookie).map_err(|_| "API 登录态更新失败")?; continue; }
-            cookie.set_expires(tauri::webview::cookie::time::OffsetDateTime::now_utc().saturating_add(age));
-        }
-        view.set_cookie(cookie).map_err(|_| "API 登录态更新失败，请核对登录后继续")?;
-    } }
+    if let Some(failure) = failure.as_deref_mut() {
+        failure.observe_response(&url, status, response.headers());
+    }
+    check()?;
+    // Update the same browser environment. Raw Set-Cookie and Location stay in native memory.
+    if declaration.credentials.as_deref() != Some("omit") { update_browser_cookies(view, &url, response.headers(), &mut secrets)?; }
     if matches!(status, 401 | 403) { return Err(if declaration.credentials.as_deref() == Some("omit") { "API 返回 401/403，请核对该接口的鉴权参数；当前请求未使用浏览器 Cookie" } else { "API 登录已失效或需要人工验证，请在侧栏完成登录后继续" }.into()); }
     if (300..400).contains(&status) {
+        if failure.is_some() && status == 304 { return Err("API 返回 HTTP 304，没有新的响应正文".into()); }
         if hops>=declaration.redirects||!matches!(status,301|302|303|307|308){return Err("API 返回跳转，未启用或已超过受控重定向次数".into());}
         let target=controlled_redirect(&base,&url,response.headers().get(header::LOCATION).and_then(|v|v.to_str().ok()).ok_or("跳转缺少有效地址")?)?;
         hops+=1;raw["url"]=json!(target.as_str());input=json!({});alive()?;continue;
@@ -269,12 +315,42 @@ pub async fn execute_with_stream(view: &tauri::Webview, raw: Value, input: Value
     let bytes = read_response_body(response).await?;
     let mut data = if declaration.response.as_deref() == Some("text") { json!(String::from_utf8(bytes).map_err(|_| "API 文本不是 UTF-8")?) }
         else { serde_json::from_slice(&bytes).map_err(|_| "API 未返回 JSON，可能需要重新登录或人工验证")? };
-    if data.get("ret").and_then(Value::as_array).is_some_and(|items| items.iter().filter_map(Value::as_str).any(|value| ["FAIL_SYS_TOKEN_EXOIRED", "FAIL_SYS_TOKEN_EMPTY", "FAIL_SYS_SESSION_EXPIRED", "FAIL_SYS_USER_VALIDATE"].iter().any(|code| value.starts_with(code)))) { return Err("MTOP 登录已失效或需要人工验证，请在侧栏完成登录后继续".into()); }
+    if mtop_login_required(&data) {
+        if let Some(failure) = failure { failure.stage = "session"; }
+        return Err("MTOP 登录已失效或需要人工验证，请在侧栏完成登录后继续".into());
+    }
     alive()?;redact(&mut data, &secrets);if let Some(credential)=&credential{redact_auth(&mut data,&credential.value);}
     let mut result=json!({ "status": status, "data": data, "dispatched": true });
     if !declaration.response_headers.is_empty(){result["headers"]=Value::Object(safe_headers);}
     return Ok(credential_receipt(result,&credential));
     }
+}
+
+pub(crate) fn mtop_login_required(data: &Value) -> bool {
+    data.get("ret").and_then(Value::as_array).is_some_and(|items| items.iter().filter_map(Value::as_str).any(|value|
+        ["FAIL_SYS_TOKEN_EXOIRED", "FAIL_SYS_TOKEN_EMPTY", "FAIL_SYS_SESSION_EXPIRED", "FAIL_SYS_USER_VALIDATE"].iter().any(|code| value.starts_with(code))))
+}
+
+pub(crate) fn update_browser_cookies(view: &tauri::Webview, url: &Url, headers: &reqwest::header::HeaderMap, secrets: &mut Vec<String>) -> Result<(), String> {
+    for raw in headers.get_all(header::SET_COOKIE) {
+        let raw = raw.to_str().map_err(|_| "API 会话更新格式无效")?;
+        let mut cookie = Cookie::parse(raw.to_string()).map_err(|_| "API 会话更新格式无效")?.into_owned();
+        if url.scheme() == "http" && cookie.secure() == Some(true) { continue; }
+        let host = url.host_str().ok_or("API 域名无效")?;
+        if let Some(domain) = cookie.domain() {
+            let domain = domain.trim_start_matches('.');
+            if host != domain && !host.ends_with(&format!(".{domain}")) { return Err("API 返回了不属于目标域名的 Cookie".into()); }
+        } else { cookie.set_domain(host.to_string()); }
+        if cookie.path().is_none() { cookie.set_path(url.path().rsplit_once('/').map(|(path, _)| if path.is_empty() { "/" } else { path }).unwrap_or("/").to_string()); }
+        if !cookie.value().is_empty() { secrets.push(cookie.value().to_string()); }
+        if cookie.name() == "_m_h5_tk" { if let Some(token) = cookie.value().split('_').next().filter(|value| !value.is_empty()) { secrets.push(token.to_string()); } }
+        if let Some(age) = cookie.max_age() {
+            if age.whole_seconds() <= 0 { view.delete_cookie(cookie).map_err(|_| "API 登录态更新失败")?; continue; }
+            cookie.set_expires(tauri::webview::cookie::time::OffsetDateTime::now_utc().saturating_add(age));
+        }
+        view.set_cookie(cookie).map_err(|_| "API 登录态更新失败，请核对登录后继续")?;
+    }
+    Ok(())
 }
 fn credential_receipt(mut value:Value,credential:&Option<crate::automation_credentials::Credential>)->Value{if let Some(credential)=credential{value["credentialRevision"]=json!(credential.revision);}value}
 
@@ -286,7 +362,7 @@ fn redact_auth(value:&mut Value,secret:&str){
     if secret.is_empty(){return;}
     match value {Value::String(text)=>*text=text.replace(secret,"[credential]"),Value::Array(items)=>for item in items{redact_auth(item,secret);},Value::Object(items)=>for item in items.values_mut(){redact_auth(item,secret);},_=>{}}
 }
-async fn send_checked(request:reqwest::Request,check:&impl Fn()->Result<(),String>)->Result<reqwest::Response,String>{
+pub(crate) async fn send_checked(request:reqwest::Request,check:&impl Fn()->Result<(),String>)->Result<reqwest::Response,String>{
     check()?;let client=client()?;let mut pending=Box::pin(client.execute(request));
     loop {match tokio::time::timeout(Duration::from_millis(250),&mut pending).await {Ok(response)=>{check()?;return response.map_err(|_|"API 请求结果未知，不自动重试".into());},Err(_)=>check()?}}
 }
@@ -535,11 +611,21 @@ mod tests {
             let request=String::from_utf8(bytes).unwrap();
             assert!(request.starts_with("GET /api?mode=legacy&id=00123 HTTP/1.1\r\n"));
             assert!(!request.to_ascii_lowercase().contains("\r\ncookie:"));
-            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /must-not-be-replayed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /login/private-token?next=hidden#secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
         });
         let d:Declaration=serde_json::from_value(json!({"url":format!("http://{address}/api?mode=legacy&id=old"),"method":"GET","credentials":"omit"})).unwrap();
         let (request,_)=prepare(&d,json!({"query":{"id":"00123"}}),&[Cookie::new("sid","fixture_cookie")],"https://seller.example","1").unwrap();
-        let status=tauri::async_runtime::block_on(async{client().unwrap().execute(request).await.unwrap().status()});
-        server.join().unwrap();assert_eq!(status.as_u16(),302);
+        let url = request.url().clone();
+        let response = tauri::async_runtime::block_on(async { client().unwrap().execute(request).await.unwrap() });
+        server.join().unwrap();
+        let mut failure = ReplayFailure::new();
+        failure.observe_response(&url, response.status().as_u16(), response.headers());
+        assert_eq!(json!(failure), json!({"stage":"redirect", "status":302, "dispatched":true,
+            "location":format!("http://{address}/login/[redacted]")}));
+        failure.observe_response(&url, 304, &reqwest::header::HeaderMap::new());
+        assert_eq!(json!(failure), json!({"stage":"http", "status":304, "dispatched":true, "location":null}));
+        assert_eq!(safe_redirect_location(&url, "https://user:password@id.example/auth/opaque#secret").as_deref(),
+            Some("https://id.example/auth/[redacted]"));
+        assert_eq!(safe_redirect_location(&url, "data:text/plain,secret"), None);
     }
 }

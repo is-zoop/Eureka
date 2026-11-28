@@ -14,9 +14,10 @@ export function shouldUseVisualViewportHeight({
   innerHeight,
   viewportHeight,
   viewportScale,
-}: ViewportHeightState): boolean {
+}: ViewportHeightState, followVisibleViewport = false): boolean {
   const isUnscaled = Math.abs(viewportScale - 1) < 0.01;
-  return hasFocusedEditable && isUnscaled && innerHeight - viewportHeight > 1;
+  return isUnscaled && Number.isFinite(viewportHeight) && viewportHeight > 0
+    && (followVisibleViewport || (hasFocusedEditable && innerHeight - viewportHeight > 1));
 }
 
 function hasFocusedEditableElement(): boolean {
@@ -34,7 +35,7 @@ function hasFocusedEditableElement(): boolean {
  * is open. iOS standalone PWAs can leave 100dvh at the layout viewport height,
  * which puts the composer behind the keyboard and may scroll the page itself.
  */
-export function useViewportHeight(): void {
+export function useViewportHeight(followVisibleViewport = false): void {
   useEffect(() => {
     const viewport = window.visualViewport;
     if (!viewport) return;
@@ -44,13 +45,13 @@ export function useViewportHeight(): void {
 
     const update = () => {
       frameId = null;
-      const keyboardOpen = shouldUseVisualViewportHeight({
+      const useVisibleHeight = shouldUseVisualViewportHeight({
         hasFocusedEditable: hasFocusedEditableElement(),
         innerHeight: window.innerHeight,
         viewportHeight: viewport.height,
         viewportScale: viewport.scale,
-      });
-      if (keyboardOpen) {
+      }, followVisibleViewport);
+      if (useVisibleHeight) {
         root.style.setProperty("--app-viewport-height", `${viewport.height}px`);
       } else {
         root.style.removeProperty("--app-viewport-height");
@@ -90,5 +91,5 @@ export function useViewportHeight(): void {
       if (frameId !== null) window.cancelAnimationFrame(frameId);
       root.style.removeProperty("--app-viewport-height");
     };
-  }, []);
+  }, [followVisibleViewport]);
 }

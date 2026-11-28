@@ -133,6 +133,7 @@ export type ExtensionUiRequest =
       method: "confirm";
       title: string;
       message: string;
+      presentation?: "clarification";
       timeout?: number;
       expiresAt?: number;
     }
@@ -194,6 +195,14 @@ export type ExtensionUiRequest =
       method: "custom";
       lines: string[];
       closed?: boolean;
+    }
+  | {
+      type: "extension_ui_request";
+      id: string;
+      method: "recordingApiReplay";
+      clientId: string;
+      request: import("@/features/browser-recording/shared/recording-replay-bridge").RecordingDesktopDispatch;
+      expiresAt?: number;
     };
 
 export type BlockingExtensionUiRequest = Extract<
@@ -203,6 +212,7 @@ export type BlockingExtensionUiRequest = Extract<
 
 export type ExtensionUiResponse =
   | { type: "extension_ui_response"; id: string; value: string }
+  | { type: "extension_ui_response"; id: string; acknowledged: true }
   | { type: "extension_ui_response"; id: string; confirmed: boolean }
   | { type: "extension_ui_response"; id: string; cancelled: true };
 

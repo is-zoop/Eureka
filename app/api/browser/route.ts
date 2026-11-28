@@ -15,8 +15,9 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const access = await browserAccess(typeof body.sessionId === "string" ? body.sessionId : null);
-    if (body.action === "close") await closeBrowser(access.owner, access.sessionId);
-    else await browserAction(access.owner, access.sessionId, body as BrowserAction);
-    return NextResponse.json({ state: browserState(access.owner, access.sessionId) });
+    const opened = body.action === "close"
+      ? await closeBrowser(access.owner, access.sessionId)
+      : await browserAction(access.owner, access.sessionId, body as BrowserAction);
+    return NextResponse.json({ state: browserState(access.owner, access.sessionId), ...(opened ? { tabId: opened.tabId } : {}) });
   } catch (error) { return NextResponse.json({ error: browserError(error) }, { status: 400 }); }
 }

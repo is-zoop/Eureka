@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { getRpcSession } from "@/server/agent/rpc-manager";
+import { observeContextSnapshots } from "@/features/chat/shared/context-snapshot";
+import { peekRpcSession } from "@/server/agent/rpc-session-registry";
 import { readSessionHeader, resolveSessionPath } from "@/features/sessions/server/session-reader";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/features/files/server/file-access";
 import { loadCommandResources } from "@/server/agent/command-catalog";
@@ -12,8 +13,9 @@ export async function GET(req: Request) {
   try {
     let cwd = params.get("cwd");
     if (sessionId) {
-      const live = getRpcSession(sessionId);
-      if (live?.isAlive()) {
+      const live = peekRpcSession(sessionId);
+      if (live) {
+        observeContextSnapshots(live);
         // Existing global wrappers can outlive this module during hot reload.
         const snapshot = typeof live.getCommandSnapshot === "function" ? live.getCommandSnapshot() : await live.send({ type: "get_commands" });
         return NextResponse.json(snapshot, { headers: { "Cache-Control": "no-store" } });

@@ -14,9 +14,9 @@ fn parse_payload(raw: &[u8]) -> Result<(String, Vec<u8>), String> {
     Ok((name.to_string(), raw[4 + length..].to_vec()))
 }
 
-fn write_chosen_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_chosen_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "保存路径无效"))?;
-    // Create only a fresh sibling of the exact path chosen in the OS dialog.
+    // Stage in a fresh sibling so an incomplete write cannot replace the destination.
     for _ in 0..16 {
         let temp = parent.join(format!(".eureka-save-{}-{}.tmp", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed)));
         let mut file = match OpenOptions::new().write(true).create_new(true).open(&temp) {

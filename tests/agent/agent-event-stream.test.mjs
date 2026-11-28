@@ -79,7 +79,7 @@ test("opens the transport before a slow session is ready and snapshots after sub
     isStreaming: true,
   });
   assert.deepEqual(messageStart, { type: "agent_start" });
-  assert.deepEqual(replayedEvent, { type: "message_start", message: snapshot });
+  assert.deepEqual(replayedEvent, { type: "message_start", message: snapshot, recoveredSnapshot: true });
 
   listener({
     type: "message_update",

@@ -41,8 +41,37 @@ test("opens non-file markdown links in a safe new tab", () => {
 test("keeps local file markdown links in the app", () => {
   const html = renderMarkdown("[file](components/MarkdownBody.tsx)");
 
-  assert.match(html, /<a href="components\/MarkdownBody\.tsx">file<\/a>/);
+  assert.match(html, /<a[^>]* href="components\/MarkdownBody\.tsx"[^>]*>file<\/a>/);
   assert.doesNotMatch(html, /target=|rel=|\snode=/);
+});
+
+test("opens Windows paths from Markdown links and inline code without exposing file URLs", () => {
+  const html = renderMarkdown("[report](<E:/my files/report.json>) and `E:\\my files\\report.json` and [ `./report.json` ](./report.json)");
+  assert.match(html, /href="\/api\/files\/E%3A\/my%20files\/report\.json\?type=download"/);
+  assert.match(html, /<button[^>]*><code[^>]*>E:\\my files\\report\.json<\/code><\/button>/);
+  assert.equal((html.match(/<button/g) ?? []).length, 1, "a code label does not create a second trigger inside its link");
+  assert.doesNotMatch(html, /href="[a-z]:/i);
+});
+
+test("makes an inline report filename clickable and keeps an API example as code", () => {
+  const html = renderMarkdown("Saved `report.xlsx`. See `GET /api/result.json`.");
+  assert.match(html, /<button[^>]*><code[^>]*>report\.xlsx<\/code><\/button>/);
+  assert.match(html, /<code[^>]*>GET \/api\/result\.json<\/code>\.<\/p>/);
+});
+
+test("remote Markdown formats text without loading images or linking workspace resources", () => {
+  const html = renderToStaticMarkup(React.createElement(MarkdownBody, { remote: true }, [
+    "**Result** with `inline code`",
+    "[attachment](/api/files/report.txt) and [docs](https://example.com/docs)",
+    "![local image](preview.png) ![external image](https://example.com/image.png)",
+    '<picture><source srcset="https://example.com/another.png"><img src="preview.png"></picture>',
+  ].join("\n\n")));
+
+  assert.match(html, /<strong>Result<\/strong>/);
+  assert.match(html, /<code class="markdown-inline-code">inline code<\/code>/);
+  assert.match(html, /<a href="https:\/\/example\.com\/docs" target="_blank" rel="noopener noreferrer">docs<\/a>/);
+  assert.match(html, /local image.*external image/);
+  assert.doesNotMatch(html, /<img|<source|\/api\/files\/|example\.com\/(?:image|another)\.png/);
 });
 
 test("keeps single-tilde CJK numeric ranges literal instead of striking them", () => {

@@ -6,13 +6,15 @@ import type { Browser, BrowserContext, Page, CDPSession } from "playwright";
 import type { BrowserState, BrowserEvent, BrowserAction, BrowserPresentation } from "../../features/workspace/platform/browser-types";
 import { readRuntimeHazeSession } from "../../lib/auth/runtime-session";
 
-type Tab = { id: string; page: Page; cdp: CDPSession; streaming: boolean; chain: Promise<unknown>; reuseKey?: string; opened?: boolean; title?: string; loading?: boolean };
-type Entry = { nativeWindow?: NativeBrowserWindow; requestRouting?: boolean; presentation?: BrowserPresentation; panelSize?: { width: number; height: number }; tabStarts?: Map<Page, Promise<Tab>>; key: string; owner: string; sessionId: string; context: BrowserContext; tabs: Map<string, Tab>; activeTabId: string | null; error?: string; openRevision?: number; timer?: ReturnType<typeof setTimeout>; closing?: boolean; openChain: Promise<unknown> };
+type PanelSize = { width: number; height: number };
+type Tab = { id: string; page: Page; cdp: CDPSession; streaming: boolean; chain: Promise<unknown>; reuseKey?: string; opened?: boolean; title?: string; loading?: boolean; panelSize?: PanelSize; zoomPercent?: number };
+type Entry = { nativeWindow?: NativeBrowserWindow; requestRouting?: boolean; presentation?: BrowserPresentation; panelSize?: PanelSize; tabStarts?: Map<Page, Promise<Tab>>; key: string; owner: string; sessionId: string; context: BrowserContext; tabs: Map<string, Tab>; activeTabId: string | null; error?: string; openRevision?: number; timer?: ReturnType<typeof setTimeout>; closing?: boolean; openChain: Promise<unknown> };
 type Listener = (event: BrowserEvent) => void;
 type Store = { nativeWindows?: Set<NativeBrowserWindow>; nativeCleanupInstalled?: boolean; browser?: Promise<Browser>; windowBrowser?: Promise<Browser>; entries: Map<string, Entry>; starting: Map<string, Promise<Entry>>; listeners: Map<string, Set<Listener>>; viewers: Map<string, Set<Listener>>; cleanupInstalled?: boolean };
 declare global { var __eurekaBrowserRuntime: Store | undefined }
 const store: Store = globalThis.__eurekaBrowserRuntime ??= { entries: new Map(), starting: new Map(), listeners: new Map(), viewers: new Map() };
 const IDLE_MS = 10 * 60_000;
+const DEFAULT_PANEL_SIZE = { width: 1100, height: 800 };
 export function browserOwner(source: string, subject: string) { return JSON.stringify([source.replace(/\/$/, ""), subject]); }
 function key(owner: string, sessionId: string) { return JSON.stringify([owner, sessionId]); }
 function currentOwner() {
@@ -33,7 +35,7 @@ function displayUrl(url: string) {
 }
 export function browserState(owner: string, sessionId: string): BrowserState {
   const entry = store.entries.get(key(owner, sessionId));
-  return { sessionId, presentation: entry?.presentation, openRevision: entry?.openRevision ?? 0, activeTabId: entry?.activeTabId ?? null, tabs: entry ? [...entry.tabs.values()].map((tab) => ({ id: tab.id, title: tab.page.isClosed() ? "已关闭" : tab.title || "网页", url: displayUrl(tab.page.url()), loading: Boolean(tab.loading) })) : [], ...(entry?.error ? { error: entry.error } : {}) };
+  return { sessionId, presentation: entry?.presentation, openRevision: entry?.openRevision ?? 0, activeTabId: entry?.activeTabId ?? null, tabs: entry ? [...entry.tabs.values()].map((tab) => ({ id: tab.id, title: tab.page.isClosed() ? "已关闭" : tab.title || "网页", url: displayUrl(tab.page.url()), loading: Boolean(tab.loading), zoomPercent: tab.zoomPercent ?? 100 })) : [], ...(entry?.error ? { error: entry.error } : {}) };
 }
 function publish(entry: Entry, event?: BrowserEvent) {
   if (entry.closing) return;
@@ -73,6 +75,36 @@ async function browser(presentation?: "window") {
 export async function browserReady() {
   const { chromium } = await import("playwright");
   return existsSync(runtimeExecutable(chromium.executablePath()));
+}
+
+export async function runDemoProductPage(itemId: string, signal?: AbortSignal) {
+  if (!/^DEMO-00[12]$/.test(itemId)) throw new Error("请输入 DEMO-001 或 DEMO-002。");
+  signal?.throwIfAborted();
+  const instance = await browser();
+  signal?.throwIfAborted();
+  const context = await instance.newContext();
+  const cancel = () => { void context.close().catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    signal?.throwIfAborted();
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const entry = "http://127.0.0.1:8080/automation-research-demo.html";
+    await page.goto(entry, { timeout: 5000, waitUntil: "domcontentloaded" });
+    if (page.url() !== entry) throw new Error("本地商品演示页发生跳转。");
+    await page.locator("#item-id").fill(itemId);
+    await page.locator("#search-product").click();
+    await page.waitForFunction(() => document.querySelector("#status")?.textContent === "查询完成"
+      || document.querySelector("#status")?.textContent === "未找到模拟商品或查询失败");
+    const id = await page.locator("#result-id").textContent();
+    const name = await page.locator("#result-name").textContent();
+    const stock = await page.locator("#result-stock").textContent();
+    if (id !== itemId || !name || stock === null || !/^\d+$/.test(stock)) throw new Error("网页商品查询结果无效。");
+    return { id, name, stock: Number(stock) };
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    await context.close().catch(() => {});
+  }
 }
 function scheduleIdle(entry: Entry) {
   if (entry.timer) clearTimeout(entry.timer);
@@ -147,7 +179,7 @@ async function ensure(owner: string, sessionId: string, presentation?: BrowserPr
     } else {
       const instance = await browser();
       assertOwner(owner);
-      context = await instance.newContext({ viewport: { width: 1100, height: 800 }, deviceScaleFactor: 1, acceptDownloads: false });
+      context = await instance.newContext({ viewport: DEFAULT_PANEL_SIZE, deviceScaleFactor: 1, acceptDownloads: false });
     }
     try { assertOwner(owner); } catch (error) {
       if (nativeWindow) { store.nativeWindows?.delete(nativeWindow); await nativeWindow.close(); } else await context.close();
@@ -213,9 +245,15 @@ async function showWindow(tab: Tab) {
   if (bounds.windowState === "minimized") await tab.cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
   await tab.page.bringToFront();
 }
+async function applyPanelMetrics(tab: Tab, size: PanelSize, zoomPercent = tab.zoomPercent ?? 100) {
+  // Keep the streamed image at the panel's pixel size while zoom changes the CSS viewport.
+  const scale = zoomPercent / 100;
+  await tab.cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: Math.round(size.width / scale), height: Math.round(size.height / scale), deviceScaleFactor: scale, mobile: false,
+  });
+}
 async function embedTab(entry: Entry, tab: Tab) {
-  const size = entry.panelSize ?? { width: 1100, height: 800 };
-  await tab.cdp.send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1, mobile: false });
+  await applyPanelMetrics(tab, entry.panelSize ?? DEFAULT_PANEL_SIZE);
   const { windowId } = await tab.cdp.send("Browser.getWindowForTarget");
   await tab.cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
 }
@@ -256,7 +294,7 @@ export async function browserAction(owner: string, sessionId: string, action: Br
   const entry = store.entries.get(key(owner, sessionId));
   const tab = entry?.tabs.get(action.tabId);
   if (!entry || !tab) throw new Error("浏览器标签页已关闭，请重新打开");
-  if (entry.presentation === "window" && ["mouse", "key", "text", "resize"].includes(action.action)) throw new Error("请在独立浏览器窗口中直接操作网页");
+  if (entry.presentation === "window" && ["mouse", "key", "text", "resize", "zoom"].includes(action.action)) throw new Error("请在独立浏览器窗口中直接操作网页");
   if (action.action === "show-window" || action.action === "show-panel") {
     if (!entry.nativeWindow) throw new Error("浏览器操作不支持当前模式");
     const switching = entry.openChain.catch(() => {}).then(async () => {
@@ -269,25 +307,39 @@ export async function browserAction(owner: string, sessionId: string, action: Br
   if (action.action === "select-tab") { entry.activeTabId = tab.id; if (entry.nativeWindow) await presentBrowser(entry, tab, entry.presentation!); refreshStreams(entry); publish(entry); return; }
   return enqueue(tab, async () => {
     assertOwner(owner);
-    if (entry.presentation === "window" && ["mouse", "key", "text", "resize"].includes(action.action)) throw new Error("请在独立浏览器窗口中直接操作网页");
+    if (entry.presentation === "window" && ["mouse", "key", "text", "resize", "zoom"].includes(action.action)) throw new Error("请在独立浏览器窗口中直接操作网页");
     entry.error = undefined;
     switch (action.action) {
       case "close-tab": await tab.page.close(); break;
-      case "navigate": await tab.page.goto(browserUrl(action.url), { waitUntil: "domcontentloaded", timeout: 30_000 }); break;
+      case "navigate": {
+        await tab.page.goto(browserUrl(action.url), { waitUntil: "domcontentloaded", timeout: 30_000 });
+        // The DOM event publishes its title asynchronously. Include it in the
+        // command response too, so the launcher can label the new tab at once.
+        tab.title = await tab.page.title().catch(() => tab.title);
+        break;
+      }
       case "back": await tab.page.goBack({ waitUntil: "domcontentloaded", timeout: 30_000 }); break;
       case "forward": await tab.page.goForward({ waitUntil: "domcontentloaded", timeout: 30_000 }); break;
       case "reload": await tab.page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 }); break;
       case "resize": {
         const size = { width: Math.round(finite(action.width, 240, 2560)), height: Math.round(finite(action.height, 180, 1600)) };
-        if (entry.presentation === "embedded") {
-          entry.panelSize = size;
-          await tab.cdp.send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1, mobile: false });
-        } else await tab.page.setViewportSize(size);
+        if (entry.presentation === "embedded" || tab.zoomPercent !== undefined) await applyPanelMetrics(tab, size);
+        else await tab.page.setViewportSize(size);
+        if (entry.presentation === "embedded") entry.panelSize = size;
+        else tab.panelSize = size;
+        break;
+      }
+      case "zoom": {
+        const zoomPercent = Math.round(finite(action.zoomPercent, 25, 200));
+        const size = entry.panelSize ?? tab.panelSize ?? tab.page.viewportSize() ?? DEFAULT_PANEL_SIZE;
+        await applyPanelMetrics(tab, size, zoomPercent);
+        tab.zoomPercent = zoomPercent;
         break;
       }
       case "mouse": {
         if (!["mousePressed", "mouseReleased", "mouseMoved", "mouseWheel"].includes(action.kind) || (action.button && !["left", "right", "middle"].includes(action.button))) throw new Error("鼠标操作无效");
-        await tab.cdp.send("Input.dispatchMouseEvent", { type: action.kind, x: finite(action.x, 0, 2560), y: finite(action.y, 0, 1600), button: action.button ?? "left", buttons: finite(action.buttons ?? 0, 0, 7), clickCount: finite(action.clickCount ?? 1, 0, 3), ...(action.kind === "mouseWheel" ? { deltaX: finite(action.deltaX ?? 0, -10000, 10000), deltaY: finite(action.deltaY ?? 0, -10000, 10000) } : {}) });
+        const scale = (tab.zoomPercent ?? 100) / 100;
+        await tab.cdp.send("Input.dispatchMouseEvent", { type: action.kind, x: finite(action.x, 0, 2560) / scale, y: finite(action.y, 0, 1600) / scale, button: action.button ?? "left", buttons: finite(action.buttons ?? 0, 0, 7), clickCount: finite(action.clickCount ?? 1, 0, 3), ...(action.kind === "mouseWheel" ? { deltaX: finite(action.deltaX ?? 0, -10000, 10000) / scale, deltaY: finite(action.deltaY ?? 0, -10000, 10000) / scale } : {}) });
         break;
       }
       case "key": {

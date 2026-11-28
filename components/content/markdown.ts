@@ -334,11 +334,12 @@ export const markdownPreviewRemarkPlugins: ReactMarkdownOptions["remarkPlugins"]
   remarkMath,
 ];
 
-export const markdownRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
-  rehypeRaw,
+export const markdownSafeRehypePlugins: NonNullable<ReactMarkdownOptions["rehypePlugins"]> = [
   [rehypeSanitize, markdownSanitizeSchema],
   [rehypeKatex, { throwOnError: false, strict: false }],
 ];
+
+export const markdownRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [rehypeRaw, ...markdownSafeRehypePlugins];
 
 export const markdownPreviewRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
   rehypeRaw,

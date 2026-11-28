@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import test from "node:test";
 import { createAssistantMessageEventStream, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
-import { convertToLlm } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
@@ -103,6 +104,71 @@ test("waits for the source reply before sending the title prompt", async () => {
 
   assert.equal(result.title, "Wait for Complete Agent Reply");
   assert.deepEqual(providerRoles, ["user", "assistant", "user"]);
+});
+
+test("initial auto-naming accepts a live session before persistence and preserves a concurrent user title", { timeout: 15000 }, async (t) => {
+  const appJiti = createJiti(import.meta.url, { alias: {
+    "@": process.cwd(),
+    "server-only": resolve("node_modules/next/dist/compiled/server-only/empty.js"),
+  } });
+  const { POST } = await appJiti.import("@/app/api/sessions/[id]/auto-name/route.ts");
+  const previousSessions = globalThis.__piSessions;
+  t.after(() => { globalThis.__piSessions = previousSessions; });
+
+  for (const manualTitle of [undefined, "My custom title"]) {
+    const manager = SessionManager.inMemory(process.cwd());
+    const id = manager.getSessionId();
+    const user = { role: "user", content: "Repair the initial task header", timestamp: 1 };
+    const sourceIdle = Promise.withResolvers();
+    const namingWaiting = Promise.withResolvers();
+    const titleRequested = Promise.withResolvers();
+    manager.appendMessage(user);
+    globalThis.__piSessions = new Map([[id, {
+      cwd: process.cwd(),
+      isAlive: () => true,
+      inner: {
+        sessionId: id,
+        sessionManager: manager,
+        waitForIdle: () => {
+          namingWaiting.resolve();
+          return sourceIdle.promise;
+        },
+        setSessionName: (name) => manager.appendSessionInfo(name),
+        agent: {
+          state: {
+            systemPrompt: "system",
+            model: { provider: "test", id: "test-model" },
+            thinkingLevel: "off",
+            tools: [],
+            messages: [user],
+          },
+          waitForIdle: async () => {},
+          convertToLlm,
+          streamFunction: () => {
+            const stream = createAssistantMessageEventStream();
+            titleRequested.resolve(stream);
+            return stream;
+          },
+        },
+      },
+    }]]);
+
+    const req = new Request("http://localhost/api/sessions/" + id + "/auto-name?initial=1", { method: "POST" });
+    const response = POST(req, { params: Promise.resolve({ id }) });
+    const unexpectedResponse = response.then(async (res) => assert.fail("Naming finished early: " + await res.clone().text()));
+    await Promise.race([namingWaiting.promise, unexpectedResponse]);
+    assert.equal(manager.getSessionFile(), undefined);
+    sourceIdle.resolve();
+    const stream = await Promise.race([titleRequested.promise, unexpectedResponse]);
+    if (manualTitle) manager.appendSessionInfo(manualTitle);
+    stream.push({ type: "done", reason: "stop", message: assistantMessage("Repair Initial Task Header") });
+
+    const result = await response;
+    assert.equal(result.status, 200);
+    const expectedTitle = manualTitle ?? "Repair Initial Task Header";
+    assert.equal((await result.json()).title, expectedTitle);
+    assert.equal(manager.getSessionName(), expectedTitle);
+  }
 });
 
 test("generates a title when compaction removed all literal user messages", async () => {

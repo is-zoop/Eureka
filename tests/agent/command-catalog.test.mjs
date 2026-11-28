@@ -52,7 +52,7 @@ test("command menus use the read-only directory and skill metadata shares its lo
     readFile(new URL("../../features/chat/client/useAgentSession.ts", import.meta.url), "utf8"),
     readFile(new URL("../../app/api/skills/route.ts", import.meta.url), "utf8"),
   ]);
-  assert.doesNotMatch(route, /startRpcSession|ensureNewSession/);
+  assert.doesNotMatch(route, /rpc-manager|startRpcSession|ensureNewSession/);
   assert.match(route, /isExistingFilePathAllowed/);
   assert.match(skills, /metadataOnly[\s\S]*loadCommandResources/);
   const load = hook.slice(hook.indexOf("  const loadSlashCommands ="), hook.indexOf("  const cancelEventStreamGrace"));

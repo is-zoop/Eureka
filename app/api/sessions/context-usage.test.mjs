@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true, interopDefault: true, alias: { "server-only": resolve("node_modules/next/dist/compiled/server-only/empty.js") } });
 const sdk = await jiti.import("@earendil-works/pi-coding-agent");
 const { GET } = await jiti.import("./[id]/context-usage/route.ts");
+const { authorizeCreationSessionId } = await jiti.import("@/features/automation/authoring/automation-creation-auth");
 const { AgentSessionWrapper, getRpcSession } = await jiti.import("@/server/agent/rpc-manager");
 const { cacheSessionPath, invalidateSessionPathCache } = await jiti.import("@/features/sessions/server/session-reader");
 const { readContextSnapshot, saveContextSnapshot, contextRevision } = await jiti.import("@/features/chat/shared/context-snapshot");
@@ -264,6 +265,8 @@ test("existing wrappers gain automatic snapshots on lookup after hot reload", as
   const previous = globalThis.__piSessions;
   globalThis.__piSessions = new Map([[inner.sessionId, wrapper]]);
   t.after(() => { globalThis.__piSessions = previous; });
+  await authorizeCreationSessionId(inner.sessionId);
+  assert.equal(wrapper.listeners.length, 1);
   assert.equal(getRpcSession(inner.sessionId), wrapper);
   assert.equal(getRpcSession(inner.sessionId), wrapper);
   const saved = await readContextSnapshot(inner.sessionFile, inner.sessionId, contextRevision(manager.getBranch()), "fixture/fixture-model");

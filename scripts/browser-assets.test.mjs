@@ -22,12 +22,19 @@ test("browser assets preserve the complete upstream bundle, use content versions
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("development evicts old compiler generations without disabling disk cache or changing production", () => {
+test("development limits compiler allocations without disabling disk cache or changing production", () => {
   class MemoryWithGcCachePlugin { maxGenerations = 5; }
   const plugin = new MemoryWithGcCachePlugin(), cache = { type: "filesystem" }, config = { plugins: [plugin], cache };
   assert.equal(configureDevWebpackMemory(config, false), config); assert.equal(plugin.maxGenerations, 5);
+  assert.equal(config.parallelism, undefined);
+  assert.equal(cache.idleTimeout, undefined);
   configureDevWebpackMemory(config, true); assert.equal(plugin.maxGenerations, 1);
+  assert.equal(config.parallelism, 16);
   assert.equal(cache.type, "filesystem"); assert.equal(cache.allowCollectingMemory, true);
+  assert.equal(cache.idleTimeout, 10_000);
+  const tighter = { parallelism: 4, cache: { type: "filesystem", idleTimeout: 1500 } };
+  assert.equal(configureDevWebpackMemory(tighter, true).parallelism, 4);
+  assert.equal(tighter.cache.idleTimeout, 1500);
   const dev = { plugins: [] }; configureDevWebpackMemory(dev, true, "/workspace");
   assert.match(dev.resolve.alias["@/lib/app-fonts$"], /dev-app-fonts\.ts$/);
   assert.ok(Object.entries(dev.resolve.alias).some(([key, value]) => key.endsWith("hotModuleReplacement.js") && value.endsWith("dev-css-hot-reload.js")));

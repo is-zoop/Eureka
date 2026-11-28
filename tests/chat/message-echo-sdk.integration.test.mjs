@@ -10,6 +10,64 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 const jiti = createJiti(import.meta.url);
 const { chatMessageFromEvent } = await jiti.import("../../features/chat/shared/streaming-message.ts");
 const { userMessageKey, appendDeliveredUserMessage } = await jiti.import("../../server/agent/prompt-recovery.ts");
+const { appendBrowserRecordingTranscript, appendDormantRecordingTranscript, parseBrowserRecordingTranscript, BROWSER_RECORDING_MESSAGE } = await jiti.import("../../features/browser-recording/shared/recording-transcript.ts");
+
+test("a recording creates and updates a dormant session with real history entries", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "eureka-recording-dormant-"));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  });
+  const { POST } = await createJiti(import.meta.url, { tsconfigPaths: true }).import("../../app/api/browser-recordings/route.ts");
+  const response = await POST(new Request("http://127.0.0.1:8080/api/browser-recordings", {
+    method: "POST",
+    headers: { host: "127.0.0.1:8080", "Content-Type": "application/json" },
+    body: JSON.stringify({ cwd: dir, request: "录制网页", reply: "正在打开网页。", toolNames: [], provider: "example", modelId: "selected-model", thinkingLevel: "high" }),
+  }));
+  const { sessionId, path, entries: initial, error } = await response.json();
+  assert.equal(response.status, 200, error);
+  assert.equal(globalThis.__piSessions?.has(sessionId) ?? false, false);
+  assert.deepEqual(initial.map(entry => entry.message.role), ["user", "custom"]);
+  const reopened = SessionManager.open(path);
+  assert.deepEqual(reopened.getBranch().slice(-2).map(entry => entry.id), initial.map(entry => entry.id));
+  const result = appendDormantRecordingTranscript(reopened, { request: undefined, reply: "录制完成。" }, "00000000-0000-4000-8000-000000000001");
+  assert.equal(result[0].message.details.recordingId, "00000000-0000-4000-8000-000000000001");
+  const context = SessionManager.open(path).buildSessionProjection();
+  assert.equal(context.model.modelId, "selected-model");
+  assert.equal(context.thinkingLevel, "high");
+  assert.deepEqual(context.messages.map(message => message.role), ["user", "custom", "custom"]);
+  assert.equal((await SessionManager.list(dir))[0].firstMessage, "录制网页");
+});
+
+test("a browser recording starts a persisted conversation without starting a model turn", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "eureka-recording-transcript-"));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }));
+  await writeFile(join(dir, "auth.json"), "{}");
+  const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null, modelsStorePath: join(dir, "models-store.json"), refreshOnCreate: false });
+  const services = await createAgentSessionServices({ cwd: dir, agentDir: dir, modelRuntime: runtime, settingsManager: SettingsManager.inMemory(), resourceLoaderOptions: { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true } });
+  const manager = SessionManager.create(dir, join(dir, "sessions"));
+  const { session } = await createAgentSessionFromServices({ services, sessionManager: manager });
+  t.after(() => session.dispose());
+  let started = false;
+  session.subscribe(event => { if (event.type === "agent_start") started = true; });
+
+  await appendBrowserRecordingTranscript(session, parseBrowserRecordingTranscript({ request: "录制查询并复现", reply: "正在打开网页。" }));
+  await appendBrowserRecordingTranscript(session, parseBrowserRecordingTranscript({ reply: "1. 填写商品编号\n2. 点击查询" }));
+  await appendBrowserRecordingTranscript(session, parseBrowserRecordingTranscript({ reply: "网页回放完成。" }));
+
+  const saved = SessionManager.open(manager.getSessionFile()).getBranch();
+  const user = saved.find(entry => entry.type === "message" && entry.message.role === "user");
+  assert.equal(user.message.content[0].text, "录制查询并复现");
+  assert.deepEqual(saved.filter(entry => entry.type === "custom_message" && entry.customType === BROWSER_RECORDING_MESSAGE).map(entry => entry.content), [
+    "正在打开网页。", "1. 填写商品编号\n2. 点击查询", "网页回放完成。",
+  ]);
+  const listed = await SessionManager.list(dir, join(dir, "sessions"));
+  assert.equal(listed.find(item => item.id === manager.getSessionId())?.firstMessage, "录制查询并复现");
+  assert.equal(started, false);
+});
 
 test("real SDK system checkpoints reproduce the old duplicate and do not interrupt the optimistic echo after filtering", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "eureka-message-echo-"));

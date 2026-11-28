@@ -6,6 +6,7 @@ import { getWrittenFileStats, type TurnChangesRequest } from "@/features/files/s
 import { LabelTooltip } from "../../workspace/ui/LabelTooltip";
 import { PatchDiffView } from "./PatchDiffView";
 import { ChangeStats, WrittenFilePath } from "./TurnWrittenFiles";
+import { FileContextMenu } from "./FileContextMenu";
 
 export function TurnChangesPanel({ request, onClose, onOpenFile }: {
   request: TurnChangesRequest;
@@ -38,7 +39,7 @@ export function TurnChangesPanel({ request, onClose, onOpenFile }: {
       {request.files.map((file) => {
         const expanded = expandedPaths.has(file.filePath);
         return <section key={file.filePath} ref={file.filePath === selected ? selectedRef : undefined} className="border-b border-[var(--border)]">
-          <LabelTooltip content={file.filePath}>
+          <FileContextMenu tooltip={file.filePath} target={{ path: file.filePath, sessionId: request.sessionId }} onPreview={() => onOpenFile(file.filePath)}>
             <button type="button" aria-expanded={expanded} aria-label={t("chat.viewFileChanges", { path: file.filePath })} onClick={() => setExpandedPaths((previous) => {
               const next = new Set(previous);
               if (next.has(file.filePath)) next.delete(file.filePath); else next.add(file.filePath);
@@ -48,7 +49,7 @@ export function TurnChangesPanel({ request, onClose, onOpenFile }: {
               <WrittenFilePath filePath={file.filePath} cwd={request.cwd} />
               <ChangeStats stats={getWrittenFileStats(file)} />
             </button>
-          </LabelTooltip>
+          </FileContextMenu>
           {expanded && <div>
             <div className="flex justify-end border-t border-[var(--border)] px-3 py-1.5">
               <button type="button" onClick={() => onOpenFile(file.filePath)} className="cursor-pointer rounded-md border border-[var(--border)] bg-transparent px-2 py-1 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)]">{t("chat.openCurrentFile")}</button>

@@ -1,45 +1,87 @@
 "use client";
 
-import { memo, useMemo, useState, type MouseEvent, type ReactNode } from "react";
-import ReactMarkdown, { type Components, type Options } from "react-markdown";
+import { createContext, memo, useContext, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import ReactMarkdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
+import type { Root, RootContent } from "hast";
 import { resolveLocalFileHref } from "@/features/files/shared/file-links";
 import { encodeFilePathForApi } from "@/features/files/shared/file-paths";
-import { markdownRehypePlugins, markdownRemarkPlugins, normalizeDisplayMath } from "@/components/content/markdown";
+import { markdownRehypePlugins, markdownRemarkPlugins, markdownSafeRehypePlugins, normalizeDisplayMath } from "@/components/content/markdown";
 import { MermaidBlock, CodeBlock } from "./MermaidBlock";
-import { advanceStreamReveal, rehypeStreamReveal } from "@/features/chat/shared/stream-reveal";
+import { rehypeStreamReveal, streamRevealParts } from "@/features/chat/shared/stream-reveal";
+import { useTextReveal } from "@/features/chat/client/useTextReveal";
 import { saveFileAs } from "@/features/files/shared/save-file";
 import { notify } from "@/features/workspace/shared/notification-store";
+import { FileContextMenu } from "@/features/files/ui/FileContextMenu";
 
 interface MarkdownBodyProps {
   children: string;
   className?: string;
   isStreaming?: boolean;
   cwd?: string;
+  sessionId?: string;
   onOpenFile?: (filePath: string) => void;
+  remote?: boolean;
+  revealKey?: string;
+  revealPart?: number;
+  revealStructured?: boolean;
 }
 
-function StreamCharacter({ children, bornAt, delay }: { children: ReactNode; bornAt: number; delay: number }) {
+const InsideMarkdownLink = createContext(false);
+const LOCAL_FILE_MARKER = "#eureka-local-file=";
+
+function preserveLocalFileLinks(cwd?: string) {
+  return (tree: Root) => {
+    const visit = (node: Root | RootContent) => {
+      if (node.type === "element" && node.tagName === "a") {
+        const href = node.properties.href;
+        if (typeof href === "string" && !defaultUrlTransform(href)) {
+          const path = resolveLocalFileHref(href, cwd);
+          if (path) node.properties.href = `${LOCAL_FILE_MARKER}${encodeURIComponent(path)}`;
+        }
+      }
+      if ("children" in node) node.children.forEach(visit);
+    };
+    visit(tree);
+  };
+}
+
+function InlineFilePath({ path, sessionId, onOpen, children }: { path: string; sessionId?: string; onOpen: () => void; children: ReactNode }) {
+  if (useContext(InsideMarkdownLink)) return children;
+  return <FileContextMenu target={{ path, sessionId }} onPreview={onOpen}>
+    <button type="button" className="inline cursor-pointer border-0 bg-transparent p-0 text-[inherit] underline decoration-dotted" onClick={onOpen}>{children}</button>
+  </FileContextMenu>;
+}
+
+function StreamTextBatch({ children, bornAt, delay, as: Tag = "span" }: { children: ReactNode; bornAt: number; delay: number; as?: "span" | "tr" }) {
   // Keep an existing animation's clock stable; remounts catch up instead of replaying.
   const [initialDelay] = useState(() => delay - Math.max(0, Date.now() - bornAt));
-  return <span className="stream-reveal-character" style={{ animationDelay: `${initialDelay}ms` }}>{children}</span>;
+  return <Tag className="stream-reveal-batch" style={{ animationDelay: `${initialDelay}ms` }}>{children}</Tag>;
 }
 
-export const MarkdownBody = memo(function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile }: MarkdownBodyProps) {
+export function RevealedPlainText({ children, revealKey }: { children: string; revealKey?: string }) {
+  const reveal = useTextReveal(children, false, revealKey);
+  if (!reveal.batches.length) return children;
+  return streamRevealParts(reveal).map(({ text, offset, batch }) => batch
+    ? <StreamTextBatch key={`${batch.bornAt}:${offset}`} bornAt={batch.bornAt} delay={batch.delay}>{text}</StreamTextBatch>
+    : text);
+}
+
+export const MarkdownBody = memo(function MarkdownBody({ children, className, isStreaming, cwd, sessionId, onOpenFile, remote = false, revealKey, revealPart, revealStructured = false }: MarkdownBodyProps) {
   const normalizedMarkdown = useMemo(() => normalizeDisplayMath(children), [children]);
-  const [reveal, setReveal] = useState(() => advanceStreamReveal(null, normalizedMarkdown, Boolean(isStreaming)));
-  if (reveal.source !== normalizedMarkdown || reveal.streaming !== Boolean(isStreaming)) {
-    setReveal(advanceStreamReveal(reveal, normalizedMarkdown, Boolean(isStreaming)));
-  }
-  const rehypePlugins = useMemo<NonNullable<Options["rehypePlugins"]>>(() => reveal.characters.length
-    ? [...(markdownRehypePlugins ?? []), [rehypeStreamReveal, reveal]]
-    : markdownRehypePlugins ?? [], [reveal]);
+  const reveal = useTextReveal(normalizedMarkdown, Boolean(isStreaming), revealKey, revealPart);
+  const rehypePlugins = useMemo<NonNullable<Options["rehypePlugins"]>>(() => {
+    const plugins = remote ? markdownSafeRehypePlugins : markdownRehypePlugins ?? [];
+    const withLocalFiles: NonNullable<Options["rehypePlugins"]> = !remote && onOpenFile
+      ? [...plugins.slice(0, 1), [preserveLocalFileLinks, cwd], ...plugins.slice(1)] : plugins;
+    return reveal.batches.length ? [...withLocalFiles, [rehypeStreamReveal, reveal, revealStructured]] : withLocalFiles;
+  }, [cwd, onOpenFile, remote, reveal, revealStructured]);
   // Stable renderer identities keep stateful blocks mounted across message hover updates.
   const components = useMemo<Components>(() => ({
     span({ node, children, ...props }) {
       const bornAt = node?.properties.dataStreamBornAt;
       const delay = node?.properties.dataStreamDelay;
       if (typeof bornAt === "number" && typeof delay === "number") {
-        return <StreamCharacter key={`${bornAt}:${node?.properties.dataStreamOffset}`} bornAt={bornAt} delay={delay}>{children}</StreamCharacter>;
+        return <StreamTextBatch key={`${bornAt}:${node?.properties.dataStreamOffset}`} bornAt={bornAt} delay={delay}>{children}</StreamTextBatch>;
       }
       return <span {...props}>{children}</span>;
     },
@@ -50,12 +92,12 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
       const raw = String(children);
       const isBlock = className?.includes("language-") || raw.includes("\n");
       if (isBlock) {
-        if (lang === "mermaid") {
+        if (lang === "mermaid" && !remote) {
           return <MermaidBlock code={raw.replace(/\n$/, "")} isStreaming={isStreaming} />;
         }
         return <CodeBlock code={raw.replace(/\n$/, "")} lang={lang} isStreaming={isStreaming} />;
       }
-      return (
+      const code = (
         <code
           className="markdown-inline-code"
           {...props}
@@ -63,6 +105,10 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
           {children}
         </code>
       );
+      const hasDirectory = /^(?:[a-z]:[\\/]|[/\\]|[^\s/\\]+[/\\])/i.test(raw) && /\.[\w-]+(?::\d+(?::\d+)?)?$/.test(raw);
+      const hasFileName = /^[\w-][\w .-]*\.(?:csv|docx?|jpe?g|jsonl?|md|pdf|png|pptx?|tsv|txt|xlsx?|zip)$/i.test(raw);
+      const path = !remote && onOpenFile && (hasDirectory || hasFileName) ? resolveLocalFileHref(raw, cwd) : null;
+      return path && onOpenFile ? <InlineFilePath path={path} sessionId={sessionId} onOpen={() => onOpenFile(path)}>{code}</InlineFilePath> : code;
     },
     pre({ children }) {
       return <>{children}</>;
@@ -70,6 +116,12 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
     a({ href, children, ...props }) {
       // `node` is react-markdown metadata, not a DOM attribute.
       delete props.node;
+      if (remote) {
+        return href && /^https?:\/\//i.test(href)
+          ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+          : <>{children}</>;
+      }
+      const label = <InsideMarkdownLink.Provider value>{children}</InsideMarkdownLink.Provider>;
       if (href && /^\/api\/automation\/apps\/[a-f0-9-]{36}\/runtime\?/.test(href)) {
         const artifactHref = href;
         const query = new URLSearchParams(href.split("?", 2)[1]);
@@ -82,15 +134,16 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
               if (!response.ok) { const data = await response.json(); throw new Error(data.error ?? "下载未完成。"); }
               return response.blob();
             }).catch(cause => notify({ id: `automation-download:${href}`, type: "error", message: cause instanceof Error ? cause.message : "下载未完成。" }));
-          }}>{children}</a>;
+          }}>{label}</a>;
         }
       }
-      const filePath = onOpenFile ? resolveLocalFileHref(href, cwd) : null;
+      const markedPath = href?.startsWith(LOCAL_FILE_MARKER) ? href.slice(LOCAL_FILE_MARKER.length) : undefined;
+      const filePath = onOpenFile ? resolveLocalFileHref(markedPath ?? href, cwd) : null;
       const openFile = onOpenFile;
       if (!filePath || !openFile) {
         return (
           <a href={href} {...props} target="_blank" rel="noopener noreferrer">
-            {children}
+            {label}
           </a>
         );
       }
@@ -103,14 +156,18 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
         event.preventDefault();
         openFile(filePath);
       };
+      const fileQuery = new URLSearchParams({ type: "download" });
+      if (sessionId) fileQuery.set("sessionId", sessionId);
+      const safeHref = markedPath ? `/api/files/${encodeFilePathForApi(filePath)}?${fileQuery}` : href;
 
       return (
-        <a href={href} {...props} onClick={handleClick}>
-          {children}
-        </a>
+        <FileContextMenu target={{ path: filePath, sessionId }} onPreview={() => openFile(filePath)}>
+          <a href={safeHref} {...props} onClick={handleClick}>{label}</a>
+        </FileContextMenu>
       );
     },
     img({ src, alt, ...props }) {
+      if (remote) return alt ? <span>{alt}</span> : null;
       delete props.node;
       const filePath = typeof src === "string" ? resolveLocalFileHref(src, cwd) : null;
       const imageSrc = filePath
@@ -127,11 +184,20 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
         </div>
       );
     },
-  }), [cwd, isStreaming, onOpenFile]);
+    tr({ node, children, ...props }) {
+      const bornAt = node?.properties.dataStreamBornAt;
+      const delay = node?.properties.dataStreamDelay;
+      if (typeof bornAt === "number" && typeof delay === "number") {
+        return <StreamTextBatch as="tr" key={`${bornAt}:${node?.properties.dataStreamOffset}`} bornAt={bornAt} delay={delay}>{children}</StreamTextBatch>;
+      }
+      return <tr {...props}>{children}</tr>;
+    },
+  }), [cwd, isStreaming, onOpenFile, remote, sessionId]);
 
   return (
     <div className={["markdown-body", className].filter(Boolean).join(" ")} data-streaming={Boolean(isStreaming)}>
       <ReactMarkdown
+        skipHtml={remote}
         remarkPlugins={markdownRemarkPlugins}
         rehypePlugins={rehypePlugins}
         components={components}

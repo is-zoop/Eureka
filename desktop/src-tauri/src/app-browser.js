@@ -112,9 +112,23 @@
       window.__eurekaAppStep = { id, target, signature:signature(target), url:location.href };
       return { key:id, before };
     }
-    const saved = window.__eurekaAppStep; delete window.__eurekaAppStep;
+    const saved = window.__eurekaAppStep;
+    if (phase !== 'preview') delete window.__eurekaAppStep;
     if (!saved || saved.id !== key || saved.url !== location.href || saved.target !== target || saved.signature !== signature(target)) throw new Error('目标或页面已变化，本次未重复派发');
     target.scrollIntoView({block:'center',inline:'nearest'});
+    if (phase === 'preview') {
+      const rect = target.getBoundingClientRect();
+      const marker = target.ownerDocument.createElement('div');
+      marker.setAttribute('aria-hidden', 'true');
+      Object.assign(marker.style, {
+        position: 'fixed', pointerEvents: 'none', zIndex: '2147483647',
+        left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`,
+        outline: '3px solid #2563eb', outlineOffset: '2px', borderRadius: '4px',
+      });
+      target.ownerDocument.documentElement.append(marker);
+      target.ownerDocument.defaultView.setTimeout(() => marker.remove(), 650);
+      return { previewed: true };
+    }
     const rect = target.getBoundingClientRect(), root = target.getRootNode(), hit = (root.elementFromPoint ? root : target.ownerDocument).elementFromPoint(rect.x + rect.width/2,rect.y + rect.height/2);
     if (!hit || (hit !== target && !target.contains(hit)) || saved.signature !== signature(target)) throw new Error('目标被遮挡或变化，未重复派发');
     let frame=target.ownerDocument.defaultView.frameElement,px=rect.x+rect.width/2,py=rect.y+rect.height/2;

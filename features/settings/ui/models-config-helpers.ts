@@ -8,6 +8,25 @@ export interface HeaderRow {
   value: string;
 }
 
+export function isLegacyCustomProviderDraft(name: string, provider: { api?: string }): boolean {
+  return /^new-provider(?:-[1-9]\d*)?$/.test(name)
+    && provider?.api === "openai-completions"
+    && Object.keys(provider).length === 1;
+}
+
+export function getProvidersForSave<T extends { baseUrl?: string }>(
+  providers: Record<string, T>,
+  addedProviders: ReadonlySet<string>,
+  savedProviders: Record<string, T> = {},
+): Record<string, T> {
+  return Object.fromEntries(Object.entries(providers).flatMap(([name, provider]) => {
+    if (!addedProviders.has(name) || provider.baseUrl?.trim()) return [[name, provider]];
+    const saved = Object.hasOwn(savedProviders, name) ? savedProviders[name] : undefined;
+    if (saved?.baseUrl?.trim()) return [[name, saved]];
+    return [];
+  }));
+}
+
 export const MODEL_COST_KEYS = ["input", "output", "cacheRead", "cacheWrite"] as const;
 
 export type ModelCostKey = (typeof MODEL_COST_KEYS)[number];

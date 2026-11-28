@@ -9,6 +9,7 @@ import { OrganizationCapabilityIcon } from "../../extensions/ui/OrganizationCapa
 import { AutomationIcon } from "../../automation/ui/AutomationIcon";
 import { FolderIcon, getFileIcon } from "../../files/ui/FileIcons";
 import { useI18n } from "@/hooks/useI18n";
+import { CommandChip, CommandPaletteIcon, getSlashLabel, type SlashCommandPaletteItem } from "./CommandChip";
 const styles = {"row":"message-resource-tags","tag":"message-resource-tag","capability":"message-resource-capability","label":"message-resource-label","icon":"message-resource-icon"};
 
 // Share in-flight metadata reads across history items. No AgentSession is started.
@@ -41,18 +42,22 @@ export function MessageCapabilityIcon({ plugin, skill, cwd }: { plugin?: Selecte
   if (plugin && !automation) return <OrganizationCapabilityIcon capability={plugin} size={16} />;
   const capability = catalog?.key === key ? catalog.capability : undefined;
   if (capability) return <OrganizationCapabilityIcon capability={capability} size={16} type={skill ? "Skill" : "Plugin"} />;
-  return automation ? <AutomationIcon size={16} /> : <OrganizationCapabilityIcon capability={{ capabilityId: "" }} iconUrl={null} type="Skill" size={16} />;
+  return automation ? <AutomationIcon size={16} /> : <CommandPaletteIcon kind="skill" />;
 }
 
-export function MessageResourceTags({ plugins, references, skill, cwd, expanded, onToggleSkill, onOpenReference }: {
-  plugins: SelectedPlugin[]; references: DisplayReference[]; skill?: { name: string; command: string; location?: string };
-  cwd?: string; expanded: boolean; onToggleSkill: () => void; onOpenReference?: (reference: DisplayReference) => void;
+export function MessageResourceTags({ plugins, references, command, skillLocation, cwd, expanded, onToggleSkill, onOpenReference }: {
+  plugins: SelectedPlugin[]; references: DisplayReference[]; command?: SlashCommandPaletteItem;
+  skillLocation?: string; cwd?: string; expanded: boolean; onToggleSkill: () => void; onOpenReference?: (reference: DisplayReference) => void;
 }) {
   const { t } = useI18n();
-  if (!plugins.length && !references.length && !skill) return null;
+  if (!plugins.length && !references.length && !command) return null;
+  const commandLabel = command ? getSlashLabel(command, t) : "";
+  const skill = command?.source === "skill";
   return <div className={styles.row}>
+    {command && <CommandChip command={command} label={commandLabel}
+      icon={skill && !command.organizationCapability ? <MessageCapabilityIcon skill={{ name: commandLabel, location: skillLocation }} cwd={cwd} /> : undefined}
+      disclosure={skill ? { expanded, action: onToggleSkill } : undefined} />}
     {plugins.map(plugin => <span className={`${styles.tag} ${styles.capability}`} key={`${plugin.source}:${plugin.capabilityId}`}><MessageCapabilityIcon plugin={plugin} cwd={cwd} /><span className={styles.label}>{plugin.name}</span></span>)}
-    {skill && <LabelTooltip content={skill.command}><button type="button" className={`${styles.tag} ${styles.capability}`} aria-label={skill.command} aria-expanded={expanded} onClick={onToggleSkill}><MessageCapabilityIcon skill={skill} cwd={cwd} /><span className={styles.label}>{skill.name}</span></button></LabelTooltip>}
     {references.map(reference => {
       const name = reference.path.replace(/\\/g, "/").split("/").at(-1) || reference.path;
       return <LabelTooltip key={`${reference.isDir}:${reference.path}`} content={reference.path}><button type="button" className={styles.tag} aria-label={t("chat.openReference", { path: reference.path })} onClick={() => onOpenReference?.(reference)}><span className={styles.icon}>{reference.isDir ? <FolderIcon size={16} /> : getFileIcon(name, 16)}</span><span className={styles.label}>{name}{reference.isDir ? "/" : ""}</span></button></LabelTooltip>;

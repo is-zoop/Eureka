@@ -29,26 +29,28 @@ export function useSessionAutoName(
     };
   }, [activeSessionId]);
 
-  const handleAutoName = useCallback(async (sessionId = activeSessionId) => {
+  const handleAutoName = useCallback(async (sessionId = activeSessionId, { initial = false } = {}) => {
     if (!sessionId || namingSessionIds.current.has(sessionId)) return;
     namingSessionIds.current.add(sessionId);
-    if (activeSessionIdRef.current === sessionId) {
+    if (!initial && activeSessionIdRef.current === sessionId) {
       if (timer.current) clearTimeout(timer.current);
       onStart();
       setAutoNameStatus({ kind: "naming" });
     }
 
     try {
-      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/auto-name`, { method: "POST" });
+      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/auto-name${initial ? "?initial=1" : ""}`, { method: "POST" });
       const body = (await response.json().catch(() => ({}))) as { title?: string; error?: string };
       if (!response.ok || !body.title) throw new Error(body.error || `HTTP ${response.status}`);
 
       onTitle(sessionId, body.title.trim());
+      if (initial) return;
       notify({ type: "success", message: t("title.updated") });
       if (activeSessionIdRef.current !== sessionId) return;
       setAutoNameStatus({ kind: "success" });
       timer.current = setTimeout(() => setAutoNameStatus({ kind: "idle" }), 1800);
     } catch (error) {
+      if (initial) return;
       const message = error instanceof Error ? error.message : String(error);
       notify({ type: "error", message });
       if (activeSessionIdRef.current !== sessionId) return;
@@ -56,6 +58,7 @@ export function useSessionAutoName(
       timer.current = setTimeout(() => setAutoNameStatus({ kind: "idle" }), 5000);
     } finally {
       namingSessionIds.current.delete(sessionId);
+      if (initial && activeSessionIdRef.current === sessionId) setAutoNameStatus({ kind: "idle" });
     }
   }, [activeSessionId, onStart, onTitle, t]);
 

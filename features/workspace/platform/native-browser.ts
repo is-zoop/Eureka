@@ -1,4 +1,4 @@
-export interface NativeBrowserSpec { sessionId: string; ownerKey: string; websiteUrl: string; accountId?: string; browserMode?: "temporary"; applicationId?: string; applicationRunId?: string; applicationSiteId?: string; applicationTaskId?: string }
+export interface NativeBrowserSpec { sessionId: string; ownerKey: string; websiteUrl: string; deferNavigation?: boolean; accountId?: string; browserMode?: "temporary"; applicationId?: string; applicationRunId?: string; applicationSiteId?: string; applicationTaskId?: string }
 export function sameNativeBrowser(a: NativeBrowserSpec | null | undefined, b: NativeBrowserSpec | null | undefined) {
   return Boolean(a && b && a.sessionId === b.sessionId && a.ownerKey === b.ownerKey && a.websiteUrl === b.websiteUrl && a.accountId === b.accountId && a.browserMode === b.browserMode && a.applicationId === b.applicationId && a.applicationRunId === b.applicationRunId && a.applicationSiteId === b.applicationSiteId && a.applicationTaskId === b.applicationTaskId);
 }
@@ -27,7 +27,7 @@ export function nativeBrowserCommand(spec: NativeBrowserSpec, action: string, op
   const task = commands.catch(() => {}).then(async () => {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke<NativeBrowserSnapshot>("desktop_automation_browser", {
-      owner: spec.ownerKey, sessionId: spec.sessionId, accountId: spec.accountId, temporary: spec.browserMode === "temporary", action, ...options,
+      owner: spec.ownerKey, sessionId: spec.sessionId, accountId: spec.accountId, temporary: spec.browserMode === "temporary", deferNavigation: spec.deferNavigation, action, ...options,
     });
   });
   commands = task.catch(() => {});

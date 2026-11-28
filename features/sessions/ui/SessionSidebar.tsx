@@ -1,6 +1,7 @@
 "use client";
 
 import styles from "../../workspace/ui/Sidebar.module.css";
+import { SessionRowTitle } from "./SessionRowTitle";
 
 import { NotificationNotice } from "@/features/workspace/ui/Notifications";
 import { notify } from "@/features/workspace/shared/notification-store";
@@ -2527,21 +2528,7 @@ function SessionItem({
             </svg>
           )}
           <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 8 }}>
-              <div
-                className={styles.sessionTitle}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 5,
-                  minWidth: 0,
-                  flex: 1,
-                }}
-
-              >
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
-                  {title}
-                </span>
-              </div>
+            <SessionRowTitle title={title} />
             {(isRunning || isUnread) && <span aria-label={isRunning ? t("sidebar.agentRunning") : t("sidebar.newSessionActivity")} style={{ width: 6, height: 6, flexShrink: 0, borderRadius: "50%", background: isRunning ? "var(--accent)" : "#f59e0b" }} />}
             <span className={styles.sessionTime} onMouseEnter={() => setMetaHovered(true)} onMouseLeave={() => setMetaHovered(false)} style={{ visibility: metaHovered || actionMenuOpen ? "hidden" : "visible" }}>{relativeTime}</span>
           </div>

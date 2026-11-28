@@ -1,49 +1,57 @@
 import { NextResponse } from "next/server";
-import { hasMarketplaceAccess, refreshMarketplaceSession } from "@/lib/auth/marketplace";
-import { authCookieOptions, clearAuthSession, readAuthSession, readGuestSession } from "@/lib/auth/session";
+import { createHash } from "node:crypto";
+import { safeAvatarUrl } from "@/lib/auth/avatar";
+import { hasMarketplaceAccess, verifyMarketplaceSession } from "@/lib/auth/marketplace";
+import { authCookieOptions, clearAuthSession, readAuthSession, readGuestSession, writeAuthSession } from "@/lib/auth/session";
+import { isIdentityProviderUnavailable, type AuthSession } from "@/lib/auth/types";
 import { GUEST_AVATAR_URL, GUEST_NAME, GUEST_SESSION_COOKIE, GUEST_SESSION_MAX_AGE } from "@/lib/auth/guest";
+import { getAuthConfig } from "@/lib/auth/config";
 
-function safeAvatarUrl(value: string | null | undefined): string | null {
-  if (!value || value.length > 512_000) return null;
-  if (/^https?:\/\//i.test(value)) return value;
-  return /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(value) ? value : null;
-}
+const noStore = { headers: { "Cache-Control": "no-store" } };
 
-export async function GET() {
-  if (await readGuestSession()) {
-    return NextResponse.json({
-      authenticated: false,
-      guest: true,
-      marketplace: false,
-      user: { name: GUEST_NAME, email: null, avatarUrl: GUEST_AVATAR_URL, permissions: [] },
-    }, { headers: { "Cache-Control": "no-store" } });
-  }
-  // The encrypted cookie deliberately excludes the access token and avatar.
-  // Refresh here so the client receives a current, display-safe profile only.
-  const result = await refreshMarketplaceSession(true);
-  if (!result) {
-    const response = NextResponse.json({ authenticated: false, guest: true, marketplace: false,
-      user: { name: GUEST_NAME, email: null, avatarUrl: GUEST_AVATAR_URL, permissions: [] },
-    }, { headers: { "Cache-Control": "no-store" } });
-    await clearAuthSession(response.cookies, await readAuthSession());
-    response.cookies.set(GUEST_SESSION_COOKIE, "1", authCookieOptions(GUEST_SESSION_MAX_AGE));
-    return response;
-  }
-  const { session } = result;
-  const response = NextResponse.json({
+function signedInProfile(session: AuthSession, cloudUnavailable = false) {
+  return NextResponse.json({
     authenticated: true,
     guest: false,
-    marketplace: hasMarketplaceAccess(session),
+    marketplace: !cloudUnavailable && hasMarketplaceAccess(session),
+    cloudUnavailable,
     user: {
       name: session.principal.name,
       email: session.principal.email ?? null,
+      workspaceKey: createHash("sha256").update(JSON.stringify([getAuthConfig()?.issuer, session.principal.subject])).digest("hex"),
       avatarUrl: safeAvatarUrl(session.principal.avatarUrl),
-      permissions: session.principal.permissions,
+      permissions: cloudUnavailable ? [] : session.principal.permissions,
     },
-  });
-  if (result.refreshed) {
-    const { writeAuthSession } = await import("@/lib/auth/session");
-    await writeAuthSession(response.cookies, session);
+  }, noStore);
+}
+
+export async function GET() {
+  const guest = await readGuestSession();
+  const current = guest ? null : await readAuthSession();
+  if (current) {
+    try {
+      const result = await verifyMarketplaceSession(current, true);
+      if (result) {
+        const response = signedInProfile(result.session);
+        if (result.refreshed) await writeAuthSession(response.cookies, result.session);
+        return response;
+      }
+    } catch (error) {
+      if (!isIdentityProviderUnavailable(error)) throw error;
+      // The runtime matched this login before contacting Haze. Keep the cookie
+      // and show its cached profile while live permissions are unavailable.
+      return signedInProfile(current, true);
+    }
+  }
+  const response = NextResponse.json({
+    authenticated: false,
+    guest: true,
+    marketplace: false,
+    user: { name: GUEST_NAME, email: null, avatarUrl: GUEST_AVATAR_URL, permissions: [] },
+  }, noStore);
+  if (!guest) {
+    await clearAuthSession(response.cookies, current);
+    response.cookies.set(GUEST_SESSION_COOKIE, "1", authCookieOptions(GUEST_SESSION_MAX_AGE));
   }
   return response;
 }

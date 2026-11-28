@@ -10,6 +10,7 @@ use std::{
 use tauri::{AppHandle, Manager, Url, Webview, Window};
 
 const BUNDLED_ORIGIN: &str = "http://127.0.0.1:8080/";
+const DEV_READY_ASSET: &str = "icons/icon-192.png";
 const POLL: Duration = Duration::from_millis(200);
 const PAGE_ATTEMPTS: usize = 2;
 
@@ -387,7 +388,7 @@ fn wait_for_service(
         .join(if bundled_id.is_some() {
             "api/desktop-startup"
         } else {
-            "login"
+            DEV_READY_ASSET
         })
         .unwrap();
     let client = client().map_err(|_| "service")?;
@@ -396,10 +397,21 @@ fn wait_for_service(
     while Instant::now() < deadline && app.get_webview(crate::CONTENT_LABEL).is_some() {
         check_sidecar(app, bundled_id)?;
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let request = client
-            .get(url.clone())
-            .timeout(remaining.min(Duration::from_secs(3)));
-        if let Ok(response) = tauri::async_runtime::block_on(request.send()) {
+        // Reqwest creates its request timeout when send is called. Create the
+        // request inside Tokio, including when startup runs on a plain thread.
+        let response = tauri::async_runtime::block_on(async {
+            let request = if bundled_id.is_some() {
+                client.get(url.clone())
+            } else {
+                // A static asset is served without compiling the login page.
+                client.head(url.clone())
+            };
+            request
+                .timeout(remaining.min(Duration::from_secs(3)))
+                .send()
+                .await
+        });
+        if let Ok(response) = response {
             let status = response.status();
             let ready = match bundled_id {
                 Some(expected) => {
@@ -410,7 +422,13 @@ fn wait_for_service(
                             .and_then(|id| id.to_str().ok())
                             == Some(expected)
                 }
-                None => status == reqwest::StatusCode::OK,
+                None => {
+                    status == reqwest::StatusCode::OK
+                        && response
+                            .headers()
+                            .get(reqwest::header::CONTENT_TYPE)
+                            .is_some_and(|content_type| content_type == "image/png")
+                }
             };
             if ready {
                 check_sidecar(app, bundled_id)?;
