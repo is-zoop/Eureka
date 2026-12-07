@@ -41,7 +41,7 @@ test("RPC session startup treats only sessions with messages as continuing", asy
     startupSource,
     /const hasExistingMessages = sessionManager\.getBranch\(\)\.some\(\(entry\) => entry\.type === "message"\)/,
   );
-  assert.match(startupSource, /const initial = hasExistingMessages/);
+  assert.match(startupSource, /:\s*hasExistingMessages \? \{ scopedModels: \[\.\.\.scope\.scopedModels\] \}/);
   assert.doesNotMatch(startupSource, /const initial = sessionFile/);
   assert.doesNotMatch(startupSource, /sessionManager\.buildSessionContext\(\)/);
 });
@@ -138,7 +138,7 @@ test("approved plans keep their gate for bounded internal continuations and arch
   assert.match(source, /deliverAs: "followUp"/);
   assert.match(source, /eureka-plan-execution-continue/);
   assert.match(source, /case "execute_plan"/);
-  assert.match(source, /const selection = isPlanExecution \? \{ message: PLAN_EXECUTION_TRIGGER/);
+  assert.match(source, /const selection = isPlanExecution[^\n]*\s*\? \{ message: isPlanExecution \? PLAN_EXECUTION_TRIGGER/);
   assert.match(source, /const promptMessage = selection\.message/);
   assert.match(source, /this\.finishPlanExecution\(\)/);
   assert.match(hookSource, /handleSend\("执行计划", undefined, undefined, \{ executePlan: true \}\)/);
