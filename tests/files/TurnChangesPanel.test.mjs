@@ -86,7 +86,7 @@ test("card actions reach the dedicated panel and session changes discard its sna
 test("an interrupted turn can still show its successful writes without a final assistant reply", async () => {
   const chat = await readFile(new URL("../../features/chat/ui/ChatWindow.tsx", import.meta.url), "utf8");
   const extraction = chat.indexOf("const writtenFiles = extractTurnWrittenFiles(turnContent, toolResultsMap, messageCwd)");
-  const finalAnswer = chat.indexOf("if (turn.answerSource)", extraction);
-  assert.ok(extraction >= 0 && finalAnswer > extraction);
-  assert.match(chat.slice(finalAnswer), /else if \(writtenFiles\.length > 0\)[\s\S]*?<TurnWrittenFiles/);
+  const fallback = chat.indexOf("if (!answer && writtenFiles.length > 0)", extraction);
+  assert.ok(extraction >= 0 && fallback > extraction);
+  assert.match(chat.slice(fallback), /<TurnWrittenFiles files=\{writtenFiles\}/);
 });

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { writePrivateFileAtomicSync } from "../../../lib/atomic-file";
-import { isReasoningLevel } from "@/lib/reasoning-levels";
+import { isReasoningLevel } from "../../../lib/reasoning-levels";
 import { SUBAGENT_LIMITS, summarizeSubagent, type SubagentDefinition, type SubagentInput } from "../shared/subagent";
 import type { SubagentCapabilityGrant } from "../shared/subagent-capabilities";
 import { isSubagentAvatarPreset, type SubagentAvatar, type SubagentAvatarInput } from "../shared/subagent-avatar";

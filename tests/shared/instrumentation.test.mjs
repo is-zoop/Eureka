@@ -42,7 +42,7 @@ for (const runtime of ["edge", "nodejs"]) {
       devtool: false,
       output: { path: join(directory, "out"), filename: "entry.cjs", library: { type: "commonjs2" } },
       resolve: { alias: { "@/lib/http-dispatcher$": join(directory, "node-only.mjs"), "@/features/automation/runtime/automation-scheduler$": join(directory, "node-only.mjs") } },
-      plugins: [new webpack.DefinePlugin({ "process.env.NEXT_RUNTIME": JSON.stringify(runtime) })],
+      plugins: [new webpack.DefinePlugin({ "process.env.NEXT_RUNTIME": JSON.stringify(runtime), "process.env.EUREKA_REMOTE_ACCESS_ADMIN": "undefined" })],
     });
     const stats = await new Promise((resolveStats, reject) => {
       compiler.run((error, result) => {
