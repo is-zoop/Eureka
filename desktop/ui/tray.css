@@ -10,7 +10,7 @@
   --radius: 9px;
   --tooltip-bg: #000000;
   --tooltip-text: #ffffff;
-  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe WPC", "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe WPC", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", sans-serif;
 }
 :root.dark {
   color-scheme: dark;

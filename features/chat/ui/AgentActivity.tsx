@@ -21,8 +21,9 @@ export function AgentActivityStatus({ phase }: { phase?: AgentPhase }) {
   const { t } = useI18n();
   if (!phase) return null;
   const waiting = phase.kind === "waiting_model";
+  const shimmer = phase.kind !== "waiting_user";
   return <span className="agent-activity-label" aria-live="polite">
     {waiting && <AgentActivityIndicator />}
-    <span className="agent-activity-text">{t(phase.kind === "waiting_user" ? "taskPhase.waiting_input" : waiting ? "chat.waitingModel" : "taskPhase.running")}</span>
+    <span className={shimmer ? "agent-activity-text agent-activity-text-shimmer" : "agent-activity-text"}>{t(phase.kind === "waiting_user" ? "taskPhase.waiting_input" : waiting ? "chat.waitingModel" : "taskPhase.running")}</span>
   </span>;
 }

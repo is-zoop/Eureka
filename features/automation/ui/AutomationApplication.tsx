@@ -20,7 +20,6 @@ import { automationRunFailureNotice } from "@/features/automation/shared/automat
 import { AutomationRequestError as RequestError, automationRequestErrorKey, readAutomationResponse } from "@/features/automation/shared/automation-response";
 import { fetchLocalRead, isTransientLocalReadError } from "@/features/files/server/local-read";
 import { AutomationApplicationBrowser } from "./AutomationApplicationBrowser";
-import { AutomationRunSplit } from "./AutomationRunSplit";
 import { AutomationAppIcon } from "./AutomationAppIcon";
 import { LabelTooltip } from "../../workspace/ui/LabelTooltip";
 import { Button } from "@/components/ui/button";
@@ -29,13 +28,22 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Card } from "@/components/ui/card";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogBody, DialogFooter } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem } from "@/components/ui/dropdown-menu";
-import { CheckIcon, PlayIcon, SquareIcon, SlidersHorizontalIcon, ChevronDownIcon, DownloadIcon, LocateFixedIcon, XIcon, CircleHelpIcon, WorkflowIcon } from "lucide-react";
+import { CheckIcon, PlayIcon, SquareIcon, SlidersHorizontalIcon, ChevronDownIcon, DownloadIcon, LocateFixedIcon, XIcon, CircleHelpIcon, LoaderCircleIcon, AlertCircleIcon, ClockIcon, ArrowLeftIcon, ArrowRightIcon, PanelRightIcon } from "lucide-react";
 import styles from "./AutomationApplication.module.css";
 
 const display = (value: unknown) => value === undefined ? "—" : typeof value === "string" ? value : JSON.stringify(value);
+const formatDuration = (ms: number | null) => {
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const minutes = Math.floor(ms / 60_000);
+  const seconds = Math.round((ms % 60_000) / 1000);
+  return `${minutes}m ${seconds}s`;
+};
 export interface AutomationApplicationHandle { canManage: () => boolean; openHistory: () => void; refresh: () => void }
 interface ApplicationProps { detail: AutomationAppDetail; index: AutomationAppIndex; active: boolean;taskId?:string;authoringPreview?:boolean;providedRunId?:string;providedActionId?:string;providedRunIds?:Record<string,string>;onRunningChange?:(running:boolean)=>void;onRunChange?:(appId:string,runId:string|null)=>void }
 export const AutomationApplication = forwardRef<AutomationApplicationHandle, ApplicationProps>(function AutomationApplication(props, ref) {
@@ -57,7 +65,8 @@ export const AutomationApplication = forwardRef<AutomationApplicationHandle, App
 const AutomationActionApplication = forwardRef<AutomationApplicationHandle, ApplicationProps & {actionOptions:{id:string;label:string;description?:string}[];onActionSelect:(id:string)=>void}>(function AutomationActionApplication({ detail, index, active,taskId,authoringPreview=false,providedRunId,onRunningChange,onRunChange,actionOptions,onActionSelect }, ref) {
   const { t, locale } = useI18n();
   const translation = useRef(t); translation.current = t;
-  const statusNames: Record<string, string> = { running: t("automationUi.running"), "waiting-user": t("automationUi.waitingAnswer"), "waiting-browser": t("automationUi.waitingBrowser"), cancelling: t("automationUi.cancelling"), completed: t("automationUi.completed"), failed: t("automationUi.failed"), cancelled: t("automationUi.cancelled"), interrupted: t("automationUi.interrupted"), idle: t("automationUi.notRun"), info: t("automationUi.logs"), console: t("automationUi.console"), created: t("automationUi.generated"), answered: t("automationUi.answered"), browser: t("automationUi.browserActivity"), authorized: t("automationUi.authorized") };
+  const statusNames: Record<string, string> = { running: t("automationUi.running"), "waiting-user": t("automationUi.waitingAnswer"), "waiting-browser": t("automationUi.waitingBrowser"), cancelling: t("automationUi.cancelling"), completed: t("automationUi.completed"), failed: t("automationUi.failed"), cancelled: t("automationUi.cancelled"), interrupted: t("automationUi.interrupted"), idle: t("automationUi.notRun"), info: t("automationUi.logs"), progress: t("automationUi.progress"), console: t("automationUi.console"), created: t("automationUi.generated"), answered: t("automationUi.answered"), browser: t("automationUi.browserActivity"), authorized: t("automationUi.authorized") };
+  const nodeKindNames: Record<string, string> = { script: t("automationUi.node.script"), browser: t("automationUi.node.browser"), ai: t("automationUi.node.ai"), branch: t("automationUi.node.branch"), loop: t("automationUi.node.loop"), "wait-user": t("automationUi.node.waitUser") };
   const [config, setConfig] = useState<AppConfiguration | null>(null), [values, setValues] = useState<Record<string, AppJson>>({}), [editors, setEditors] = useState<Record<string, string>>({});
   const [paths, setPaths] = useState<Record<string, string>>({}), [access, setAccess] = useState<Record<string, "read" | "readwrite">>({});
   const [history, setHistory] = useState<AppRunRecord[]>([]), [runId, setRunId] = useState<string | null>(null), [run, setRun] = useState<AppRunRecord | null>(null);
@@ -77,8 +86,9 @@ const AutomationActionApplication = forwardRef<AutomationApplicationHandle, Appl
     return () => onRunChange?.(detail.install.id, null);
   }, [active, loaded, runId, detail.install.id, onRunChange]);
   const [selectedEvent, setSelectedEvent] = useState<AppRunEvent | null>(null), [io, setIo] = useState<{ input?: unknown; output?: unknown }>({}), [result, setResult] = useState<unknown>(undefined);
-  const alive = useRef(true), activeRef = useRef(active), sequence = useRef(0), acting = useRef(false), canvasRef = useRef<HTMLDivElement>(null), followRef = useRef(true);
+  const alive = useRef(true), activeRef = useRef(active), sequence = useRef(0), acting = useRef(false), scrubberRef = useRef<HTMLDivElement>(null), followRef = useRef(true);
   const [follow, setFollow] = useState(true);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [configOpen, setConfigOpen] = useState(false), [historyOpen, setHistoryOpen] = useState(false), [detailsOpen, setDetailsOpen] = useState(false), [assistanceOpen, setAssistanceOpen] = useState(false);
   const [configTab,setConfigTab]=useState("parameters");
   const [formPreferences,setFormPreferences]=useState<AppFormPreferences>({}),[editingLayout,setEditingLayout]=useState(false);
@@ -100,11 +110,10 @@ const AutomationActionApplication = forwardRef<AutomationApplicationHandle, Appl
   }
   const [dataTab, setDataTab] = useState("results"), [detailTab, setDetailTab] = useState("input"), [selectedNode, setSelectedNode] = useState<string | null>(null);
   const actionId = detail.actionId ?? detail.ui.buttons[0]?.id ?? "";
-  const canvasScrollRef = useRef<HTMLDivElement>(null), logsRef = useRef<HTMLDivElement>(null), logFollow = useRef(true), dataTabTouched = useRef(false);
+  const logsRef = useRef<HTMLDivElement>(null), logFollow = useRef(true), dataTabTouched = useRef(false);
 
   const pendingStart = useRef<{ runId: string; configRevision: number; values: Record<string, AppJson>; actionId: string; resumeFrom?: string } | null>(null);
   const [retryStart, setRetryStart] = useState(false);
-  const [geometry, setGeometry] = useState<{ width: number; height: number; paths: { d: string; label: string }[] }>({ width: 0, height: 0, paths: [] });
   activeRef.current = active;
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const endpoint = `/api/automation/apps/${detail.install.id}/runtime`;
@@ -175,13 +184,6 @@ const AutomationActionApplication = forwardRef<AutomationApplicationHandle, Appl
   useEffect(() => {
     if (!follow || !selectedEvent?.nodeId) return;
     setSelectedNode(selectedEvent.nodeId);
-    const scroll = canvasScrollRef.current, node = canvasRef.current?.querySelector(`[data-node-id="${selectedEvent.nodeId}"]`);
-    if (!scroll || !node) return;
-    const view = scroll.getBoundingClientRect(), rect = node.getBoundingClientRect();
-    if (rect.top < view.top) scroll.scrollTop -= view.top - rect.top + 16;
-    else if (rect.bottom > view.bottom) scroll.scrollTop += rect.bottom - view.bottom + 16;
-    if (rect.left < view.left) scroll.scrollLeft -= view.left - rect.left + 16;
-    else if (rect.right > view.right) scroll.scrollLeft += rect.right - view.right + 16;
   }, [follow, selectedEvent?.seq]);
   useEffect(() => {
     const abort = new AbortController(); setResult(undefined);
@@ -289,26 +291,10 @@ const AutomationActionApplication = forwardRef<AutomationApplicationHandle, Appl
   useEffect(() => { if (dataTab === "logs" && logFollow.current && logsRef.current) logsRef.current.scrollTop = logsRef.current.scrollHeight; }, [run?.events.length, dataTab]);
 
   useEffect(() => {
-    const canvas = canvasRef.current; if (!canvas) return;
-    let frame = 0;
-    const measure = () => {
-      cancelAnimationFrame(frame); frame = requestAnimationFrame(() => {
-        const rect = canvas.getBoundingClientRect();
-        const positions = new Map(nodes.map(node => { const item = canvas.querySelector(`[data-node-id="${node.id}"]`)?.getBoundingClientRect(); return [node.id, item ? { x: item.left - rect.left, y: item.top - rect.top, width: item.width, height: item.height } : null] as const; }));
-        const paths = workflow.edges.flatMap(edge => {
-          const from = positions.get(edge.from), to = positions.get(edge.to); if (!from || !to) return [];
-          let d: string;
-          if (edge.from === edge.to) { const x = from.x + from.width * .7, y = from.y; d = `M ${x} ${y} C ${x} ${y - 20}, ${x + 32} ${y - 20}, ${x + 32} ${y}`; }
-          else if (to.y > from.y + from.height / 2) { const x1 = from.x + from.width / 2, y1 = from.y + from.height, x2 = to.x + to.width / 2, y2 = to.y; d = `M ${x1} ${y1} C ${x1} ${(y1 + y2) / 2}, ${x2} ${(y1 + y2) / 2}, ${x2} ${y2}`; }
-          else { const x1 = from.x + from.width, y1 = from.y + from.height / 2, x2 = to.x, y2 = to.y + to.height / 2; d = `M ${x1} ${y1} C ${x1 + 12} ${y1}, ${x2 - 12} ${y2}, ${x2} ${y2}`; }
-          return [{ d, label: edge.label ?? translation.current("automationUi.workflowConnection") }];
-        });
-        setGeometry({ width: rect.width, height: rect.height, paths });
-      });
-    };
-    const observer = new ResizeObserver(measure); observer.observe(canvas); canvas.querySelectorAll("button").forEach(node => observer.observe(node)); measure();
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-  }, [workflow, nodes]);
+    if (!running) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
   async function downloadResult() {
     if (result === undefined || !run) return;
     const token = sequence.current;
@@ -349,12 +335,79 @@ const AutomationActionApplication = forwardRef<AutomationApplicationHandle, Appl
     {run?.artifacts.map(artifact => <DropdownMenuItem key={artifact.id} onClick={() => void downloadArtifact(artifact.id, artifact.name)}>{artifact.name}</DropdownMenuItem>)}
   </DropdownMenuContent></DropdownMenu>;
   const requests = <><AutomationApplicationBrowser view="requests" detail={detail} index={index} run={run} running={running} active={active} taskId={taskId}/>{run?.question && run.status === "waiting-user" && <UserInputCard key={run.question.id} questions={run.question.questions} onAnswer={(_, responses) => answer(responses)} />}</>;
-  const focusedNode = nodes.find(node => node.id === selectedNode), waiting = run?.status === "waiting-user";
-  const completed = nodes.filter(node => run?.events.filter(e => e.kind === "node" && e.nodeId === node.id).at(-1)?.status === "completed").length;
+  const waiting = run?.status === "waiting-user";
+  const allEvents = run?.events ?? [];
+  const stepViews = nodes.map((node, i) => {
+    const nodeEvents = allEvents.filter(event => event.kind === "node" && event.nodeId === node.id);
+    const last = nodeEvents.at(-1) ?? null;
+    const count = nodeEvents.filter(event => event.status === "running").length;
+    const stepStatus = last?.status === "running" && run && !appRunActive(run.status) ? "interrupted" : waiting && last?.status === "running" ? "waiting-user" : last?.status ?? "idle";
+    const latestExecution = last?.execution;
+    const startEvent = latestExecution !== undefined ? nodeEvents.find(event => event.execution === latestExecution && event.status === "running") : undefined;
+    const endEvent = latestExecution !== undefined ? [...nodeEvents].reverse().find(event => event.execution === latestExecution && event.status !== "running") : undefined;
+    const startMs = startEvent ? Date.parse(startEvent.at) : NaN;
+    const endMs = endEvent ? Date.parse(endEvent.at) : stepStatus === "running" ? nowMs : NaN;
+    const durationMs = Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, endMs - startMs) : null;
+    const latestProgress = [...allEvents].reverse().find(event => event.kind === "progress" && event.nodeId === node.id && (latestExecution === undefined || event.execution === latestExecution)) ?? null;
+    const latestLog = [...allEvents].reverse().find(event => event.kind === "log" && event.nodeId === node.id && event.message && (latestExecution === undefined || event.execution === latestExecution)) ?? null;
+    const branchLabels = [...new Set(workflow.edges.filter(edge => edge.from === node.id && edge.label?.trim()).map(edge => edge.label!.trim()))].slice(0, 2);
+    return { node, index: i, events: nodeEvents, last, count, status: stepStatus, durationMs, latestProgress, latestLog, branchLabels };
+  });
+  const focusedStepIndex = Math.max(0, stepViews.findIndex(step => step.node.id === (selectedNode ?? selectedEvent?.nodeId ?? nodes[0]?.id)));
+  const focusedStep = stepViews[focusedStepIndex] ?? null;
+  const focusedNode = focusedStep?.node ?? null;
+  const focusedNodeId = focusedNode?.id;
+  useEffect(() => {
+    const viewport = scrubberRef.current;
+    if (!viewport || !focusedNodeId) return;
+    const segment = viewport.querySelector(`[data-node-id="${CSS.escape(focusedNodeId)}"]`);
+    if (!segment) return;
+    const { left, right } = segment.getBoundingClientRect();
+    const bounds = viewport.getBoundingClientRect();
+    const offset = left < bounds.left ? left - bounds.left : Math.max(0, right - bounds.right);
+    if (offset) viewport.scrollBy({ left: offset, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  }, [focusedNodeId]);
+  const completed = stepViews.filter(step => step.status === "completed").length;
   const readError = loadError || runReadError;
   const status = !active ? "inactive" : readError ? "read-failed" : !loaded || readingRun ? "loading" : detail.install.disabled && !running ? "disabled" : run?.status ?? "idle";
   const statusText = status === "inactive" ? t("automationUi.leftRun") : status === "read-failed" ? t("automationUi.loadFailed") : status === "loading" ? t("automationUi.reading") : status === "disabled" ? t("automationUi.disabled") : status === "idle" ? t("automationUi.ready") : statusNames[status];
+  function focusStep(indexToFocus: number) {
+    const target = stepViews[indexToFocus];
+    if (!target) return;
+    followRef.current = false;
+    setFollow(false);
+    setSelectedNode(target.node.id);
+    setSelectedEvent(target.last);
+    if (detailsOpen) setAssistanceOpen(false);
+  }
+  function toggleIoInspector() {
+    if (!focusedStep) return;
+    const opening = !detailsOpen;
+    if (opening) {
+      setSelectedNode(focusedStep.node.id);
+      if (!selectedEvent || selectedEvent.nodeId !== focusedStep.node.id) setSelectedEvent(focusedStep.last);
+      setAssistanceOpen(false);
+    }
+    setDetailsOpen(opening);
+  }
   function selectEvent(event: AppRunEvent) { followRef.current = false; setFollow(false); setSelectedNode(event.nodeId ?? null); setSelectedEvent(event); setDetailsOpen(true); setAssistanceOpen(false); }
+  function renderStepGlyph(stepStatus: string) {
+    if (stepStatus === "running") return <LoaderCircleIcon size={15} className={styles.focusSpinner} aria-hidden="true" />;
+    if (stepStatus === "completed") return <CheckIcon size={15} aria-hidden="true" />;
+    if (stepStatus === "failed" || stepStatus === "interrupted") return <AlertCircleIcon size={15} aria-hidden="true" />;
+    if (stepStatus === "waiting-user" || stepStatus === "waiting-browser") return <ClockIcon size={15} aria-hidden="true" />;
+    return <span className={styles.focusIdleDot} aria-hidden="true" />;
+  }
+  const focusedProgress = focusedStep?.latestProgress?.progress;
+  const focusedProgressPct = focusedProgress && focusedProgress.total && focusedProgress.current !== undefined ? Math.min(100, Math.max(0, Math.round((focusedProgress.current / focusedProgress.total) * 100))) : null;
+  const focusedSubtitle = focusedStep
+    ? focusedStep.latestProgress?.message
+      ?? ((focusedStep.status === "failed" || focusedStep.status === "interrupted") ? focusedStep.last?.message : undefined)
+      ?? focusedStep.latestLog?.message
+      ?? focusedStep.node.description
+      ?? (statusNames[focusedStep.status] ?? focusedStep.status)
+    : "";
+  const activeInspectorEvent = selectedEvent && focusedNode && selectedEvent.nodeId === focusedNode.id ? selectedEvent : focusedStep?.last ?? null;
   return <section className={styles.executionPage} aria-label={t("automationUi.workbench")}>
     <header className={styles.runHeader}><div className={styles.runTitle}><AutomationAppIcon app={detail.install} identity={index} size={18} /><LabelTooltip content={detail.manifest.displayName}><h2>{detail.manifest.displayName}</h2></LabelTooltip><span className={styles.runVersion}>v{detail.manifest.version}</span></div><div className={styles.runActions}>
       <Button variant="outline" size="sm" disabled={locked} onClick={() => {setEditingLayout(false);setConfigOpen(true);}}><SlidersHorizontalIcon size={14}/>{t("automationUi.configure")}</Button>
@@ -377,26 +430,89 @@ const AutomationActionApplication = forwardRef<AutomationApplicationHandle, Appl
     <div className={styles.runSummary}><span className={styles.runStatus} data-state={status} role="status"><span className={styles.runStatusDot} aria-hidden="true"/>{statusText}</span><span>{t("automationUi.stepCount", { count: nodes.length })}</span>{run && <><span>{t("automationUi.completedSteps", { count: completed })}</span><time>{new Date(run.startedAt).toLocaleString(locale)}</time></>}{waiting && <Button variant="ghost" size="sm" onClick={() => {setAssistanceOpen(true); setDetailsOpen(false);}}><CircleHelpIcon size={14}/>{t("automationUi.needsInput")}</Button>}</div>
     <NotificationNotice message={active ? error : undefined} type="error" eventKey={`automation-operation:${noticeScope}:${runId ?? "idle"}:${error}`} />
     {active && readError && <div className={styles.actions} role="alert"><span className={styles.error}>{readError}</span><Button variant="outline" size="sm" disabled={busy} onClick={() => setRefresh(n => n + 1)}>{t("automationUi.retryRead")}</Button></div>}
-    <AutomationRunSplit ownerKey={index.ownerKey} preferenceScope={authoringPreview?"preview":"application"}>
-      <Card className={styles.workflowPanel}><div className={styles.panelHeader}><h3>{t("automationUi.workflow")}{actionOptions.length > 1 ? ` · ${detail.ui.buttons[0]?.label ?? ""}` : ""}</h3><Button variant="ghost" size="sm" aria-pressed={follow} onClick={() => {followRef.current = !follow; setFollow(!follow);}}><LocateFixedIcon size={14}/>{follow ? t("automationUi.follow") : t("automationUi.resumeFollow")}</Button></div>
-        <div className={styles.canvasScroll} ref={canvasScrollRef}><div ref={canvasRef} className={styles.canvas}>
-          {geometry.width > 0 && <svg className={styles.edges} width={geometry.width} height={geometry.height} aria-hidden="true">{geometry.paths.map((edge, i) => <path key={i} d={edge.d} />)}</svg>}
-          {nodes.map((node, i) => { const events = run?.events.filter(event => event.kind === "node" && event.nodeId === node.id) ?? [], last = events.at(-1), count = events.filter(event => event.status === "running").length;
-            const status = last?.status === "running" && run && !appRunActive(run.status) ? "interrupted" : waiting && last?.status === "running" ? "waiting-user" : last?.status ?? "idle";
-            return <Button variant="outline" key={node.id} className={styles.node} data-node-id={node.id} data-status={status} data-selected={selectedNode === node.id} onClick={() => {followRef.current = false;setFollow(false);setSelectedNode(node.id);setSelectedEvent(last ?? null);setDetailsOpen(true);setAssistanceOpen(false);}}><span className={styles.nodeTitle}><WorkflowIcon size={15}/>{node.label}</span><span className={styles.nodeStatus}>{statusNames[status] ?? status}<span>{count > 1 ? t("automationUi.iteration", { count }) : String(i + 1).padStart(2,"0")}</span></span></Button>;
-          })}
-          {!nodes.length && <div className={styles.empty}>{t("automationUi.noWorkflow")}</div>}
-        </div></div>
-        {detailsOpen && focusedNode && <Card className={styles.inspector} aria-label={t("automationUi.stepDetails")}><div className={styles.panelHeader}><h3>{focusedNode.label}</h3><Button size="icon" variant="ghost" aria-label={t("automationUi.closeStepDetails")} onClick={() => setDetailsOpen(false)}><XIcon size={15}/></Button></div><div className={styles.inspectorBody}>
-          <p className={styles.muted}>{selectedEvent ? statusNames[selectedEvent.status] ?? selectedEvent.status : t("automationUi.notRun")}{selectedEvent?.execution ? t("automationUi.executionSuffix", { execution: selectedEvent.execution }) : ""}</p>
-          {selectedEvent && <div className={styles.eventPicker}><label htmlFor={`execution-${focusedNode.id}`}>{t("automationUi.executionHistory")}</label><Select value={String(selectedEvent.seq)} items={run?.events.filter(event => event.kind === "node" && event.nodeId === focusedNode.id).map(event => ({value:String(event.seq),label:t("automationUi.executionStatus", { execution: event.execution ?? "—", status: statusNames[event.status] ?? event.status })}))} onValueChange={value => {if(value===null)return;const event = run?.events.find(item => item.seq === Number(value));if(event)selectEvent(event);}}><SelectTrigger id={`execution-${focusedNode.id}`}><SelectValue /></SelectTrigger><SelectContent>{run?.events.filter(event => event.kind === "node" && event.nodeId === focusedNode.id).map(event => <SelectItem key={event.seq} value={String(event.seq)}>{t("automationUi.executionPrefix")}{event.execution} · {statusNames[event.status] ?? event.status}</SelectItem>)}</SelectContent></Select></div>}
+    <div className={styles.workbenchBody}>
+      <Card className={styles.flowStage}>
+        <div className={styles.stageHeader}>
+          <div className={styles.stageHeading}>
+            <h3>{t("automationUi.workflow")}{actionOptions.length > 1 ? ` · ${detail.ui.buttons[0]?.label ?? ""}` : ""}</h3>
+            {nodes.length > 0 && <span className={styles.stageCounter}>{completed}/{nodes.length}</span>}
+          </div>
+          {nodes.length > 0 && <Button variant="ghost" size="sm" aria-pressed={follow} onClick={() => { const next = !follow; followRef.current = next; setFollow(next); if (next) { const latest = [...allEvents].reverse().find(event => event.kind === "node"); if (latest?.nodeId) { setSelectedNode(latest.nodeId); setSelectedEvent(latest); } } }}><LocateFixedIcon size={14}/>{follow ? t("automationUi.follow") : t("automationUi.resumeFollow")}</Button>}
+        </div>
+        {nodes.length > 0 && focusedStep ? <div className={styles.stageBody}>
+          <ScrollArea orientation="horizontal" viewportProps={{ ref: scrubberRef, className: "overscroll-x-contain" }}>
+            <div className={styles.scrubberTrack} data-scrollable={nodes.length > 9 || undefined} style={{ "--step-count": nodes.length } as CSSProperties} role="tablist" aria-label={t("automationUi.stepScrubber")}>
+              {stepViews.map(step => {
+                const isFocused = step.index === focusedStepIndex;
+                const num = String(step.index + 1).padStart(2, "0");
+                const tip = `${num} ${step.node.label} · ${statusNames[step.status] ?? step.status}`;
+                return <LabelTooltip key={step.node.id} content={tip} side="bottom">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isFocused}
+                    className={styles.scrubberSegment}
+                    data-node-id={step.node.id}
+                    data-status={step.status}
+                    data-focused={isFocused || undefined}
+                    onClick={() => focusStep(step.index)}
+                  >
+                    <span className={styles.scrubberBar} aria-hidden="true" />
+                    <span className={styles.scrubberLabel}>
+                      <span className={styles.scrubberIndex}>{num}</span>
+                      <span className={styles.scrubberName}>{step.node.label}</span>
+                    </span>
+                  </button>
+                </LabelTooltip>;
+              })}
+            </div>
+          </ScrollArea>
+          <div className={styles.focusCard} data-status={focusedStep.status}>
+            <div className={styles.focusLead}>
+              <span className={styles.focusGlyph} data-status={focusedStep.status}>{renderStepGlyph(focusedStep.status)}</span>
+              <div className={styles.focusMeta}>
+                <div className={styles.focusTitleRow}>
+                  <span className={styles.focusStepBadge}>{t("automationUi.stepPosition", { current: String(focusedStep.index + 1).padStart(2, "0"), total: String(nodes.length).padStart(2, "0") })}</span>
+                  <span className={styles.focusTitle}>{focusedStep.node.label}</span>
+                  {nodeKindNames[focusedStep.node.kind] && <span className={styles.focusTag}>{nodeKindNames[focusedStep.node.kind]}</span>}
+                  {focusedStep.count > 1 && <span className={styles.focusTag}>{t("automationUi.iteration", { count: focusedStep.count })}</span>}
+                  {focusedStep.branchLabels.map(label => <span key={label} className={styles.focusBranchTag}>{label}</span>)}
+                  {focusedStep.durationMs !== null && <span className={styles.focusDuration}>{formatDuration(focusedStep.durationMs)}</span>}
+                </div>
+                <div className={styles.focusSubtitleRow}>
+                  <span className={styles.focusSubtitle} title={focusedSubtitle}>{focusedSubtitle}</span>
+                  {focusedProgressPct !== null && <span className={styles.focusProgressWrap}>
+                    <span className={styles.focusProgressBar} aria-hidden="true"><span className={styles.focusProgressFill} style={{ width: `${focusedProgressPct}%` }} /></span>
+                    <span className={styles.focusProgressCount}>{focusedProgress!.current}/{focusedProgress!.total}</span>
+                  </span>}
+                </div>
+              </div>
+            </div>
+            <div className={styles.focusActions}>
+              {nodes.length > 1 && <>
+                <LabelTooltip content={focusedStepIndex > 0 ? `${t("automationUi.previousStep")}: ${stepViews[focusedStepIndex - 1].node.label}` : t("automationUi.previousStep")}>
+                  <Button type="button" variant="outline" size="icon" className={styles.stepNavBtn} disabled={focusedStepIndex <= 0} aria-label={t("automationUi.previousStep")} onClick={() => focusStep(focusedStepIndex - 1)}><ArrowLeftIcon size={14} /></Button>
+                </LabelTooltip>
+                <LabelTooltip content={focusedStepIndex < nodes.length - 1 ? `${t("automationUi.nextStep")}: ${stepViews[focusedStepIndex + 1].node.label}` : t("automationUi.nextStep")}>
+                  <Button type="button" variant="outline" size="icon" className={styles.stepNavBtn} disabled={focusedStepIndex >= nodes.length - 1} aria-label={t("automationUi.nextStep")} onClick={() => focusStep(focusedStepIndex + 1)}><ArrowRightIcon size={14} /></Button>
+                </LabelTooltip>
+              </>}
+              <Button type="button" variant="outline" size="sm" className={styles.ioToggleBtn} data-active={detailsOpen || undefined} aria-expanded={detailsOpen} onClick={toggleIoInspector}><PanelRightIcon size={14} />{detailsOpen ? t("automationUi.hideIo") : t("automationUi.viewIo")}</Button>
+            </div>
+          </div>
+        </div> : <div className={styles.empty}>{t("automationUi.noWorkflow")}</div>}
+      </Card>
+      {assistanceOpen && waiting && <Card className={styles.assistanceCard} aria-label={t("automationUi.assistance")}><div className={styles.panelHeader}><h3>{t("automationUi.needsInput")}</h3><Button variant="ghost" size="icon" onClick={() => setAssistanceOpen(false)} aria-label={t("automationUi.collapseAssistance")}><XIcon size={15}/></Button></div><div className={styles.assistanceBody}>{requests}</div></Card>}
+      <div className={styles.dataStage}>
+        <Card className={styles.dataPanel}><Tabs className={styles.dataTabs} value={dataTab} onValueChange={value => {dataTabTouched.current = true; setDataTab(value);}}><div className={styles.panelHeader}><TabsList><TabsTrigger value="results">{t("automationUi.results")}{rows?.length ?? 0}</TabsTrigger><TabsTrigger value="logs">{t("automationUi.logs")}{run?.events.length ?? 0}</TabsTrigger></TabsList>{downloadMenu}</div><TabsContent className={styles.resultPane} value="results">{resultBody}</TabsContent><TabsContent className={styles.logPane} value="logs"><div ref={logsRef} className={styles.logScroll} onScroll={() => {const el = logsRef.current;if(el)logFollow.current=el.scrollHeight-el.scrollTop-el.clientHeight<50;}}>{run?.events.length ? run.events.map(event => <Button variant="ghost" key={event.seq} className={styles.logLine} onClick={() => {if(event.kind === "node")selectEvent(event); else if (event.nodeId) { const idx = nodes.findIndex(n => n.id === event.nodeId); if (idx >= 0) focusStep(idx); }}}><time>{new Date(event.at).toLocaleTimeString(locale)}</time><span>{event.nodeId ? nodes.find(node => node.id === event.nodeId)?.label : t("automationUi.run")} · {statusNames[event.status] ?? event.status}{event.execution ? ` #${event.execution}` : ""}{event.progress && event.progress.total && event.progress.current !== undefined ? ` (${event.progress.current}/${event.progress.total})` : ""}{event.message ? ` · ${event.message}` : ""}</span></Button>) : <div className={styles.empty}>{t("automationUi.noLogs")}</div>}</div></TabsContent></Tabs></Card>
+        {detailsOpen && focusedNode && <Card className={styles.inspectorPanel} aria-label={t("automationUi.stepDetails")}><div className={styles.panelHeader}><h3>{focusedNode.label}</h3><Button size="icon" variant="ghost" aria-label={t("automationUi.closeStepDetails")} onClick={() => setDetailsOpen(false)}><XIcon size={15}/></Button></div><div className={styles.inspectorBody}>
+          <p className={styles.muted}>{activeInspectorEvent ? statusNames[activeInspectorEvent.status] ?? activeInspectorEvent.status : t("automationUi.notRun")}{activeInspectorEvent?.execution ? t("automationUi.executionSuffix", { execution: activeInspectorEvent.execution }) : ""}</p>
+          {activeInspectorEvent && <div className={styles.eventPicker}><label htmlFor={`execution-${focusedNode.id}`}>{t("automationUi.executionHistory")}</label><Select value={String(activeInspectorEvent.seq)} items={run?.events.filter(event => event.kind === "node" && event.nodeId === focusedNode.id).map(event => ({value:String(event.seq),label:t("automationUi.executionStatus", { execution: event.execution ?? "—", status: statusNames[event.status] ?? event.status })}))} onValueChange={value => {if(value===null)return;const event = run?.events.find(item => item.seq === Number(value));if(event)selectEvent(event);}}><SelectTrigger id={`execution-${focusedNode.id}`}><SelectValue /></SelectTrigger><SelectContent>{run?.events.filter(event => event.kind === "node" && event.nodeId === focusedNode.id).map(event => <SelectItem key={event.seq} value={String(event.seq)}>{t("automationUi.executionPrefix")}{event.execution} · {statusNames[event.status] ?? event.status}</SelectItem>)}</SelectContent></Select></div>}
           <Tabs value={detailTab} onValueChange={setDetailTab}><TabsList><TabsTrigger value="input">{t("automationUi.input")}</TabsTrigger><TabsTrigger value="output">{t("automationUi.output")}</TabsTrigger></TabsList><TabsContent value="input"><pre className={styles.json}>{io.input === undefined ? t("automationUi.noInput") : JSON.stringify(io.input,null,2)}</pre></TabsContent><TabsContent value="output"><pre className={styles.json}>{io.output === undefined ? t("automationUi.noOutput") : JSON.stringify(io.output,null,2)}</pre></TabsContent></Tabs>
         </div></Card>}
-        {assistanceOpen && waiting && <Card className={styles.assistance} aria-label={t("automationUi.assistance")}><div className={styles.panelHeader}><h3>{t("automationUi.needsInput")}</h3><Button variant="ghost" size="icon" onClick={() => setAssistanceOpen(false)} aria-label={t("automationUi.collapseAssistance")}><XIcon size={15}/></Button></div><div className={styles.assistanceBody}>{requests}</div></Card>}
-      </Card>
-      <Card className={styles.dataPanel}><Tabs className={styles.dataTabs} value={dataTab} onValueChange={value => {dataTabTouched.current = true; setDataTab(value);}}><div className={styles.panelHeader}><TabsList><TabsTrigger value="results">{t("automationUi.results")}{rows?.length ?? 0}</TabsTrigger><TabsTrigger value="logs">{t("automationUi.logs")}{run?.events.length ?? 0}</TabsTrigger></TabsList>{downloadMenu}</div><TabsContent className={styles.resultPane} value="results">{resultBody}</TabsContent><TabsContent className={styles.logPane} value="logs"><div ref={logsRef} className={styles.logScroll} onScroll={() => {const el = logsRef.current;if(el)logFollow.current=el.scrollHeight-el.scrollTop-el.clientHeight<50;}}>{run?.events.length ? run.events.map(event => <Button variant="ghost" key={event.seq} className={styles.logLine} onClick={() => {if(event.kind === "node")selectEvent(event);}}><time>{new Date(event.at).toLocaleTimeString(locale)}</time><span>{event.nodeId ? nodes.find(node => node.id === event.nodeId)?.label : t("automationUi.run")} · {statusNames[event.status] ?? event.status}{event.execution ? ` #${event.execution}` : ""}{event.message ? ` · ${event.message}` : ""}</span></Button>) : <div className={styles.empty}>{t("automationUi.noLogs")}</div>}</div></TabsContent></Tabs></Card>
-    </AutomationRunSplit>
-    <Dialog open={configOpen} onOpenChange={setConfigOpen}><DialogContent><DialogHeader><DialogTitle>{t("automationUi.runConfig")}{actionOptions.length > 1 ? ` · ${detail.ui.buttons[0]?.label ?? ""}` : ""}</DialogTitle></DialogHeader><DialogBody><Tabs value={configTab} onValueChange={setConfigTab}><div className={styles.configTabsHeader}><TabsList><TabsTrigger value="parameters">{t("automationUi.parameterTab")}</TabsTrigger>{Boolean(detail.manifest.automation.browser?.sites.length) && <TabsTrigger value="browser">{t("automationUi.browserConfig")}</TabsTrigger>}{!taskId && detail.manifest.automation.capabilities.includes("ai") && <TabsTrigger value="ai">{t("automationUi.businessAi")}</TabsTrigger>}{!taskId && <TabsTrigger value="schedules">{t("automationSchedule.title")}</TabsTrigger>}</TabsList>{configTab==="parameters"&&layoutToggle}</div><TabsContent value="parameters">{fieldsForm}</TabsContent><TabsContent value="browser"><AutomationApplicationBrowser view="settings" detail={detail} index={index} run={run} running={running} active={active && configOpen} taskId={taskId}/></TabsContent>{!taskId && <TabsContent value="ai"><AutomationBusinessAi detail={detail} index={index} disabled={locked}/></TabsContent>}{!taskId && <TabsContent value="schedules"><AutomationSchedules index={index} detail={detail} getValues={collect} disabled={locked}/></TabsContent>}</Tabs></DialogBody><DialogFooter><Button variant="outline" disabled={busy} onClick={() => setConfigOpen(false)}>{t("automationUi.close")}</Button>{configTab === "parameters" && <Button disabled={locked} onClick={() => void save()}>{t("automationUi.saveConfig")}</Button>}</DialogFooter></DialogContent></Dialog>
+      </div>
+    </div>
+    <Dialog open={configOpen} onOpenChange={setConfigOpen}><DialogContent className={styles.configDialog}><DialogHeader><DialogTitle>{t("automationUi.runConfig")}{actionOptions.length > 1 ? ` · ${detail.ui.buttons[0]?.label ?? ""}` : ""}</DialogTitle></DialogHeader><DialogBody><Tabs value={configTab} onValueChange={setConfigTab}><div className={styles.configTabsHeader}><TabsList><TabsTrigger value="parameters">{t("automationUi.parameterTab")}</TabsTrigger>{Boolean(detail.manifest.automation.browser?.sites.length) && <TabsTrigger value="browser">{t("automationUi.browserConfig")}</TabsTrigger>}{!taskId && detail.manifest.automation.capabilities.includes("ai") && <TabsTrigger value="ai">{t("automationUi.businessAi")}</TabsTrigger>}{!taskId && <TabsTrigger value="schedules">{t("automationSchedule.title")}</TabsTrigger>}</TabsList>{configTab==="parameters"&&layoutToggle}</div><TabsContent value="parameters">{fieldsForm}</TabsContent><TabsContent value="browser"><AutomationApplicationBrowser view="settings" detail={detail} index={index} run={run} running={running} active={active && configOpen} taskId={taskId}/></TabsContent>{!taskId && <TabsContent value="ai"><AutomationBusinessAi detail={detail} index={index} disabled={locked}/></TabsContent>}{!taskId && <TabsContent value="schedules"><AutomationSchedules index={index} detail={detail} getValues={collect} disabled={locked}/></TabsContent>}</Tabs></DialogBody><DialogFooter><Button variant="outline" disabled={busy} onClick={() => setConfigOpen(false)}>{t("automationUi.close")}</Button>{configTab === "parameters" && <Button disabled={locked} onClick={() => void save()}>{t("automationUi.saveConfig")}</Button>}</DialogFooter></DialogContent></Dialog>
     {run?.aiModel && <p className={styles.muted}>{t("automationUi.businessAi")} · {run.aiModel.provider}/{run.aiModel.modelId}{run.aiSettings?.thinkingLevel ? ` · ${run.aiSettings.thinkingLevel}` : ""}</p>}
     <Dialog open={historyOpen} onOpenChange={setHistoryOpen}><DialogContent><DialogHeader><DialogTitle>{t("automationUi.history")}</DialogTitle></DialogHeader><DialogBody><div className={styles.historyList}>{history.map(item => <Button variant="outline" key={item.id} data-selected={item.id === runId} aria-current={item.id === runId ? "true" : undefined} disabled={busy || running || retryStart || !active} onClick={() => {setRunId(item.id);setHistoryOpen(false);followRef.current=true;setFollow(true);}}><span>{new Date(item.startedAt).toLocaleString(locale)}</span><span className={styles.historyStatus}>{item.id === runId && <CheckIcon size={14} aria-hidden="true" />}<span className={styles.runStatus} data-state={item.status}>{statusNames[item.status]}</span></span></Button>)}{!history.length && <p className={styles.muted}>{t("automationUi.noHistory")}</p>}</div></DialogBody></DialogContent></Dialog>
   </section>;

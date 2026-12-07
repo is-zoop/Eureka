@@ -157,6 +157,7 @@ export interface McpRuntimeServerStatus {
   toolCount: number;
   disabled: boolean;
   directToolCount?: number;
+  supportsResources?: boolean;
   resourceCount?: number;
   failedAgoSeconds?: number;
   listenState?: McpListenState;
@@ -177,6 +178,7 @@ export interface McpConfiguredServer {
   name: string;
   label: string;
   enabled: boolean;
+  sessionLocked?: boolean;
 }
 
 export interface McpServersResponse {

@@ -49,7 +49,7 @@ async function fixture(t, options = {}) {
     const message = JSON.parse(body); state.requests.push(message.method);
     if (message.id === undefined) { res.writeHead(202); return res.end(); }
     let result;
-    if (message.method === "initialize") result = { protocolVersion: "2025-11-25", capabilities: { tools: {}, resources: {} }, serverInfo: { name: "haze-fixture", version: "1" } };
+    if (message.method === "initialize") result = { protocolVersion: "2025-11-25", capabilities: options.toolsOnly ? { tools: {} } : { tools: {}, resources: {} }, serverInfo: { name: "haze-fixture", version: "1" } };
     else if (message.method === "tools/list") result = { tools: [{ name: "echo", description: "Fixture echo", inputSchema: { type: "object", properties: { count: { type: "integer" } }, required: ["count"] } }] };
     else if (message.method === "tools/call") {
       state.calls.push({ authorization: req.headers.authorization, arguments: message.params.arguments });
@@ -120,6 +120,10 @@ async function fixture(t, options = {}) {
 test("native Haze MCP refreshes OAuth, rotates the personal key per request and completes real Agent calls/resources", async (t) => {
   const f = await fixture(t);
   assert.match(JSON.stringify(await f.run()), /count=2/);
+  const status = f.status().servers.find((server) => server.name === f.serverName);
+  assert.equal(status.supportsResources, true);
+  assert.equal(status.resourceCount, undefined);
+  assert.ok(!f.state.requests.includes("resources/list"));
   assert.equal(f.state.rotations, 1);
   assert.deepEqual(f.state.calls[0].arguments, { count: 2 });
   f.state.key = "fixture-personal-two";
@@ -132,6 +136,15 @@ test("native Haze MCP refreshes OAuth, rotates the personal key per request and 
   assert.deepEqual(f.errors, []);
   assert.doesNotMatch(await readFile(registry.registryPath(f.root, "global"), "utf8"), /fixture-personal/);
   assert.doesNotMatch(JSON.stringify(f.session.sessionManager.getEntries()), /fixture-personal|fixture-refresh|fixture-access/);
+});
+
+test("native MCP reports absent resource support for a tools-only server", async (t) => {
+  const f = await fixture(t, { toolsOnly: true });
+  assert.equal((await f.run()).isError, false);
+  const status = f.status().servers.find((server) => server.name === f.serverName);
+  assert.equal(status.supportsResources, false);
+  assert.equal(status.resourceCount, undefined);
+  assert.ok(!f.state.requests.includes("resources/list"));
 });
 
 test("a phone prompt cannot use the desktop Haze transport and the next desktop prompt can", async (t) => {
@@ -293,7 +306,7 @@ test("a chat switch changes one native server without changing its saved config 
   }).size, 0);
 });
 
-test("a dormant chat reads configured MCP names and applies its saved preference without connecting", async (t) => {
+test("a dormant chat can disable and enable a connector without connecting", async (t) => {
   const f = await fixture(t, { manual: true });
   await f.run("mcp__manual_fixture__echo");
   await f.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
@@ -312,12 +325,22 @@ test("a dormant chat reads configured MCP names and applies its saved preference
     { name: f.serverName, label: "Atlas", enabled: true },
   ]);
 
-  const preference = JSON.stringify({ type: "custom", customType: "eureka_session_mcp", data: { sessionId: id, name: "manual_fixture", enabled: false } });
-  await writeFile(path, header + "\n" + preference + "\n");
+  const { POST } = await jiti.import("../../app/api/mcp/status/route.ts");
+  const toggle = (name, enabled) => POST(new Request("http://localhost/api/mcp/status", {
+    method: "POST",
+    headers: { "content-type": "application/json", host: "localhost", origin: "http://localhost" },
+    body: JSON.stringify({ sessionId: id, name, enabled }),
+  }));
+  const disabled = await toggle("manual_fixture", false);
+  assert.equal(disabled.status, 200);
+  assert.deepEqual(await disabled.json(), { status: null });
   assert.deepEqual(await listDormantSessionMcpServers(id), [
     { name: "manual_fixture", label: "manual_fixture", enabled: false },
     { name: f.serverName, label: "Atlas", enabled: true },
   ]);
+  assert.equal((await toggle("manual_fixture", true)).status, 200);
+  assert.equal((await listDormantSessionMcpServers(id))[0].enabled, true);
+  assert.equal((await toggle("unknown_fixture", true)).status, 409);
   assert.equal(f.state.requests.length, requests);
   assert.equal(getMcpRuntime(id), null);
 });

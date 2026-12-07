@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import type { AutomationAppDetail, AutomationAppEditValues, AutomationAppEditView, AutomationAppIndex } from "@/features/automation/shared/automation-app";
+import type { AutomationAppDetail, AutomationAppEditValues, AutomationAppEditView } from "@/features/automation/shared/automation-app";
+import type { AutomationAppEditorDetail, AutomationAppIdentity } from "@/features/automation/shared/automation-plugin-preview";
 import { useI18n } from "@/hooks/useI18n";
 import { Button } from "@/components/ui/button";
 import { FieldError, FieldGroup } from "@/components/ui/field";
@@ -8,7 +9,7 @@ import { AutomationAppMetadataFields } from "./AutomationAppMetadataFields";
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 export function AutomationAppEdit({ detail, index, active, onSaved, onClose }: {
-  detail: AutomationAppDetail; index: AutomationAppIndex; active: boolean;
+  detail: AutomationAppEditorDetail; index: AutomationAppIdentity; active: boolean;
   onSaved: (detail: AutomationAppDetail) => void; onClose: () => void;
 }) {
   const { t } = useI18n();

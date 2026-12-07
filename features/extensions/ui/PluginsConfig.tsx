@@ -9,8 +9,9 @@ import { ProjectTrustNotice } from "../../workspace/ui/ProjectTrustNotice";
 import { MarketPluginManagement } from "./MarketInstalledCapability";
 
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { sendAgentCommand } from "@/features/chat/shared/agent-client";
+import { notifyModelCatalogUpdated } from "@/features/chat/client/model-catalog-cache";
 import { useIsMobile } from "@/features/workspace/client/useIsMobile";
 import type { PluginPackageInfo, PluginsResponse } from "@/lib/api-types";
 import { useI18n } from "@/hooks/useI18n";
@@ -334,6 +335,7 @@ function AddPluginPanel({
   onInstall: () => void;
 }) {
   const { t } = useI18n();
+  const sourceInputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const examples = ["npm:@scope/pi-plugin", "git:https://github.com/user/repo", "/absolute/path/to/plugin"];
 
@@ -345,15 +347,15 @@ function AddPluginPanel({
     <div data-plugin-source-install="" className="@container w-full text-[13px] text-[var(--text)]">
       <div className="mb-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-[17px] font-semibold">{t("extensions.pluginInstallFromSource")}</h2>
-        <PluginDirectoryLink />
+          <h2 className="text-[17px] font-semibold">{t("extensions.pluginInstallFromSource")}</h2>
+          <PluginDirectoryLink />
         </div>
         <p className="mt-1 text-[12px] text-[var(--text-muted)]">{t("extensions.pluginSourceDescription")}</p>
       </div>
       <div className="rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--bg-panel)] p-4 @min-[480px]:p-5">
-        <label htmlFor="plugin-market-source" className="mb-2 block font-medium">{t("extensions.pluginSourceLabel")}</label>
+        <label htmlFor={sourceInputId} className="mb-2 block font-medium">{t("extensions.pluginSourceLabel")}</label>
         <div className="flex flex-col items-start gap-2 @min-[480px]:flex-row @min-[480px]:items-center">
-          <Input id="plugin-market-source" ref={inputRef} value={source} autoComplete="off" spellCheck={false}
+          <Input id={sourceInputId} ref={inputRef} value={source} autoComplete="off" spellCheck={false}
             onChange={(event) => onSourceChange(event.target.value)}
             onPaste={(event) => {
               const pasted = event.clipboardData.getData("text");
@@ -723,6 +725,7 @@ export function PluginsConfig({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const showInstallForm = view ? view !== "installed" : addMode;
   useEffect(() => {
     if (!selection) return;
     setSelected(packageKey(selection));
@@ -778,6 +781,7 @@ export function PluginsConfig({
       const next = (await res.json()) as PluginsResponse & { error?: string };
       if (!res.ok || next.error) throw new Error(next.error ?? `HTTP ${res.status}`);
       setData(next);
+      if (pkg.scope === "global") notifyModelCatalogUpdated();
       onInstalledChange?.();
       if (action === "remove") {
         if (!view) setSelected(next.packages[0] ? packageKey(next.packages[0]) : null);
@@ -816,6 +820,7 @@ export function PluginsConfig({
       const next = (await res.json()) as PluginsResponse & { error?: string };
       if (!res.ok || next.error) throw new Error(next.error ?? `HTTP ${res.status}`);
       setData(next);
+      if (installScope === "global") notifyModelCatalogUpdated();
       const installed = findInstalledPackage(next.packages, source, installScope);
       onInstalledChange?.();
       setSelected(installed ? packageKey(installed) : key);
@@ -1107,15 +1112,15 @@ export function PluginsConfig({
           </div>
 
           <div style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: embedded && view ? 24 : 20, background: "var(--chat-bg)" }}>
-            {view && error ? <NotificationNotice message={error} type="error" action={embedded && view === "market" ? { label: t("context.retry"), onClick: () => void loadPlugins() } : undefined} /> : null}
+            {view && error ? <NotificationNotice message={error} type="error" action={embedded && showInstallForm ? { label: t("context.retry"), onClick: () => void loadPlugins() } : undefined} /> : null}
             {embedded && view === "installed" ? <><NotificationNotice message={actionError} type="error" /><NotificationNotice message={actionMessage} type="success" /></> : null}
-            {(view ? view === "market" : addMode) ? (
+            {showInstallForm ? (
               <AddPluginPanel
                 cwd={cwd}
                 source={installSource}
                 scope={installScope}
                 fixedScope={Boolean(fixedInstallScope)}
-                compact={embedded && view === "market"}
+                compact={embedded && Boolean(view)}
                 projectResourcesLoaded={projectResourcesLoaded}
                 busy={addBusy}
                 actionError={actionError}

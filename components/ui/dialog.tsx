@@ -13,8 +13,8 @@ const DialogClose = DialogPrimitive.Close;
 function DialogContent({ className, children, ...props }: DialogPrimitive.Popup.Props) {
   const { t } = useI18n();
   return <DialogPrimitive.Portal>
-    <DialogPrimitive.Backdrop data-native-browser-modal="true" className="fixed inset-0 z-[1300] bg-black/35 dark:bg-black/60 data-closed:hidden" />
-    <DialogPrimitive.Popup data-slot="dialog-content" className={cn("fixed left-1/2 top-1/2 z-[1301] flex max-h-[min(85dvh,800px)] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[var(--radius-popover)] border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text)] shadow-[var(--shadow-soft)] outline-none data-closed:hidden", className)} {...props}>
+    <DialogPrimitive.Backdrop data-native-browser-modal="true" className="fixed inset-0 z-[1300] bg-black/35 backdrop-blur-[2px] transition-opacity duration-150 ease-out data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 motion-reduce:transition-none dark:bg-black/60" />
+    <DialogPrimitive.Popup data-slot="dialog-content" className={cn("fixed left-1/2 top-1/2 z-[1301] flex max-h-[min(85dvh,800px)] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text)] shadow-[var(--shadow-floating)] outline-none transition-[opacity,transform] duration-150 ease-out data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 motion-reduce:transition-none", className)} {...props}>
       {children}
       <DialogPrimitive.Close render={<Button variant="ghost" size="icon" className="absolute right-3 top-3" aria-label={t("chat.close")} />}><XIcon size={16} /></DialogPrimitive.Close>
     </DialogPrimitive.Popup>

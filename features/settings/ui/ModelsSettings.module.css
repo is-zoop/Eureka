@@ -65,8 +65,11 @@
 .catalogFooter > button:hover:not(:disabled) { background: var(--bg-hover); }
 .catalogFooter > button:disabled { opacity: .45; cursor: default; }
 .catalogError { padding: 0 17px 12px; color: var(--danger); font-size: 12px; }
-.pickerBackdrop { position: fixed; inset: 0; z-index: 1100; background: rgb(0 0 0 / 40%); }
-.picker { position: fixed; top: 50%; left: 50%; z-index: 1100; transform: translate(-50%, -50%); display: flex; flex-direction: column; width: 820px; max-width: calc(100vw - 32px); max-height: min(82dvh, 760px); border: 1px solid var(--border); border-radius: 9px; background: var(--bg-panel); color: var(--text); box-shadow: 0 12px 36px rgb(0 0 0 / 18%); overflow: hidden; }
+.pickerBackdrop { position: fixed; inset: 0; z-index: 1100; background: rgb(0 0 0 / 40%); backdrop-filter: blur(2px); transition: opacity 150ms ease-out; }
+.pickerBackdrop[data-starting-style], .pickerBackdrop[data-ending-style] { opacity: 0; }
+.picker { position: fixed; top: 50%; left: 50%; z-index: 1100; transform: translate(-50%, -50%) scale(1); display: flex; flex-direction: column; width: 820px; max-width: calc(100vw - 32px); max-height: min(82dvh, 760px); border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--bg-panel); color: var(--text); box-shadow: var(--shadow-floating); overflow: hidden; transition: opacity 150ms ease-out, transform 150ms ease-out; }
+.picker[data-starting-style], .picker[data-ending-style] { opacity: 0; transform: translate(-50%, -50%) scale(0.97); }
+@media (prefers-reduced-motion: reduce) { .pickerBackdrop, .picker { transition: none; } }
 .pickerHeader { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; padding: 23px 24px 18px; flex: none; }
 .pickerTitle { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 700; letter-spacing: -.02em; }
 .pickerDescription { margin: 6px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.6; }

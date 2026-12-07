@@ -65,6 +65,7 @@ process.on('message', async message => {
   const ctx = Object.freeze({
     sdk: Object.freeze(message.sdk ?? {}), params: message.params, config: message.params, runId: message.runId, action: message.actionId, signal: abort.signal,
     log: (text) => rpc('log', [String(text)]),
+    progress: (message, detail) => rpc('progress', detail === undefined ? [String(message)] : [String(message), detail]),
     sleep: (ms) => new Promise((resolve, reject) => { if (!Number.isFinite(ms) || ms < 0 || ms > 60000) return reject(new Error('等待时间应为 0～60000 毫秒。')); if (abort.signal.aborted) return reject(new Error('运行已停止。')); const cancel = () => { clearTimeout(timer); reject(new Error('运行已停止。')); }; const timer = setTimeout(() => { abort.signal.removeEventListener('abort', cancel); resolve(); }, ms); abort.signal.addEventListener('abort', cancel, { once: true }); }),
     step: async (nodeId, input, work) => {
       const token = await rpc('step-start', [nodeId, input ?? null]);

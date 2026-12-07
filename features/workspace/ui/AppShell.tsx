@@ -6,6 +6,7 @@ import { NotificationNotice } from "@/features/workspace/ui/Notifications";
 
 
 import { useState, useCallback, useRef, useEffect, useLayoutEffect } from "react";
+import { CopyIcon, EllipsisIcon, FileTextIcon, GitBranchIcon, HashIcon, HistoryIcon, MenuIcon, MessageCircleMoreIcon, PanelRightIcon, WandSparklesIcon } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { useGlobalKeyboardShortcuts } from "@/features/workspace/client/useKeyboardShortcuts";
@@ -21,6 +22,7 @@ import { isDesktopBrowserHost, sameNativeBrowser, type NativeBrowserSpec } from 
 import type { AutomationBrowserControls, AutomationTaskState } from "@/features/automation/shared/automation-task-state";
 import { WORKSPACE_BROWSER_SESSION_ID, type BrowserEvent } from "@/features/workspace/platform/browser-types";
 import { ChatWindow, type ChatTaskArtifacts } from "../../chat/ui/ChatWindow";
+import { COMMAND_DIRECTORY_CHANGED_EVENT } from "../../chat/client/use-command-directory";
 import { McpStatusPopover } from "../../extensions/ui/McpStatusPopover";
 import type { PlanReviewControls } from "../../chat/ui/ChatWindow";
 import { TabBar, type Tab } from "../../files/ui/TabBar";
@@ -92,6 +94,7 @@ function DeferredPanelLoading() {
 // Keep optional panels out of the chat entry chunk. Visited workspaces retain
 // their existing mount lifetime so navigation preserves their state and runs.
 const AutomationWorkspace = dynamic(() => import("../../automation/ui/AutomationWorkspace").then(m => m.AutomationWorkspace), { loading: DeferredPanelLoading });
+const SubagentsWorkspace = dynamic(() => import("../../subagents/ui/SubagentsWorkspace").then(m => m.SubagentsWorkspace), { loading: DeferredPanelLoading });
 const AutomationAppDetails = dynamic(() => import("../../automation/ui/AutomationAppDetails").then(m => m.AutomationAppDetails), { loading: DeferredPanelLoading });
 const ExtensionsCenter = dynamic(() => import("../../extensions/ui/ExtensionsCenter").then(m => m.ExtensionsCenter), { loading: DeferredPanelLoading });
 const OrganizationExtensionDetails = dynamic(() => import("../../extensions/ui/OrganizationExtensionDetails").then(m => m.OrganizationExtensionDetails), { loading: DeferredPanelLoading });
@@ -158,12 +161,18 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   const [sessionKey, setSessionKey] = useState(0);
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
-  const [mainView, setMainView] = useState<AppView>("chat");
+  const [mainView, setMainView] = useState<AppView>(() => initialNavigation.subagentId ? "subagents" : "chat");
   const [automationVisited, setAutomationVisited] = useState(false);
+  const [subagentsVisited, setSubagentsVisited] = useState(Boolean(initialNavigation.subagentId));
+  const [subagentOpenRequest, setSubagentOpenRequest] = useState<{ id: string } | null>(() => initialNavigation.subagentId ? { id: initialNavigation.subagentId } : null);
+  const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(initialNavigation.subagentId ?? null);
+  const [dedicatedChatId, setDedicatedChatId] = useState<string | null>(null);
+  const [subagentSessionRevision, setSubagentSessionRevision] = useState(0);
   const [extensionsVisited, setExtensionsVisited] = useState(false);
   const [organizationPluginsRequest, setOrganizationPluginsRequest] = useState(0);
   const [extensionPanelOpen, setExtensionPanelOpen] = useState(false);
   const [installedCapabilitiesRevision, setInstalledCapabilitiesRevision] = useState(0);
+  const refreshInstalledCapabilities = useCallback(() => setInstalledCapabilitiesRevision(value => value + 1), []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("system");
   const [desktopRecentProjects, setDesktopRecentProjects] = useState<string[]>([]);
@@ -199,6 +208,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   const authProfileRequestedRef = useRef(false);
   useEffect(() => {
     const refresh = () => {
+      refreshInstalledCapabilities();
       void fetch("/api/marketplace-auth/session", { cache: "no-store" })
         .then(async response => response.ok ? response.json() : null)
         .then(body => {
@@ -206,8 +216,14 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
         }).catch(() => {});
     };
     window.addEventListener("eureka:cloud-session-changed", refresh);
-    return () => window.removeEventListener("eureka:cloud-session-changed", refresh);
-  }, []);
+    window.addEventListener("eureka:authoring-saved", refreshInstalledCapabilities);
+    window.addEventListener(COMMAND_DIRECTORY_CHANGED_EVENT, refreshInstalledCapabilities);
+    return () => {
+      window.removeEventListener("eureka:cloud-session-changed", refresh);
+      window.removeEventListener("eureka:authoring-saved", refreshInstalledCapabilities);
+      window.removeEventListener(COMMAND_DIRECTORY_CHANGED_EVENT, refreshInstalledCapabilities);
+    };
+  }, [refreshInstalledCapabilities]);
   useEffect(() => {
     // React Strict Mode replays effects during development. Keep this to one
     // profile refresh so Haze refresh-token rotation is never raced locally.
@@ -353,6 +369,8 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   const [sessionStats, setSessionStats] = useState<SessionStatsInfo | null>(null);
   const activeSessionIdRef = useRef<string | null>(selectedSession?.id ?? null);
   activeSessionIdRef.current = selectedSession?.id ?? null;
+  const [loadedSubagentSessionId, setLoadedSubagentSessionId] = useState<string | null>(null);
+  const isSubagentChat = Boolean(selectedSession && (selectedSession.subagent || selectedSession.id === loadedSubagentSessionId));
   const [toolPermissionControls, setToolPermissionControls] = useState<SessionToolPermissions | null>(null);
   const handleToolPermissionsChange = useCallback((sessionId: string, controls: SessionToolPermissions | null) => {
     if (activeSessionIdRef.current === sessionId) setToolPermissionControls(controls);
@@ -720,7 +738,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false) => {
     invalidateWorkspaceRestore();
-    setMainView("chat");
+    if (!isRestore) setMainView("chat");
     activeNewSessionDraftKeyRef.current = null;
     // Re-clicking the already-open session must not remount the chat and
     // re-run the full load/positioning cycle. Only skip when the effective
@@ -754,6 +772,26 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
       replaceSessionUrl(session.id);
     }
   }, [invalidateWorkspaceRestore, isMobile, selectedSession]);
+
+  const handleOpenSubagentChat = useCallback((id: string) => {
+    setSubagentsVisited(true);
+    setSubagentOpenRequest({ id });
+    setMainView("subagents");
+    setActiveTopPanel(null);
+    setMobileToolbarMoreOpen(false);
+    if (isMobile) setSidebarOpen(false);
+  }, [isMobile]);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const id = mainView === "subagents" ? selectedSubagentId : null;
+    if (url.searchParams.get("subagent") === id) return;
+    if (id) url.searchParams.set("subagent", id);
+    else url.searchParams.delete("subagent");
+    window.history.replaceState(null, "", url);
+  }, [mainView, selectedSubagentId]);
+
+  const handleSubagentSessionsChanged = useCallback(() => setRefreshKey(key => key + 1), []);
 
   const handleNewSession = useCallback((sessionId: string, cwd: string, automationRequest?: Omit<AutomationLaunchRequest, "draftKey">) => {
     invalidateWorkspaceRestore();
@@ -836,16 +874,19 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     title,
     body,
     tag,
+    dedicated,
   }: {
     targetSession: SessionInfo | null;
     title: string;
     body: string;
     tag?: string;
+    dedicated?: boolean;
   }) => {
     if (!("Notification" in window)) return;
 
     const fire = () => {
-      const sessionUrl = targetSession ? `/?session=${encodeURIComponent(targetSession.id)}` : "/";
+      const botId = dedicated ? targetSession?.subagent?.id : undefined;
+      const sessionUrl = botId ? `/?subagent=${encodeURIComponent(botId)}` : targetSession ? `/?session=${encodeURIComponent(targetSession.id)}` : "/";
       void showBrowserNotification({
         title,
         body,
@@ -853,7 +894,8 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
         tag,
         onClick: () => {
           window.focus();
-          if (targetSession) handleSelectSession(targetSession);
+          if (botId) handleOpenSubagentChat(botId);
+          else if (targetSession) handleSelectSession(targetSession);
         },
       });
     };
@@ -863,7 +905,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     } else if (Notification.permission === "default") {
       void Notification.requestPermission().then((p) => { if (p === "granted") fire(); });
     }
-  }, [handleSelectSession]);
+  }, [handleOpenSubagentChat, handleSelectSession]);
 
   const handleAgentEnd = useCallback(() => {
     setRefreshKey((k) => k + 1);
@@ -880,12 +922,13 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     });
   }, [deliverSessionNotification, hydrateSelectedSession, selectedSession, translate]);
 
-  const handleAttentionNeeded = useCallback((request: BlockingExtensionUiRequest) => {
+  const handleAttentionNeeded = useCallback((request: BlockingExtensionUiRequest, subagentSession?: SessionInfo | null) => {
     if (!shouldShowBrowserNotification()) return;
     if (!claimExtensionAttentionNotification(request, notifiedAttentionRequestIdsRef.current)) return;
 
     deliverSessionNotification({
-      targetSession: selectedSession,
+      targetSession: subagentSession === undefined ? selectedSession : subagentSession,
+      dedicated: subagentSession !== undefined,
       title: translate("i18n.attentionNeeded"),
       body: request.method === "custom"
         ? translate("i18n.extensionInputNeeded")
@@ -900,6 +943,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     archiveChanges.current.add(id);
     try {
       const archive = await changeSessionArchive(id, archived);
+      setSubagentSessionRevision(current => current + 1);
       setSelectedSession((current) => current?.id === id ? { ...current, archivedAt: archive?.archivedAt } : current);
       if (!archived && activeSessionIdRef.current === id) setSessionKey((key) => key + 1);
       setRefreshKey((key) => key + 1);
@@ -920,7 +964,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   }, [translate]);
 
   useGlobalKeyboardShortcuts({
-    abortEnabled: mainView === "chat",
+    abortEnabled: !settingsOpen && (mainView === "chat" || mainView === "subagents"),
     onNewSession: (cwd: string) => { setSettingsOpen(false); handleNewSession(`kb-${Date.now()}`, cwd); },
     activeCwd,
     onArchiveSession: !settingsOpen && mainView === "chat" && selectedSession && !selectedSession.transient
@@ -954,6 +998,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     invalidateWorkspaceRestore();
     if (!options?.preserveView) setMainView("chat");
     setRefreshKey((k) => k + 1);
+    setSubagentSessionRevision(current => current + 1);
     if (selectedSession?.id === sessionId) {
       const cwd = selectedSession.cwd;
       const draftId = typeof crypto.randomUUID === "function"
@@ -1211,11 +1256,21 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     if (view === "extensions" && !projectTrustCwd) return;
     if (view === "extensions") setExtensionsVisited(true);
     if (view === "automation") setAutomationVisited(true);
+    if (view === "subagents" && !subagentsVisited) {
+      // The welcome page has no session or project to seed the history effect.
+      if (!selectedSession && !effectiveNewSessionCwd) {
+        navigationHistoryRef.current.record({
+          session: null, cwd: null, draftId: newSessionDraftId, view: mainView,
+          settings: settingsOpen ? settingsSection : null,
+        });
+      }
+      setSubagentsVisited(true);
+    }
     setActiveTopPanel(null);
     setMobileToolbarMoreOpen(false);
     setMainView(view);
     if (isMobile) setSidebarOpen(false);
-  }, [isMobile, projectTrustCwd]);
+  }, [effectiveNewSessionCwd, isMobile, mainView, newSessionDraftId, projectTrustCwd, selectedSession, settingsOpen, settingsSection, subagentsVisited]);
   const openingOrganizationMarket = useRef(false);
   const openOrganizationPluginMarket = async () => {
     if (openingOrganizationMarket.current || guest) return;
@@ -1296,7 +1351,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
 
   useEffect(() => {
     // Wait for the sidebar's initial URL restore instead of recording a loading page.
-    if (!showChat && !settingsOpen) return;
+    if (!showChat && !settingsOpen && !subagentsVisited) return;
     if (initialSessionId && !selectedSession && newSessionDraftId === "initial") return;
     const location: AppHistoryLocation = {
       session: selectedSession,
@@ -1312,7 +1367,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     restoringHistoryKeyRef.current = null;
     replaceHistoryEntryRef.current = false;
     window.dispatchEvent(new CustomEvent(NAVIGATION_STATE_EVENT, { detail: history.availability }));
-  }, [selectedSession, effectiveNewSessionCwd, newSessionDraftId, mainView, settingsOpen, settingsSection, showChat, initialSessionId]);
+  }, [selectedSession, effectiveNewSessionCwd, newSessionDraftId, mainView, settingsOpen, settingsSection, showChat, initialSessionId, subagentsVisited]);
 
   useEffect(() => {
     const navigate = (direction: -1 | 1) => {
@@ -1329,6 +1384,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
       setMainView(location.view);
       if (location.view === "extensions") setExtensionsVisited(true);
       if (location.view === "automation") setAutomationVisited(true);
+      if (location.view === "subagents") setSubagentsVisited(true);
       setSettingsOpen(location.settings !== null);
       if (location.settings) setSettingsSection(location.settings);
       setActiveTopPanel(null);
@@ -1629,35 +1685,35 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
             </div>
           ) : <LabelTooltip content={sessionTitle}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, height: "100%", padding: "0 14px", color: "var(--text)" }}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" /><path d="M8 12h.01" /><path d="M12 12h.01" /><path d="M16 12h.01" /></svg>
+              <MessageCircleMoreIcon size={16} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
               <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 14, fontWeight: 600, letterSpacing: "-0.01em" }}>{sessionTitle}</span>
             </div>
           </LabelTooltip>}
           {titleLoading ? <Skeleton className="ml-1 size-7 rounded-[var(--radius-control)]" /> : selectedSession && <DropdownMenu>
             <Tooltip>
-              <DropdownMenuTrigger render={<TooltipTrigger render={<button type="button" aria-label={translate("chat.moreControls")} style={{ display: "grid", placeItems: "center", width: 34, height: 34, marginLeft: -4, padding: 0, border: "none", borderRadius: "var(--radius-control)", background: "transparent", color: "var(--text-muted)", cursor: "pointer" }} onMouseEnter={(event) => { event.currentTarget.style.background = "var(--bg-hover)"; event.currentTarget.style.color = "var(--text)"; }} onMouseLeave={(event) => { event.currentTarget.style.background = "transparent"; event.currentTarget.style.color = "var(--text-muted)"; }}><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" /></svg></button>} />} />
+              <DropdownMenuTrigger render={<TooltipTrigger render={<button type="button" aria-label={translate("chat.moreControls")} className="ml-[-4px] grid size-7 cursor-pointer place-items-center rounded-[var(--radius-control)] border-0 bg-transparent p-0 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"><EllipsisIcon size={16} strokeWidth={1.75} aria-hidden="true" /></button>} />} />
               <TooltipContent>{translate("chat.moreControls")}</TooltipContent>
             </Tooltip>
             <DropdownMenuContent align="start" sideOffset={6} className="w-48 bg-[var(--bg-panel)] text-[var(--text)]">
               <DropdownMenuGroup>
-                <DropdownMenuItem disabled={!selectedSession} onClick={handleViewFullHistory}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" /></svg>{translate("history.label")}</DropdownMenuItem>
-                <DropdownMenuItem disabled={!canAutoName} onClick={() => void handleAutoName()}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 4 5 5L7 22l-5-5Z" /><path d="m14 5 5 5" /><path d="M6 4V2M5 3H3M19 19v3M17.5 20.5h3" /></svg>{autoNameStatus.kind === "naming" ? translate("title.generating") : translate("title.generate")}</DropdownMenuItem>
+                <DropdownMenuItem disabled={!selectedSession} onClick={handleViewFullHistory}><HistoryIcon size={15} strokeWidth={1.75} aria-hidden="true" />{translate("history.label")}</DropdownMenuItem>
+                <DropdownMenuItem disabled={!canAutoName} onClick={() => void handleAutoName()}><WandSparklesIcon size={15} strokeWidth={1.75} aria-hidden="true" />{autoNameStatus.kind === "naming" ? translate("title.generating") : translate("title.generate")}</DropdownMenuItem>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
-                <DropdownMenuItem onClick={() => toggleTopPanel("branches")}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></svg>{translate("i18n.branches")}</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => handleSystemPromptToggle()}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></svg>{translate("system.label")}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => toggleTopPanel("branches")}><GitBranchIcon size={15} strokeWidth={1.75} aria-hidden="true" />{translate("i18n.branches")}</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => handleSystemPromptToggle()}><FileTextIcon size={15} strokeWidth={1.75} aria-hidden="true" />{translate("system.label")}</DropdownMenuItem>
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger disabled={!selectedSession}>
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>{translate("i18n.copy")}
+                    <CopyIcon size={15} strokeWidth={1.75} aria-hidden="true" />{translate("i18n.copy")}
                   </DropdownMenuSubTrigger>
                   <DropdownMenuSubContent>
                     <DropdownMenuGroup>
                     <DropdownMenuItem disabled={!sessionCopyPath} onClick={() => { if (sessionCopyPath) handleCopySessionField(sessionCopyPath); }}>
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><path d="M8 13h8M8 17h5" /></svg>{translate("session.copyPath")}
+                      <FileTextIcon size={15} strokeWidth={1.75} aria-hidden="true" />{translate("session.copyPath")}
                     </DropdownMenuItem>
                     <DropdownMenuItem disabled={!selectedSession?.id} onClick={() => { if (selectedSession?.id) handleCopySessionField(selectedSession.id); }}>
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 9h16M3 15h16M10 3 8 21M16 3l-2 18" /></svg>{translate("session.copyId")}
+                      <HashIcon size={15} strokeWidth={1.75} aria-hidden="true" />{translate("session.copyId")}
                     </DropdownMenuItem>
                     </DropdownMenuGroup>
                   </DropdownMenuSubContent>
@@ -1888,7 +1944,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     );
   };
 
-  const renderMcpStatus = () => showChat && (
+  const renderMcpStatus = () => showChat && !sessionContentLoading && !isSubagentChat && (
     <McpStatusPopover
       key={selectedSession?.id ?? effectiveNewSessionCwd}
       sessionId={selectedSession?.id}
@@ -1910,25 +1966,27 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
         aria-hidden={covered ? true : undefined}
         aria-label={rightPanelOpen ? translate("files.hidePanel") : translate("files.showPanel")}
         data-mobile-toolbar-file={mobile ? "true" : undefined}
+        className="flex shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border-0 bg-transparent p-0 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
         style={{
-          display: "flex", alignItems: "center", justifyContent: "center",
-          width: TOP_BAR_ICON_BUTTON_SIZE, height: TOP_BAR_ICON_BUTTON_SIZE, padding: 0,
+          width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : 28, height: mobile ? TOP_BAR_ICON_BUTTON_SIZE : 28,
           visibility: covered ? "hidden" : "visible",
           pointerEvents: covered ? "none" : "auto",
-              background: "var(--chat-bg)",
-              border: "none",
           color: rightPanelOpen ? "var(--text)" : "var(--text-muted)",
-          cursor: "pointer", flexShrink: 0, transition: "color 0.12s, background 0.12s",
         }}
-        onMouseEnter={(event) => { if (!covered) event.currentTarget.style.color = "var(--text)"; }}
-        onMouseLeave={(event) => { event.currentTarget.style.color = rightPanelOpen ? "var(--text)" : "var(--text-muted)"; }}
       >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="3" y="3" width="18" height="18" rx="2" /><line x1="15" y1="3" x2="15" y2="21" />
-        </svg>
+        <PanelRightIcon size={16} strokeWidth={1.75} aria-hidden="true" />
       </button></LabelTooltip>
     );
   };
+
+  const sidebarOpenButton = !sidebarOpen && (
+    <LabelTooltip content={translate("sidebar.show")}>
+      <button type="button" onClick={handleSidebarToggle} aria-label={translate("sidebar.show")} aria-controls="session-sidebar"
+        className="ml-1.5 inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border-0 bg-transparent p-0 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]">
+        <MenuIcon size={16} strokeWidth={1.75} aria-hidden="true" />
+      </button>
+    </LabelTooltip>
+  );
 
   return (
     <>
@@ -2012,31 +2070,11 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
 
       {/* Center: chat */}
       <div data-notification-boundary="10" className="eureka-main-column" style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, background: "var(--chat-bg)" }}>
-        {/* Top bar with sidebar toggle */}
-        <div ref={topBarRef} style={{ display: mainView !== "chat" ? "none" : undefined, flexShrink: 0, background: "var(--chat-bg)" }}>
+        {mainView === "chat" && renderProjectTrustWarning()}
+        {mainView === "chat" && sessionTitle !== null && (
+        <div ref={topBarRef} style={{ flexShrink: 0, background: "var(--chat-bg)" }}>
         <div style={{ display: "flex", alignItems: "center", position: "relative", background: "var(--chat-bg)", borderBottom: "1px solid var(--border)", height: `calc(${isMobile ? 48 : 38}px + env(safe-area-inset-top))`, paddingTop: "env(safe-area-inset-top)" }}>
-          {!sidebarOpen && <LabelTooltip content={sidebarOpen ? translate("sidebar.hide") : translate("sidebar.show")}><button
-            onClick={handleSidebarToggle}
-             aria-label={sidebarOpen ? translate("sidebar.hide") : translate("sidebar.show")}
-            style={{
-              display: "flex", alignItems: "center", justifyContent: "center",
-              width: TOP_BAR_ICON_BUTTON_SIZE, height: TOP_BAR_ICON_BUTTON_SIZE, padding: 0,
-              background: "none", border: "none", borderRight: "1px solid var(--border)",
-              color: "var(--text-muted)", cursor: "pointer", flexShrink: 0, transition: "color 0.12s",
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; }}
-            onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-muted)"; }}
-          >
-            {sidebarOpen ? (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="3" width="18" height="18" rx="2" /><line x1="9" y1="3" x2="9" y2="21" />
-              </svg>
-            ) : (
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
-              </svg>
-            )}
-          </button></LabelTooltip>}
+          {sidebarOpenButton}
           {isMobile && mainView === "chat" && (
             <div
               ref={mobileToolbarRef}
@@ -2108,14 +2146,9 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
               )}
             </div>
           )}
+          {!isMobile && mainView === "chat" && renderChatToolbarActions(false)}
           {!isMobile && mainView === "chat" && (
-            <>
-              {renderProjectTrustWarning()}
-              {renderChatToolbarActions(false)}
-            </>
-          )}
-          {!isMobile && mainView === "chat" && (
-            <div className="ml-auto flex shrink-0 items-center gap-1">
+            <div className="ml-auto flex shrink-0 items-center gap-1 pr-2">
               {renderMcpStatus()}
               {renderMainFileToggle(false)}
             </div>
@@ -2138,25 +2171,18 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
           {activeTopPanel && topPanelPos && (
             <div data-top-panel style={{
               position: "fixed",
-              top: topPanelPos.top,
+              top: topPanelPos.top + 6,
               left: topPanelPos.left,
               width: topPanelPos.width,
-              maxHeight: `calc(100dvh - ${topPanelPos.top}px)`,
-              overflowY: "auto",
+              maxHeight: `calc(100dvh - ${topPanelPos.top + 14}px)`,
+              padding: "0 8px",
               zIndex: 500,
             }}>
               {activeTopPanel === "language" && (
                 <div
                   role="menu"
                   aria-label={translate("common.language")}
-                  style={{
-                    background: "var(--bg-panel)",
-                    borderLeft: "1px solid var(--border)",
-                    borderRight: "1px solid var(--border)",
-                    borderBottom: "1px solid var(--border)",
-                    overflow: "hidden",
-                    padding: 4,
-                  }}
+                  className="eureka-top-panel-card p-1"
                 >
                   {supportedLocales.map((plugin) => (
                     <button
@@ -2168,20 +2194,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
                       }}
                       role="menuitemradio"
                       aria-checked={locale === plugin.id}
-                      style={{
-                        display: "flex", alignItems: "center",
-                        width: "100%", height: 34, padding: "0 10px",
-                        border: "none", borderRadius: 4,
-                        background: locale === plugin.id ? "var(--bg-selected)" : "transparent",
-                        color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 12,
-                        transition: "background 0.1s",
-                      }}
-                      onMouseEnter={(e) => {
-                        if (locale !== plugin.id) e.currentTarget.style.background = "var(--bg-hover)";
-                      }}
-                      onMouseLeave={(e) => {
-                        if (locale !== plugin.id) e.currentTarget.style.background = "transparent";
-                      }}
+                      className={`flex h-8 w-full cursor-pointer items-center rounded-[var(--radius-sm)] border-0 px-2.5 text-left text-xs text-[var(--text)] transition-colors ${locale === plugin.id ? "bg-[var(--bg-selected)] font-medium" : "bg-transparent hover:bg-[var(--bg-hover)]"}`}
                     >
                       <span>{plugin.label}</span>
                     </button>
@@ -2189,12 +2202,9 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
                 </div>
               )}
               {activeTopPanel === "system" && (
-                <div style={{
-                  background: "var(--bg-panel)",
-                  borderBottom: "1px solid var(--border)",
-                }}>
+                <div className="eureka-top-panel-card">
                   {projectTrust?.requiresTrust && !projectTrust.trusted && (
-                    <button type="button" onClick={() => { setProjectTrustError(null); setProjectTrustDialogOpen(true); }} className="m-3 rounded border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text)]">
+                    <button type="button" onClick={() => { setProjectTrustError(null); setProjectTrustDialogOpen(true); }} className="m-3 rounded-[var(--radius-control)] border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text)] transition-colors hover:bg-[var(--bg-hover)]">
                       {translate("trust.dialogTitle")}
                     </button>
                   )}
@@ -2212,11 +2222,11 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
                       {systemPrompt}
                     </div>
                   ) : systemPrompt === "" ? (
-                    <div style={{ padding: "10px 16px", fontSize: 12, color: "var(--text-muted)", fontStyle: "italic" }}>
+                    <div style={{ padding: "12px 16px", fontSize: 12, color: "var(--text-muted)", fontStyle: "italic" }}>
                        {translate("system.empty")}
                     </div>
                   ) : (
-                    <div style={{ padding: "10px 16px", fontSize: 12, color: "var(--text-muted)", fontStyle: "italic" }}>
+                    <div style={{ padding: "12px 16px", fontSize: 12, color: "var(--text-muted)", fontStyle: "italic" }}>
                        {systemPromptLoading ? translate("system.loading") : translate("system.load")}
                     </div>
                   )}
@@ -2226,14 +2236,20 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
           )}
 
         </div>
-        {isMobile && renderProjectTrustWarning()}
         </div>
+        )}
 
         {/* Keep the home workspace mounted while another page is visible. */}
         <div data-app-page="chat" inert={mainView !== "chat"} style={{ display: mainView === "chat" ? "block" : "none", flex: 1, minHeight: 0, overflow: "hidden", position: "relative" }}>
-          {showChat ? (
+          {mainView === "chat" && sessionTitle === null && sidebarOpenButton && (
+            <div style={{ position: "absolute", insetInlineStart: 4, insetBlockStart: "env(safe-area-inset-top)", zIndex: 10 }}>
+              {sidebarOpenButton}
+            </div>
+          )}
+          {showChat && !(mainView === "subagents" && selectedSession?.id === dedicatedChatId) ? (
             <ChatWindow
               key={sessionKey}
+              keyboardActive={mainView === "chat"}
               userName={guest ? null : authenticatedUser?.name}
               session={selectedSession}
               sessionRunning={Boolean(selectedSession && runningSessionIds.has(selectedSession.id))}
@@ -2266,7 +2282,10 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
               onSessionCreated={handleSessionCreated}
               onNewSessionFirstMessage={handleNewSessionFirstMessage}
               onSessionForked={handleSessionForked}
+              enableSubagentDelegation
+              onSubagentChatLoaded={setLoadedSubagentSessionId}
               modelsRefreshKey={modelsRefreshKey}
+              commandDirectoryKey={JSON.stringify([workspaceIdentity, guest, installedCapabilitiesRevision])}
               chatInputRef={chatInputRef}
               onBranchDataChange={handleBranchDataChange}
               onSystemPromptChange={handleSystemPromptChange}
@@ -2310,6 +2329,25 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
             }} />
           </div>
         )}
+        {subagentsVisited && (
+          <div data-app-page="subagents" inert={mainView !== "subagents"} className="min-h-0 flex-1 flex-col overflow-hidden" style={{ display: mainView === "subagents" ? "flex" : "none" }}>
+            {isMobile && <div className="flex h-[calc(48px+env(safe-area-inset-top))] shrink-0 items-center border-b border-[var(--border)] pt-[env(safe-area-inset-top)]">{sidebarOpenButton}</div>}
+            <div className="min-h-0 flex-1 overflow-hidden"><SubagentsWorkspace
+              active={mainView === "subagents"}
+              openRequest={subagentOpenRequest}
+              homeSessionId={selectedSession?.id}
+              runningSessionIds={runningSessionIds}
+              sessionRevision={subagentSessionRevision}
+              onBotSelected={setSelectedSubagentId}
+              onSessionOwnershipChange={setDedicatedChatId}
+              onSessionsChanged={handleSubagentSessionsChanged}
+              onRestoreArchive={id => handleSetSessionArchived(id, false)}
+              onAttentionNeeded={handleAttentionNeeded}
+              playDoneSound={playDoneSound}
+              unlockAudio={unlockAudio}
+            /></div>
+          </div>
+        )}
         {extensionsVisited && projectTrustCwd && (
           <div data-app-page="extensions" inert={mainView !== "extensions"} style={{ display: mainView === "extensions" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
             <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
@@ -2317,11 +2355,13 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
                 key={projectTrustCwd}
                 cwd={projectTrustCwd}
                 guest={guest}
+                workspaceIdentity={workspaceIdentity}
                 active={mainView === "extensions"}
                 sidebarOpen={sidebarOpen}
                 installedRevision={installedCapabilitiesRevision} organizationPluginsRequest={organizationPluginsRequest}
                 sessionId={selectedSession?.id ?? null}
-                onReloaded={() => setSessionKey((key) => key + 1)}
+                onInstalledChange={refreshInstalledCapabilities}
+                onReloaded={() => { refreshInstalledCapabilities(); setSessionKey((key) => key + 1); }}
                 onTrustProject={() => { setProjectTrustError(null); setProjectTrustDialogOpen(true); }}
                 onShowSidebar={!sidebarOpen ? handleSidebarToggle : undefined}
                 onOpenExtensionDetails={handleOpenExtensionDetails}
@@ -2418,18 +2458,9 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
             aria-controls="file-panel"
             aria-expanded={rightPanelOpen}
             aria-label={translate("files.hidePanel")}
-            style={{
-              display: "flex", alignItems: "center", justifyContent: "center",
-              width: TOP_BAR_ICON_BUTTON_SIZE, height: TOP_BAR_ICON_BUTTON_SIZE, padding: 0,
-              background: "var(--chat-bg)", border: "none",
-              color: "var(--text)", cursor: "pointer", flexShrink: 0, transition: "color 0.12s",
-            }}
-            onMouseEnter={(event) => { event.currentTarget.style.color = "var(--accent)"; }}
-            onMouseLeave={(event) => { event.currentTarget.style.color = "var(--text)"; }}
+            className="mr-1.5 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border-0 bg-transparent p-0 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="3" width="18" height="18" rx="2" /><line x1="15" y1="3" x2="15" y2="21" />
-            </svg>
+            <PanelRightIcon size={16} strokeWidth={1.75} aria-hidden="true" />
           </button></LabelTooltip>
         </div>
 

@@ -1,0 +1,228 @@
+.card {
+  background: var(--bg);
+  padding: 6px;
+}
+
+.options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.option {
+  display: grid;
+  align-items: center;
+  min-width: 0;
+  min-height: 44px;
+  padding: 7px 8px;
+  gap: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+  cursor: pointer;
+  transition: transform 130ms ease;
+}
+
+.option:hover {
+  background: var(--bg-hover);
+}
+
+.option[data-state="checked"] {
+  border-color: color-mix(in srgb, var(--border), var(--text) 8%);
+  background: var(--bg-panel);
+}
+
+:global(.dark) .option[data-state="checked"] {
+  background: var(--bg-selected);
+}
+
+.option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.option:active {
+  transform: scale(.98);
+}
+
+.optionLabel {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 19px;
+  padding-inline: 2px;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.optionLabel > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.optionIcon {
+  display: flex;
+  flex: none;
+  color: var(--text-muted);
+}
+
+.selectedMark {
+  display: grid;
+  flex: 0 0 15px;
+  place-items: center;
+  height: 15px;
+  margin-inline-start: auto;
+  border-radius: 50%;
+  background: var(--text);
+  color: var(--bg-panel);
+  visibility: hidden;
+}
+
+.option[data-state="checked"] .selectedMark {
+  visibility: visible;
+}
+
+.themeSwatch {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  height: 80px;
+  border-radius: var(--radius-sm);
+}
+
+/* Each thumbnail uses its own color scheme so it stays legible in either app theme. */
+.themeWindow {
+  --preview-frame: color-mix(in srgb, Canvas, CanvasText 9%);
+  --preview-sidebar: color-mix(in srgb, Canvas, CanvasText 4%);
+  --preview-line: color-mix(in srgb, Canvas, CanvasText 17%);
+  --preview-bubble: color-mix(in srgb, Canvas, CanvasText 9%);
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 29% minmax(0, 1fr);
+  padding: 9px;
+  background: var(--preview-frame);
+  color-scheme: light;
+}
+
+.themeWindow[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+.themeWindow[data-split] {
+  clip-path: inset(0 0 0 50%);
+}
+
+.windowSidebar {
+  padding: 7px 24%;
+  border-inline-end: 1px solid var(--preview-frame);
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  background: var(--preview-sidebar);
+}
+
+.windowChat {
+  padding: 7px 12%;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: Canvas;
+}
+
+.windowSidebar > span,
+.windowChat > span {
+  display: block;
+  height: 2px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: var(--preview-line);
+}
+
+.windowSidebar > span:first-child {
+  width: 55%;
+  height: 3px;
+  margin: 0 0 7px;
+}
+
+.windowSidebar > span:nth-child(3) { width: 77%; }
+.windowSidebar > span:nth-child(4) { width: 88%; }
+
+.windowChat > span:first-child {
+  width: 54%;
+  height: 8px;
+  margin: 0 0 6px auto;
+  border-radius: 3px;
+  background: var(--preview-bubble);
+}
+
+.windowChat > span:nth-child(2) { width: 70%; }
+.windowChat > span:nth-child(3) { width: 51%; }
+
+.windowChat > span:last-child {
+  height: 10px;
+  margin-top: 8px;
+  border: 1px solid var(--preview-line);
+  border-radius: 3px;
+  background: transparent;
+}
+
+.sizeGlyph {
+  display: grid;
+  place-items: center;
+  height: 35px;
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: -.045em;
+  line-height: 1;
+}
+
+.sizeGlyph[data-size="medium"] { font-size: 24px; }
+.sizeGlyph[data-size="large"] { font-size: 29px; }
+
+.sizeValue {
+  color: var(--text-muted);
+  font: 400 11px/1.4 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.readingPreview {
+  min-height: 96px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  background: var(--bg);
+}
+
+.readingPreview :global(.markdown-body) h3 {
+  margin: 0 0 3px;
+}
+
+.readingPreview :global(.markdown-body) p {
+  margin: 0;
+}
+
+@container settings (max-width: 440px) {
+  .options { gap: 3px; }
+  .option { padding: 5px; }
+  .optionLabel { gap: 4px; padding-inline: 0; }
+  .optionIcon { display: none; }
+  .themeSwatch { height: 63px; }
+  .themeWindow { padding: 6px; }
+  .windowChat > span:last-child { margin-top: 4px; }
+}
+
+@container settings (max-width: 320px) {
+  .options { grid-template-columns: minmax(0, 1fr); }
+  .option { grid-template-columns: 68px minmax(0, 1fr); }
+  .optionLabel { gap: 6px; padding-inline: 4px; }
+  .themeSwatch { height: 48px; }
+  .windowSidebar, .windowChat { padding-block: 4px; }
+  .windowChat > span:last-child { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .option { transition: none; }
+  .option:active { transform: none; }
+}

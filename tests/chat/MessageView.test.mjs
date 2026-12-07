@@ -39,7 +39,7 @@ test("recording instructions stay out of the chat and execution details", () => 
 test("submitted recording commands retain the composer label and command arguments", () => {
   for (const content of ["/record-replay Open https://example.test and record", [{ type: "text", text: "/record-replay Open https://example.test and record" }]]) {
     const message = renderMessage({ role: "user", content, timestamp: 1793059200000 });
-    assert.match(message, /class="composer-command-chip" data-builtin="true"[^>]*>[\s\S]*?<circle[^>]*r="9"[\s\S]*?Browser Record &amp; Replay/);
+    assert.match(message, /class="composer-command-chip"[^>]*>[\s\S]*?<circle[^>]*r="9"[\s\S]*?Browser Record &amp; Replay/);
     assert.doesNotMatch(message, /Remove command/);
     assert.match(message, /Open .*example\.test.* and record/);
     assert.doesNotMatch(message, /\/record-replay/);
@@ -49,11 +49,11 @@ test("submitted recording commands retain the composer label and command argumen
 
 test("sent built-in and installed slash commands use their composer labels and preserve the prompt", () => {
   const builtIn = renderMessage({ role: "user", content: "/compact Keep these notes" });
-  assert.match(builtIn, /class="composer-command-chip" data-builtin="true"[\s\S]*?Compact context[\s\S]*?Keep these notes/);
+  assert.match(builtIn, /class="composer-command-chip"[\s\S]*?Compact context[\s\S]*?Keep these notes/);
   const extension = renderMessage({ role: "user", content: "/custom-command With arguments" }, {
     slashCommands: [{ name: "custom-command", source: "extension" }],
   });
-  assert.match(extension, /class="composer-command-chip message-resource-tag message-resource-capability"[\s\S]*?>custom-command<\/span>[\s\S]*?With arguments/);
+  assert.match(extension, /class="composer-command-chip"[\s\S]*?>custom-command<\/span>[\s\S]*?With arguments/);
   assert.doesNotMatch(extension, /\/custom-command/);
   assert.doesNotMatch(renderMessage({ role: "user", content: "/usr/local/sdk notes" }), /composer-command-chip/);
 });
@@ -390,7 +390,7 @@ test("plugin and Windows file references share a bold resource row above the ori
   const text = '@"C:/Users/Test/新建 XLSX 工作表 (2).xlsx" 使用这个表格查询销售';
   const message = { role: "user", content: selectionEnvelope(text, [{ source: "https://haze.example", capabilityId: "42", digest: "a", name: "千牛商品查询" }]) };
   const html = renderMessage(message);
-  assert.match(html, /message-resource-tags/); assert.match(html, /message-resource-capability/);
+  assert.match(html, /message-resource-tags/); assert.match(html, /composer-command-chip/);
   assert.match(html, /src="\/api\/organization-extensions\/42\/icon\?source=https%3A%2F%2Fhaze.example"/);
   assert.match(html, /新建 XLSX 工作表 \(2\).xlsx<\/span>/);
   assert.match(html, /使用这个表格查询销售/);

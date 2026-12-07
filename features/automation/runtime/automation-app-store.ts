@@ -148,7 +148,7 @@ export class AutomationAppStore {
     if (!install || !icon) fail("应用图标不存在", 404);
     const bytes = await this.bytes(join(this.registryDirectory, "icons", id, icon.digest), APP_ICON_MAX);
     if (createHash("sha256").update(bytes).digest("hex") !== icon.digest) fail("应用图标摘要不一致");
-    this.assertIdentity(); return { bytes, mimeType: icon.mimeType };
+    this.assertIdentity(); return { bytes, mimeType: icon.mimeType, digest: icon.digest };
   }
   async editValues(id: string) {
     const detail = await this.detail(id), metadata = detail.install.presentation;

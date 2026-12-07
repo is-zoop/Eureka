@@ -1,0 +1,242 @@
+.trigger {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  min-width: 0;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font: 500 12px/20px var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.trigger:hover,
+.trigger[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+
+.trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.trigger svg {
+  flex-shrink: 0;
+}
+
+.modelTrigger {
+  max-width: 220px;
+}
+
+.trigger.settingsTrigger {
+  width: 100%;
+  max-width: none;
+  height: 38px;
+  justify-content: space-between;
+  padding-inline: 12px;
+  border: 1px solid var(--border);
+}
+
+.modelLabel,
+.providerIcon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.modelLabel {
+  min-width: 0;
+  gap: inherit;
+}
+
+.providerIcon {
+  flex: none;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.effortLabel {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.modelPopup,
+.reasoningPopup {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-popover);
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: var(--shadow-overlay);
+  transform-origin: var(--transform-origin);
+  transition: opacity 150ms ease-out, transform 150ms ease-out;
+}
+
+.modelPopup[data-starting-style],
+.modelPopup[data-ending-style],
+.reasoningPopup[data-starting-style],
+.reasoningPopup[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modelPopup,
+  .reasoningPopup {
+    transition: none;
+  }
+}
+
+.modelPopup {
+  display: flex;
+  flex-direction: column;
+  width: min(280px, calc(100vw - 16px));
+  max-height: min(360px, var(--available-height));
+  outline: none;
+}
+
+.modelPopup [data-slot="command-input-wrapper"] {
+  flex-shrink: 0;
+  height: 38px;
+  margin: 0;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.modelGroup + .modelGroup {
+  border-top: 1px solid var(--border);
+  margin-top: 2px;
+  padding-top: 2px;
+}
+
+.modelProviderTrigger,
+.modelItem,
+.reasoningItem {
+  font-size: 13px;
+}
+
+.modelProviderTrigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-weight: 700;
+  text-align: start;
+  cursor: pointer;
+}
+
+.modelProviderTrigger:hover {
+  background: var(--bg-hover);
+}
+
+.modelProviderTrigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.providerChevron {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.modelProviderPanel [cmdk-group-heading] {
+  display: none;
+}
+
+.modelItem,
+.reasoningItem {
+  min-height: 32px;
+  color: var(--text);
+  cursor: pointer;
+  font-weight: 400;
+}
+
+.modelItem {
+  gap: 12px;
+  padding: 6px 8px;
+}
+
+.modelProviderPanel .modelItem {
+  padding-inline-start: 28px;
+}
+
+.modelItem[data-selected="true"],
+.reasoningItem[data-highlighted],
+.reasoningItem:focus {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.reasoningPopup {
+  width: 180px;
+  max-width: calc(100vw - 16px);
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.reasoningItem {
+  padding: 6px 8px;
+}
+
+.modelItem[data-current="true"],
+.reasoningItem[data-checked] {
+  background: var(--bg-selected);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.reasoningItem [data-slot="dropdown-menu-radio-item-indicator"] {
+  display: none;
+}
+
+.level {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
+  color: inherit;
+  line-height: 20px;
+}
+
+.originalLevel {
+  color: inherit;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+@media (max-width: 640px) {
+  .modelTrigger {
+    max-width: 148px;
+  }
+
+  .trigger {
+    gap: 5px;
+    padding-inline: 8px;
+  }
+
+  .effortLabel {
+    display: none;
+  }
+}

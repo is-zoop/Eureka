@@ -1,4 +1,165 @@
-/* Scoped styles for the conversation history drawer. */
+/* Scoped styles for the Mercury Ribbon Spine minimap and history drawer. */
+.rail {
+  width: 32px;
+  flex-shrink: 0;
+  position: relative;
+  cursor: pointer;
+  user-select: none;
+  background: transparent;
+  overflow: visible;
+}
+
+.spine {
+  position: absolute;
+  right: 13px;
+  width: 1px;
+  background: rgba(15, 23, 42, 0.13);
+  pointer-events: none;
+  z-index: 0;
+}
+
+:global(html.dark) .spine {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.mercury {
+  position: absolute;
+  right: 12px;
+  width: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    180deg,
+    rgba(15, 23, 42, 0.24) 0%,
+    #0f172a 24%,
+    #334155 50%,
+    #0f172a 76%,
+    rgba(15, 23, 42, 0.24) 100%
+  );
+  box-shadow: 0 0 8px rgba(15, 23, 42, 0.16);
+  pointer-events: none;
+  z-index: 3;
+  transition: top 280ms cubic-bezier(0.22, 1.15, 0.36, 1), height 220ms ease, opacity 160ms ease;
+}
+
+:global(html.dark) .mercury {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.2) 0%,
+    #e5e7eb 24%,
+    #ffffff 50%,
+    #e5e7eb 76%,
+    rgba(255, 255, 255, 0.2) 100%
+  );
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.26);
+}
+
+.segment {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.segmentTrigger {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 0 12px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.segmentTrigger:focus-visible {
+  outline: none;
+}
+
+.segmentTrigger:focus-visible .hoverBar {
+  opacity: 1;
+  background: var(--accent);
+}
+
+.beatTick {
+  position: absolute;
+  top: 0;
+  right: 10px;
+  width: 7px;
+  height: 1px;
+  background: rgba(15, 23, 42, 0.10);
+  pointer-events: none;
+}
+
+:global(html.dark) .beatTick {
+  background: rgba(255, 255, 255, 0.10);
+}
+
+.hoverBar {
+  width: 3px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.32);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease, background-color 140ms ease;
+}
+
+:global(html.dark) .hoverBar {
+  background: rgba(255, 255, 255, 0.36);
+}
+
+.segmentTrigger:hover .hoverBar,
+.segment[data-hovered="true"] .hoverBar {
+  opacity: 1;
+}
+
+.segment[data-minimap-node-active] .hoverBar {
+  opacity: 0;
+}
+
+.whisper {
+  position: absolute;
+  right: calc(100% + 4px);
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 210px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-overlay);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateY(-50%);
+  transition: top 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+}
+
+.whisperIndex {
+  flex-shrink: 0;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.whisperText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .preview {
   position: absolute;
   top: 0;
@@ -135,4 +296,6 @@
 .paragraph:focus-visible,
 .assistantJump:focus-visible { outline: 2px solid var(--text-muted); outline-offset: 2px; }
 
-@media (prefers-reduced-motion: reduce) { .turn { transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .mercury, .hoverBar, .whisper, .turn { transition: none; }
+}

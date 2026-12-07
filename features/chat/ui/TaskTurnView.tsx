@@ -1,8 +1,10 @@
 "use client";
 import { GeneratedImageResult, generatedImageId } from "./GeneratedImageResult";
 
-import { useEffect, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useId, useState, type ReactNode, type Ref } from "react";
+import { ListTreeIcon } from "lucide-react";
 import { useI18n } from "@/hooks/useI18n";
+import { copyText } from "@/lib/clipboard";
 import type { ToolResultMessage } from "@/lib/types";
 import type { TaskPhase, TaskTurnStatus, TaskTurnView as TaskTurnData } from "@/features/chat/shared/task-phases";
 import { ProcessBlockView } from "./MessageView";
@@ -10,6 +12,8 @@ import { AgentActivityIndicator } from "./AgentActivity";
 import type { AgentPhase } from "@/features/chat/client/useAgentSession";
 import { Collapse } from "../../../components/content/Collapse";
 import { TaskProcessList } from "./TaskProcessList";
+import { CopyFeedbackIcon } from "@/features/workspace/ui/CopyFeedbackIcon";
+import { LabelTooltip } from "@/features/workspace/ui/LabelTooltip";
 
 export function phaseExpanded(status: TaskTurnStatus, choice?: { status: TaskTurnStatus; expanded: boolean }): boolean {
   return choice?.status === status ? choice.expanded : status !== "completed";
@@ -24,7 +28,24 @@ function PhaseArrow({ expanded }: { expanded: boolean }) {
   </span></span>;
 }
 
-export function TaskTurnView({ turn, toolResults, runningToolIds, agentPhase, cwd, onOpenFile, sessionId, modelNames, phaseRef, renderExtras, turnId, continuation = false, archived = false }: {
+function SubagentCopyReply({ text }: { text: string }) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const label = t(copied ? "i18n.copied" : "i18n.copyMessage");
+  return <LabelTooltip content={label}>
+    <button type="button" className="subagent-reply-action" aria-label={label}
+      onClick={() => void copyText(text).then(() => setCopied(true), () => setCopied(false))}>
+      <CopyFeedbackIcon copied={copied} size={14} />
+    </button>
+  </LabelTooltip>;
+}
+
+export function TaskTurnView({ turn, toolResults, runningToolIds, agentPhase, cwd, onOpenFile, sessionId, modelNames, phaseRef, renderExtras, turnId, continuation = false, archived = false, subagentReply }: {
   turn: TaskTurnData;
   toolResults: Map<string, ToolResultMessage>;
   runningToolIds?: ReadonlySet<string>;
@@ -38,10 +59,12 @@ export function TaskTurnView({ turn, toolResults, runningToolIds, agentPhase, cw
   turnId?: string;
   continuation?: boolean;
   archived?: boolean;
+  subagentReply?: { content?: ReactNode; text?: string; metadata?: ReactNode };
 }) {
   const { t } = useI18n();
   const [outerChoice, setOuterChoice] = useState<{ status: TaskTurnStatus; expanded: boolean }>();
   const [choices, setChoices] = useState<Record<string, { status: TaskTurnStatus; expanded: boolean }>>({});
+  const processId = useId();
   const statusSignature = turn.phases.map((phase) => phase.id + ":" + phase.status).join("|");
   useEffect(() => {
     setChoices((current) => Object.fromEntries(Object.entries(current).filter(([id, choice]) => turn.phases.some((phase) => phase.id === id && phase.status === choice.status))));
@@ -52,7 +75,7 @@ export function TaskTurnView({ turn, toolResults, runningToolIds, agentPhase, cw
   const completed = turn.status === "completed" || (continuation && turn.status === "incomplete");
   const foldable = completed || archived;
   const outerStatus = foldable ? "completed" : turn.status;
-  const outerExpanded = !foldable || phaseExpanded(outerStatus, outerChoice);
+  const outerExpanded = subagentReply ? outerChoice?.expanded === true : !foldable || phaseExpanded(outerStatus, outerChoice);
   const toolCallCount = turn.phases.reduce((count, phase) => count + phase.toolCallCount, 0);
   const common = { toolResults, runningToolIds, cwd, onOpenFile, sessionId, modelNames };
   const imageIds = [...new Set(turn.phases.flatMap(phase => [...phase.summary, ...phase.items]).flatMap(ref => {
@@ -62,18 +85,12 @@ export function TaskTurnView({ turn, toolResults, runningToolIds, agentPhase, cw
     return id ? [id] : [];
   }))];
 
-  return <div className="task-turn-view" data-status={turn.status} data-turn-id={turnId}>
-    {foldable && turn.phases.length > 0 && <button type="button" className="task-phase-toggle" aria-expanded={outerExpanded}
-      onClick={() => setOuterChoice({ status: outerStatus, expanded: !outerExpanded })}>
-      <PhaseArrow expanded={outerExpanded} />
-      <span className="task-phase-heading">
-        <span>{t("chat.processDetails")}</span>
-        <span className="task-phase-count">· {t("taskPhase.stageCount", { count: turn.phases.length })}</span>
-        {toolCallCount > 0 && <span className="task-phase-count">· {t("taskPhase.toolCount", { count: toolCallCount })}</span>}
-      </span>
-    </button>}
-    {!completed && turn.status !== "running" && <p className="task-turn-status" role={turn.status === "failed" ? "alert" : "status"}>{t("taskPhase." + turn.status)}</p>}
-    <Collapse open={outerExpanded}>{() => turn.phases.map((phase, phaseIndex) => {
+  const status = !completed && turn.status !== "running" && <p className="task-turn-status" role={turn.status === "failed" ? "alert" : "status"}>{t("taskPhase." + turn.status)}</p>;
+  const toggleProcess = () => setOuterChoice({ status: outerStatus, expanded: !outerExpanded });
+  const hasProcess = subagentReply
+    ? turn.phases.some(phase => phase.summary.length > 0 || phase.items.length > 0)
+    : turn.phases.length > 0;
+  const renderPhases = () => turn.phases.map((phase, phaseIndex) => {
       const expanded = phaseExpanded(phase.status, choices[phase.id]);
       const running = phase.status === "running";
       const waiting = running && phaseIndex === turn.phases.length - 1 && (agentPhase?.kind === "waiting_model" || agentPhase?.kind === "waiting_user");
@@ -98,7 +115,41 @@ export function TaskTurnView({ turn, toolResults, runningToolIds, agentPhase, cw
           {renderExtras?.(phase)}
         </div>}</Collapse>
       </div>;
-    })}</Collapse>
+    });
+
+  return <div className={subagentReply ? "task-turn-view subagent-turn-process" : "task-turn-view"} data-status={turn.status} data-turn-id={turnId}>
+    {subagentReply ? <>
+      <div className="subagent-reply-line" data-has-content={Boolean(subagentReply.content || status)}>
+        {(subagentReply.content || status) && <div className="subagent-reply-message">{subagentReply.content || status}</div>}
+        {(hasProcess || subagentReply.text) && <div className="subagent-reply-actions">
+          {hasProcess && <LabelTooltip content={t("chat.processDetails")}>
+            <button type="button" className="subagent-reply-action" aria-label={t("chat.processDetails")}
+              aria-expanded={outerExpanded} aria-controls={processId} onClick={toggleProcess}>
+              <ListTreeIcon size={14} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </LabelTooltip>}
+          {subagentReply.text && <SubagentCopyReply text={subagentReply.text} />}
+        </div>}
+      </div>
+      {subagentReply.content && status}
+      {hasProcess && <div id={processId} className="subagent-reply-process-content">
+        <Collapse open={outerExpanded}>{() => <div className="subagent-reply-phases">
+          {renderPhases()}
+          {subagentReply.metadata}
+        </div>}</Collapse>
+      </div>}
+    </> : <>
+      {foldable && hasProcess && <button type="button" className="task-phase-toggle" aria-expanded={outerExpanded} onClick={toggleProcess}>
+        <PhaseArrow expanded={outerExpanded} />
+        <span className="task-phase-heading">
+          <span>{t("chat.processDetails")}</span>
+          <span className="task-phase-count">· {t("taskPhase.stageCount", { count: turn.phases.length })}</span>
+          {toolCallCount > 0 && <span className="task-phase-count">· {t("taskPhase.toolCount", { count: toolCallCount })}</span>}
+        </span>
+      </button>}
+      {status}
+      <Collapse open={outerExpanded}>{renderPhases}</Collapse>
+    </>}
     {imageIds.map(id => <GeneratedImageResult key={id} id={id}/>)}
   </div>;
 }

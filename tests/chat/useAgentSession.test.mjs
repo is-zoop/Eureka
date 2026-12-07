@@ -72,7 +72,7 @@ test("keeps the session event stream open through the idle grace window", () => 
   assert.match(promptDoneSource, /scheduleEventStreamClose\(sid\)/);
   assert.match(sendSource, /const definitivelyRejected = !promptRequestStarted/);
   assert.match(sendSource, /if \(!definitivelyRejected && sentSessionId\) \{[\s\S]*?waitForPromptSettlement/);
-  assert.match(sendSource, /restoreSubmission\(message, images, (?:references, )?composerDraftKey(?:, selectedPlugins)?\);[\s\S]*?if \(sentSessionId\) \{[\s\S]*?reconcileAgentState\(sentSessionId\);[\s\S]*?return;[\s\S]*?\}[\s\S]*?closeEvents\(\)/);
+  assert.match(sendSource, /restoreSubmission\(message, images, (?:references, )?composerDraftKey(?:, selectedPlugins)?\);[\s\S]*?if \(sentSessionId\) \{[\s\S]*?reconcileAgentState\(sentSessionId\);[\s\S]*?return false;[\s\S]*?\}[\s\S]*?closeEvents\(\)/);
   assert.doesNotMatch(
     sendSource,
     /rpcPromptPendingRef\.current = false;\s*agentRunningRef\.current = false;\s*closeEvents\(\)/,
@@ -89,6 +89,17 @@ test("a rejected submission preserves a different run reported by the server", (
   assert.match(reconcileSource, /if \(busy\) \{[\s\S]*?sdkAgentActiveRef\.current = Boolean\(state\.isStreaming\)/);
   assert.match(reconcileSource, /rpcPromptPendingRef\.current = Boolean\(state\.isPromptRunning\)/);
   assert.match(reconcileSource, /if \(!agentRunningRef\.current\) return;[\s\S]*?finishPromptWithoutStream/);
+});
+
+test("idle reads cannot settle a prompt still submitting or overwrite a newer active stage", () => {
+  const finish = source.slice(source.indexOf("  const finishPromptWithoutStream"), source.indexOf("  const waitForPromptSettlement"));
+  const reconcile = source.slice(source.indexOf("  const reconcileAgentState"), source.indexOf("  // Recovery net for missed SSE events"));
+  assert.match(reconcile, /if \(submittingPromptRunIdRef\.current === runId\) return;[\s\S]*?await fetch/);
+  assert.match(reconcile, /if \(activityVersion !== agentActivityVersionRef\.current\) return;/);
+  assert.match(finish, /agentActivityVersionRef\.current === activityVersion/);
+  assert.match(finish, /await loadSession\(sid, false, false, false, false, isExpected\)/);
+  assert.match(finish, /finally \{\s*if \(!isExpected\(\)\) return;/);
+  assert.match(source, /case "agent_start":\s*agentActivityVersionRef\.current\+\+/);
 });
 
 test("opening System lazily starts a dormant session without sending a prompt", () => {
@@ -129,9 +140,10 @@ test("new-session promotion rekeys drafts before publishing the real session", (
   assert.match(promoteSource, /input\.rekeyDraft\(provisionalDraftKey, sid\)/);
   assert.ok(
     promoteSource.indexOf("input.rekeyDraft(provisionalDraftKey, sid)")
-      < promoteSource.indexOf("onSessionCreated?.({"),
+      < promoteSource.indexOf("onSessionCreated?.("),
   );
-  assert.match(promoteSource, /}, provisionalDraftKey, generateTitle\)/);
+  assert.match(promoteSource, /onSessionCreated\?\.\(subagentSession \?\? \{/);
+  assert.match(promoteSource, /}, provisionalDraftKey, !subagentSession && generateTitle\)/);
   assert.match(chatWindowSource, /draftKey=\{session\?\.id \?\? newSessionDraftKey \?\? undefined\}/);
 });
 
@@ -151,7 +163,7 @@ test("fresh sessions restore the preferred tool preset without overriding existi
 
   assert.match(
     preferenceSource,
-    /useLayoutEffect\(\(\) => \{\s*if \(!isNew \|\| sessionIdRef\.current\) return;\s*setToolPresetState\(getPreferredToolPreset\(\)\)/,
+    /useLayoutEffect\(\(\) => \{\s*if \(!isNew \|\| isSubagentChat \|\| sessionIdRef\.current\) return;\s*setToolPresetState\(getPreferredToolPreset\(\)\)/,
   );
   assert.doesNotMatch(changeSource, /setPreferredToolPreset/);
   assert.match(changeSource, /sendAgentCommand\(sid, \{ type: "set_tools", toolNames \}\)/);
@@ -225,7 +237,7 @@ test("stale fresh-session completion cannot replace the active composer", () => 
   );
 });
 
-test("abandoned fresh-session drafts are cleared and cannot be recreated by late rejection", () => {
+test("abandoned fresh-session drafts are cleared, while a subagent draft can be reopened", () => {
   const restoreSource = source.slice(
     source.indexOf("  const restoreSubmission = useCallback"),
     source.indexOf("  const sessionStats = useMemo"),
@@ -235,8 +247,8 @@ test("abandoned fresh-session drafts are cleared and cannot be recreated by late
     source.indexOf("  useEffect(() => {\n    onSystemPromptChange"),
   );
 
-  assert.match(restoreSource, /!sessionHookMountedRef\.current[\s\S]*?!newSessionPromotedRef\.current/);
-  assert.match(mountSource, /const abandonedDraftKey = isNew \? newSessionDraftKey : null/);
+  assert.match(restoreSource, /!sessionHookMountedRef\.current[\s\S]*?!newSessionPromotedRef\.current[\s\S]*?!subagentTarget/);
+  assert.match(mountSource, /const abandonedDraftKey = isNew && !subagentTarget \? newSessionDraftKey : null/);
   assert.match(mountSource, /clearDraft\(abandonedDraftKey\)/);
 });
 

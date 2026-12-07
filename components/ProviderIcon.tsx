@@ -1,6 +1,7 @@
 "use client";
 
 import type { ComponentType, CSSProperties } from "react";
+import Image from "next/image";
 // Color icons (have their own fill colors — no background needed)
 import AnthropicIcon from "@lobehub/icons/es/Anthropic/components/Mono";
 import OpenAIIcon from "@lobehub/icons/es/OpenAI/components/Mono";
@@ -92,7 +93,10 @@ const PROVIDER_ICONS: Record<string, { Icon: IconComponent; hasColor: boolean }>
 // ── Provider icon ─────────────────────────────────────────────────────────────
 
 export function ProviderIcon({ id, size }: { id: string; size: number }) {
-  const pi = PROVIDER_ICONS[id];
+  if (id === "workbuddy" || id === "workbuddy-global") {
+    return <Image src="/icons/workbuddy-color.svg" alt="" width={size} height={size} className="shrink-0" unoptimized />;
+  }
+  const pi = Object.hasOwn(PROVIDER_ICONS, id) ? PROVIDER_ICONS[id] : undefined;
   if (!pi) {
     const label = id
       .split(/[-_]/)

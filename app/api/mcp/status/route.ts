@@ -54,12 +54,14 @@ export async function POST(request: Request) {
   if (typeof body?.sessionId !== "string" || typeof body.name !== "string" || typeof body.enabled !== "boolean") {
     return NextResponse.json({ error: "Invalid MCP preference" }, { status: 400 });
   }
-  const session = peekRpcSession(body.sessionId);
-  if (!session || readSessionArchives().has(body.sessionId) || session.isRunning()) {
+  try { await authorizeCreationSessionId(body.sessionId); }
+  catch { return NextResponse.json({ error: "Access denied" }, { status: 403 }); }
+  if (readSessionArchives().has(body.sessionId) || peekRpcSession(body.sessionId)?.isRunning()) {
     return NextResponse.json({ error: "MCP session is unavailable or busy" }, { status: 409 });
   }
   try {
-    return NextResponse.json(await session.send({ type: "set_session_mcp", name: body.name, enabled: body.enabled }));
+    const { sendSessionMcpCommand } = await import("@/server/agent/rpc-manager");
+    return NextResponse.json(await sendSessionMcpCommand(body.sessionId, body.name, body.enabled));
   } catch {
     return NextResponse.json({ error: "Unable to change MCP session preference" }, { status: 409 });
   }

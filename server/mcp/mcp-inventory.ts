@@ -40,12 +40,16 @@ async function readPreferences(path: string, sessionId: string) {
 export async function listConfiguredMcpServers(cwd: string, preferences: ReadonlyMap<string, boolean> = new Map()): Promise<McpConfiguredServer[]> {
   const projectTrusted = getProjectTrustStatus(cwd, getAgentDir()).trusted;
   const configured = loadNativeMcpConfig(cwd, projectTrusted).servers;
-  const servers = new Map(configured.map(({ name, config }) => [
+  const servers = new Map<string, McpConfiguredServer>(configured.map(({ name, config }) => [
     mcpServerKey(name), { name, label: name, enabled: preferences.get(name) ?? (config.enabled !== false) },
   ]));
   for (const server of await listConfiguredHazeMcpServers(cwd, projectTrusted)) {
     const key = mcpServerKey(server.name);
-    if (!servers.has(key)) servers.set(key, { ...server, enabled: server.enabled && preferences.get(server.name) !== false });
+    if (!servers.has(key)) servers.set(key, {
+      ...server,
+      enabled: server.enabled && preferences.get(server.name) !== false,
+      ...(!server.enabled ? { sessionLocked: true } : {}),
+    });
   }
   return [...servers.values()];
 }

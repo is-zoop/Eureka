@@ -16,11 +16,15 @@ import { isRecordReplayCommand, RECORD_REPLAY_COMMAND } from "@/features/browser
 
 
 import React, { useRef, useState, useCallback, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, KeyboardEvent } from "react";
-import { Popover } from "@base-ui/react/popover";
-import { ChevronDownIcon } from "lucide-react";
+import { compareModelOptions, ModelPicker, ReasoningPicker, type ModelOption } from "@/components/ModelPickers";
 import selectorStyles from "./ComposerSelectors.module.css";
 import paletteStyles from "./CommandPalette.module.css";
 import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/features/chat/client/useAgentSession";
+import type { SubagentSummary } from "@/features/subagents/shared/subagent";
+import { MAX_DELEGATED_SUBAGENTS } from "@/features/subagents/shared/subagent-delegation";
+import { subagentDirectory } from "@/features/subagents/client/subagent-directory";
+import { CommandRequestCache } from "@/features/chat/shared/command-request-cache";
+import { useCommandDirectory } from "@/features/chat/client/use-command-directory";
 import type { SkillsResponse } from "@/lib/api-types";
 import type { TextContent, UserMessage } from "@/lib/types";
 import {
@@ -51,15 +55,6 @@ import { useI18n } from "@/hooks/useI18n";
 import type { ToolPreset } from "@/features/chat/shared/tool-presets";
 import type { EurekaPlanState } from "@/features/chat/shared/plan-mode";
 import {
-  DropdownMenu,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
   Command,
   CommandEmpty,
   CommandGroup,
@@ -73,21 +68,17 @@ import { Button } from "@/components/ui/button";
 import { PlanTaskRows } from "./PlanTaskRows";
 import { ImagePreview } from "../../../components/content/ImagePreview";
 
+export { filterModelOptions } from "@/components/ModelPickers";
+
 export interface AttachedImage {
   data: string;   // base64, no prefix
   mimeType: string;
   previewUrl: string; // object URL for display
 }
 
-interface ModelOption {
-  provider: string;
-  modelId: string;
-  name: string;
-}
-
 interface Props {
   contextControl?: React.ReactNode;
-  onSend: (message: string, images?: AttachedImage[], references?: ChatDraftReference[], selectedPlugins?: SelectedPlugin[]) => void;
+  onSend: (message: string, images?: AttachedImage[], references?: ChatDraftReference[], selectedPlugins?: SelectedPlugin[], delegateSubagents?: SubagentSummary[] | SubagentSummary | string) => void | Promise<boolean | undefined>;
   onAbort: () => void;
   onSteer?: (message: string, images?: AttachedImage[], references?: ChatDraftReference[], selectedPlugins?: SelectedPlugin[]) => void;
   onFollowUp?: (message: string, images?: AttachedImage[], references?: ChatDraftReference[], selectedPlugins?: SelectedPlugin[]) => void;
@@ -131,7 +122,11 @@ interface Props {
   slashCommands?: SlashCommandInfo[];
   slashCommandsLoading?: boolean;
   onLoadSlashCommands?: () => Promise<SlashCommandInfo[]> | SlashCommandInfo[];
+  commandDirectoryKey?: string;
+  commandPreloadActive?: boolean;
   onBuiltinCommand?: (message: string) => Promise<BuiltinSlashCommandResult>;
+  enableSubagentDelegation?: boolean;
+  subagentChat?: boolean;
   onAudioUnlock?: () => void;
   draftKey?: string;
   /** Session working directory — enables the @ file autocomplete menu */
@@ -153,8 +148,12 @@ export interface ChatInputHandle {
 }
 
 const COMPOSITION_END_ENTER_GRACE_MS = 100;
-const MODEL_OPTION_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const COMMAND_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const ANCHORED_MENU_GAP = 8;
+type ComposerPluginDirectory = { plugins: ComposerPlugin[]; source?: string; subject?: string | null };
+const pluginDirectory = new CommandRequestCache<ComposerPluginDirectory>(30_000, 32);
+const skillDirectory = new CommandRequestCache<Partial<SkillsResponse>>(30_000, 16);
+const signedOutPlugins: ComposerPluginDirectory = { plugins: [], subject: null };
 
 export function getUpwardMenuMaxHeight(menuBottom: number, visibleTop: number, gap = ANCHORED_MENU_GAP): number {
   return Math.max(0, Math.floor(menuBottom - visibleTop - gap));
@@ -173,29 +172,6 @@ function getVisibleTopBoundary(element: HTMLElement): number {
   return visibleTop;
 }
 
-function compareModelOptions(a: ModelOption, b: ModelOption): number {
-  return MODEL_OPTION_COLLATOR.compare(a.name || a.modelId, b.name || b.modelId)
-    || MODEL_OPTION_COLLATOR.compare(a.provider, b.provider)
-    || MODEL_OPTION_COLLATOR.compare(a.modelId, b.modelId);
-}
-
-export function filterModelOptions(options: ModelOption[], query: string): ModelOption[] {
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  if (!normalizedQuery) return options;
-
-  return options.filter((option) => (
-    `${option.name} ${option.modelId}`
-      .toLocaleLowerCase()
-      .includes(normalizedQuery)
-  ));
-}
-
-const THINKING_LEVELS = ["auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-const THINKING_LEVEL_DESC_KEYS: Record<typeof THINKING_LEVELS[number], string> = {
-  auto: "chat.thinkingUseDefault", off: "chat.thinkingOff", minimal: "chat.thinkingMinimal", low: "chat.thinkingLow",
-  medium: "chat.thinkingMedium", high: "chat.thinkingHigh", xhigh: "chat.thinkingXhigh", max: "chat.thinkingMax",
-};
-
 function formatTokenCount(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
   if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
@@ -204,12 +180,9 @@ function formatTokenCount(tokens: number): string {
 
 export { SlashCommandPaletteIcon } from "./CommandChip";
 
-const SLASH_SOURCES: SlashCommandSource[] = ["builtin", "extension", "prompt", "skill", "plugin"];
-
 const HIDDEN_EXTENSION_COMMANDS = new Set(["mcp", "mcp-auth", "pi-mcp"]);
 
-const COMMAND_PALETTE_SOURCES = ["builtin", "plugin", "extension", "skill"] as const;
-type CommandPaletteSource = typeof COMMAND_PALETTE_SOURCES[number];
+const COMMAND_PALETTE_SOURCES = ["subagent", "builtin", "plugin", "extension", "skill"] as const;
 
 const SLASH_SOURCE_GROUP_LABEL_KEYS: Record<SlashCommandSource, string> = {
   plugin: "chat.plugins",
@@ -217,6 +190,7 @@ const SLASH_SOURCE_GROUP_LABEL_KEYS: Record<SlashCommandSource, string> = {
   extension: "chat.extensions",
   prompt: "chat.prompts",
   skill: "chat.skills",
+  subagent: "subagents.commandGroup",
 };
 
 const SLASH_SOURCE_ORDER: Record<SlashCommandSource, number> = {
@@ -225,7 +199,17 @@ const SLASH_SOURCE_ORDER: Record<SlashCommandSource, number> = {
   extension: 1,
   prompt: 2,
   skill: 3,
+  subagent: 1,
 };
+
+function matchesSubagentGroup(query: string, t: (key: string) => string) {
+  const compact = query.trim().toLowerCase().replace(/\s+/g, "");
+  return ["subagent", "subagents", "子代理", "子agent", t("subagents.commandGroup").toLowerCase()].some(label => label.startsWith(compact));
+}
+
+function paletteItemKey(command: SlashCommandPaletteItem) {
+  return `${command.source}:${command.source === "subagent" ? command.subagent.id : command.name}`;
+}
 
 function slashMatchRank(command: SlashCommandPaletteItem, query: string, t: (key: string) => string): number {
   const name = command.name.toLowerCase();
@@ -251,6 +235,7 @@ export function filterSlashCommands(
   return commands
     .filter((command) => {
       if (!normalizedQuery) return true;
+      if (command.source === "subagent" && matchesSubagentGroup(normalizedQuery, t)) return true;
       const name = command.name.toLowerCase();
       const description = getSlashDescription(command, t).toLowerCase();
       return name.includes(normalizedQuery) || description.includes(normalizedQuery) || getSlashLabel(command, t).toLowerCase().includes(normalizedQuery);
@@ -264,7 +249,7 @@ export function filterSlashCommands(
       return rankDelta
         || SLASH_SOURCE_ORDER[a.source] - SLASH_SOURCE_ORDER[b.source]
         || recordingPriority
-        || MODEL_OPTION_COLLATOR.compare(a.name, b.name);
+        || COMMAND_COLLATOR.compare(a.name, b.name);
     });
 }
 
@@ -458,8 +443,8 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   planMode, onPlanModeChange, onCancelPlan, onOpenPlanReview, automationMode, automationPrompt, onAutomationModeChange, onAutomationRetry, browserRecordingAvailable,
   thinkingLevel, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
   retryInfo, queuedMessages, inputHistory = [], onRecallQueue,
-  slashCommands, slashCommandsLoading, onLoadSlashCommands,
-  onBuiltinCommand,
+  slashCommands, slashCommandsLoading, onLoadSlashCommands, commandDirectoryKey, commandPreloadActive = true,
+  onBuiltinCommand, enableSubagentDelegation, subagentChat,
   onAudioUnlock,
   onPromptWithStreamingBehavior,
   draftKey,
@@ -471,6 +456,11 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   const { fontSize } = useFontSize();
   const { isDark } = useTheme();
   const [value, setValue] = useState(() => (draftKey ? getDraft(draftKey)?.value ?? "" : ""));
+  const [subagentSelection, setSubagentSelection] = useState<{ bots: SubagentSummary[]; draftKey: typeof draftKey }>();
+  const selectedSubagents = React.useMemo(() => (
+    enableSubagentDelegation && !automationMode?.enabled && !planMode?.planModeActive
+      && subagentSelection && subagentSelection.draftKey === draftKey ? subagentSelection.bots : []
+  ), [enableSubagentDelegation, automationMode?.enabled, planMode?.planModeActive, subagentSelection, draftKey]);
   const composerCommandNames = React.useMemo(() => [...BUILTIN_SLASH_COMMANDS, ...(slashCommands ?? [])].map((command) => command.name), [slashCommands]);
   const composerCommand = parseComposerCommand(value, composerCommandNames);
   const composerPrefix = composerCommand?.prefix ?? "";
@@ -478,10 +468,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   const composerCommandName = composerCommand?.name;
   const hasComposerCommand = composerCommand !== null;
   const builtInComposerCommand = BUILTIN_SLASH_COMMANDS.find((command) => command.name === composerCommandName);
-  const hasBuiltInCommand = builtInComposerCommand !== undefined;
-  const textareaMinHeight = hasBuiltInCommand ? 30 : isMobile ? 52 : 56;
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
-  const [modelFilter, setModelFilter] = useState("");
   const [thinkingDropdownOpen, setThinkingDropdownOpen] = useState(false);
   const [controlsMenuOpen, setControlsMenuOpen] = useState(false);
   const [pendingStreamingSubmission, setPendingStreamingSubmission] = useState<{ message: string; images: AttachedImage[]; references: ChatDraftReference[]; selectedPlugins?: SelectedPlugin[] } | null>(null);
@@ -500,11 +487,10 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   const nativeDropTarget = useRef<HTMLDivElement>(null);
   const [nativeFileDrag, setNativeFileDrag] = useState(false);
   const [selectedPlugins, setSelectedPlugins] = useState<SelectedPlugin[]>(() => draftKey ? getDraft(draftKey)?.selectedPlugins ?? [] : []);
+  const textareaMinHeight = (hasComposerCommand || selectedSubagents.length > 0 || selectedPlugins.length > 0) ? 30 : isMobile ? 52 : 56;
   const selectedPluginsRef = useRef(selectedPlugins);
   const removedPluginSelectionsRef = useRef(new Map<string, Set<string>>());
   selectedPluginsRef.current = selectedPlugins;
-  const [composerPlugins, setComposerPlugins] = useState<ComposerPlugin[]>([]);
-  const [composerPluginsReady, setComposerPluginsReady] = useState(false);
   const trimmedValue = value.trimStart();
   const bashMode = attachedImages.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
@@ -521,14 +507,6 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   const [fileIndex, setFileIndex] = useState<{ cwd: string; entries: FileIndexEntry[]; truncated: boolean } | null>(null);
   const [fileIndexLoading, setFileIndexLoading] = useState(false);
   const [atServerResult, setAtServerResult] = useState<{ cwd: string; query: string; matches: FileIndexEntry[] } | null>(null);
-  const [skillDormancyState, setSkillDormancyState] = useState<{
-    cwd: string;
-    values: Record<string, boolean>;
-    skills?: SkillsResponse["skills"];
-  } | null>(null);
-  const skillDormancy = cwd && skillDormancyState?.cwd === cwd
-    ? skillDormancyState.values
-    : {};
 
   useEffect(() => {
     if (isStreaming) return;
@@ -545,7 +523,6 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   }, [isStreaming, deferredModel, deferredThinkingLevel, onModelChange, onThinkingLevelChange]);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const commandChipRef = useRef<HTMLSpanElement>(null);
   const controlsMenuRef = useRef<HTMLDivElement>(null);
   const addMenuAnchorRef = useRef<HTMLDivElement>(null);
   const addMenuRef = useRef<HTMLDivElement>(null);
@@ -981,10 +958,11 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
     });
   }, []);
 
-  const clearInput = useCallback(() => {
+  const clearInput = useCallback((preserveSubagent = false) => {
     const retained = retainedPluginSelection(selectedPluginsRef.current);
     valueRef.current = "";
     setValue("");
+    if (!preserveSubagent) setSubagentSelection(undefined);
     setAtQuery(null);
     setHistoryMenuOpen(false);
     for (const key of new Set([draftKey, draftKeyRef.current])) if (key) setDraft(key, { value: "", images: [], selectedPlugins: retained });
@@ -1078,6 +1056,20 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
     if (!msg && !attachedImages.length && !references.length) return;
     if (isStreaming || inputLocked || attachmentJobsRef.current || automationMode?.enabled && (!automationMode.ready || automationMode.changing || automationMode.error)) return;
     onAudioUnlock?.();
+    if (selectedSubagents.length > 0) {
+      if (!msg || /^[!/]/.test(msg) || attachedImages.length || references.length) {
+        setAttachmentError(t("subagents.delegationTextOnly"));
+        return;
+      }
+      const chosenSubagents = selectedSubagents;
+      const chosenDraftKey = draftKey;
+      clearInput();
+      const accepted = await onSend(msg, undefined, undefined, undefined, chosenSubagents);
+      if (accepted === false) {
+        setSubagentSelection(current => current ?? { bots: chosenSubagents, draftKey: chosenDraftKey });
+      }
+      return;
+    }
     if (msg.startsWith("/") && !isRecordReplayCommand(msg) && onBuiltinCommand && (!attachedImages.length && !references.length || /^\/(?:automation|自动化)(?:\s|$)/.test(msg))) {
       const result = await onBuiltinCommand(msg);
       if (result.handled) {
@@ -1091,69 +1083,57 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
     }
     clearInput();
     onSend(msg, attachedImages.length ? attachedImages : undefined, references, selectedPlugins);
-  }, [value, attachedImages, references, selectedPlugins, isStreaming, inputLocked, automationMode, onBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+  }, [value, attachedImages, references, selectedPlugins, selectedSubagents, draftKey, isStreaming, inputLocked, automationMode, onBuiltinCommand, onSend, clearInput, onAudioUnlock, t]);
 
   const slashQuery = value.startsWith("/") && !/\s/.test(value.slice(1))
     ? value.slice(1).toLowerCase()
     : null;
 
   const commandPaletteOpen = addMenuOpen || (slashMenuOpen && slashQuery !== null);
+  const canOpenSubagent = Boolean(enableSubagentDelegation && cwd && !isStreaming && !inputLocked && !automationMode?.enabled && !planMode?.planModeActive);
+  const directoryParams = cwd && !subagentChat ? new URLSearchParams({ cwd }) : null;
+  const skillsUrl = directoryParams ? `/api/skills?${directoryParams}&metadataOnly=1` : null;
+  if (sessionId) directoryParams?.set("sessionId", sessionId);
+  const pluginsUrl = directoryParams ? `/api/organization-extensions/composer?${directoryParams}` : null;
+  const { data: pluginCatalog } = useCommandDirectory(pluginDirectory, pluginsUrl, commandPreloadActive, commandPaletteOpen, commandDirectoryKey, signedOutPlugins);
+  const { data: skillCatalog } = useCommandDirectory(skillDirectory, skillsUrl, commandPreloadActive, commandPaletteOpen, commandDirectoryKey);
+  const { data: subagentCatalog, failed: subagentListError } = useCommandDirectory(
+    subagentDirectory, enableSubagentDelegation && directoryParams ? "/api/subagents" : null, commandPreloadActive, commandPaletteOpen,
+  );
+  const subagentOptions = subagentCatalog?.subagents;
+  const composerPlugins = pluginCatalog?.plugins ?? [];
+  const composerPluginsReady = Boolean(pluginCatalog);
+  const skillDormancy = React.useMemo(() => Object.fromEntries(
+    (skillCatalog?.skills ?? []).map(skill => [skill.name, skill.disableModelInvocation]),
+  ), [skillCatalog]);
+
   useEffect(() => {
-    if (!cwd) return;
-    const controller = new AbortController();
-    fetch(`/api/organization-extensions/composer?cwd=${encodeURIComponent(cwd)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`, { signal: controller.signal })
-      .then(async (res) => res.ok ? res.json() : { plugins: [], ...(res.status === 401 ? { subject: null } : {}) })
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        const plugins: ComposerPlugin[] = data.plugins ?? [];
-        setComposerPlugins(plugins);
-        setComposerPluginsReady(true);
-        if (data.subject === undefined) return;
-        setSelectedPlugins((current) => {
-          const next = current.filter((item) => item.source === LOCAL_AUTOMATION_SOURCE
-            ? plugins.some(p=>p.source===item.source&&p.capabilityId===item.capabilityId&&p.digest===item.digest)
-            : data.subject !== null && (!item.subject || item.subject === data.subject) && (!data.source || item.source === data.source)).map((item) => {
-            const actual = plugins.find((p) => p.source === item.source && p.capabilityId === item.capabilityId && p.digest === item.digest);
-            return actual ? { ...item, selectionMode: actual.selectionMode, subject: actual.subject } : item;
-          });
-          selectedPluginsRef.current = next;
-          return next;
-        });
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [commandPaletteOpen, cwd, sessionId, draftKey]);
+    if (pluginCatalog?.subject === undefined) return;
+    const { plugins, subject, source } = pluginCatalog;
+    setSelectedPlugins((current) => {
+      const next = current.filter((item) => item.source === LOCAL_AUTOMATION_SOURCE
+        ? plugins.some(p => p.source === item.source && p.capabilityId === item.capabilityId && p.digest === item.digest)
+        : subject !== null && (!item.subject || item.subject === subject) && (!source || item.source === source)).map((item) => {
+        const actual = plugins.find(p => p.source === item.source && p.capabilityId === item.capabilityId && p.digest === item.digest);
+        return actual ? { ...item, selectionMode: actual.selectionMode, subject: actual.subject } : item;
+      });
+      selectedPluginsRef.current = next;
+      return next;
+    });
+  }, [pluginCatalog, draftKey]);
+  const subagentCommands: SlashCommandPaletteItem[] = canOpenSubagent && subagentOptions
+    ? subagentOptions.map(subagent => ({ source: "subagent", name: subagent.name, description: subagent.description, subagent }))
+    : [];
   const pluginCommands: SlashCommandPaletteItem[] = composerPlugins.map((plugin) => ({ source: "plugin", name: plugin.name, description: plugin.description, plugin }));
-  const skillCommands = annotateSkillCommandCapabilities(slashCommands ?? [], cwd && skillDormancyState?.cwd === cwd ? skillDormancyState.skills ?? [] : []);
-  const allSlashCommands = [...(isStreaming ? [] : BUILTIN_SLASH_COMMANDS), ...skillCommands, ...pluginCommands]
+  const skillCommands = annotateSkillCommandCapabilities(slashCommands ?? [], skillCatalog?.skills ?? []);
+  const allSlashCommands = [...(isStreaming ? [] : BUILTIN_SLASH_COMMANDS), ...skillCommands, ...pluginCommands, ...subagentCommands]
+    .filter(command => !subagentChat || command.source === "builtin" && !["automation", "reload", RECORD_REPLAY_COMMAND].includes(command.name))
     .filter(command => command.source !== "builtin" || command.name !== RECORD_REPLAY_COMMAND || browserRecordingAvailable)
     .filter((command) => command.source !== "extension" || !HIDDEN_EXTENSION_COMMANDS.has(command.name));
   const activeComposerCommand: SlashCommandPaletteItem | undefined = composerCommand
     ? builtInComposerCommand ?? skillCommands.find((command) => command.name === composerCommand.name)
       ?? { source: composerCommand.name.startsWith("skill:") ? "skill" : "extension", name: composerCommand.name }
     : undefined;
-  const hasInlineCommand = hasComposerCommand && !hasBuiltInCommand;
-
-  useLayoutEffect(() => {
-    const chip = commandChipRef.current;
-    const textarea = textareaRef.current;
-    if (!hasInlineCommand || !chip || !textarea) return;
-    // Reserve only the first line for the inline chip, so wrapped and pasted
-    // lines retain the full input width.
-    const syncCommandLayout = () => {
-      textarea.style.setProperty("--composer-command-indent", `${Math.ceil(chip.getBoundingClientRect().width) + 8}px`);
-      chip.style.transform = `translateY(${-textarea.scrollTop}px)`;
-      resizeTextarea(textarea);
-    };
-    syncCommandLayout();
-    const observer = new ResizeObserver(syncCommandLayout);
-    observer.observe(chip);
-    return () => {
-      observer.disconnect();
-      textarea.style.removeProperty("--composer-command-indent");
-    };
-  }, [hasInlineCommand, composerCommandName, resizeTextarea]);
-
   const filteredSlashCommands = slashQuery === null ? [] : filterSlashCommands(allSlashCommands, slashQuery, t);
   const filteredAddMenuCommands = filterSlashCommands(allSlashCommands, addMenuQuery, t);
 
@@ -1162,6 +1142,10 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
     groups: groupedSlashCommands,
   } = buildSlashCommandLayout(filteredSlashCommands, skillDormancy);
   const { groups: groupedAddMenuCommands } = buildSlashCommandLayout(filteredAddMenuCommands.filter(c => c.name !== "automation" || c.source !== "builtin"), skillDormancy);
+  const subagentStatusKey = !canOpenSubagent ? null
+    : subagentListError ? "subagents.listError"
+    : !subagentOptions ? "subagents.loading"
+    : subagentOptions.length === 0 ? "subagents.commandEmpty" : null;
   const addImageMatches = !addMenuQuery.trim() || [
     t("chat.addFiles"),
     t("chat.chooseAttachments"),
@@ -1359,6 +1343,26 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   }, [composerCommandNames]);
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
+    if (command.source === "subagent") {
+      setAddMenuOpen(false);
+      setAddMenuQuery("");
+      setSlashMenuOpen(false);
+      setSlashActiveIndex(0);
+      if (slashMenuOpen && slashQuery !== null) setValue("");
+      setSubagentSelection((current) => {
+        const existing = current && current.draftKey === draftKey ? current.bots : [];
+        if (existing.some(bot => bot.id === command.subagent.id)) {
+          return { bots: existing.map(bot => bot.id === command.subagent.id ? command.subagent : bot), draftKey };
+        }
+        if (existing.length >= MAX_DELEGATED_SUBAGENTS) {
+          setAttachmentError(t("subagents.delegationMaxSelected", { count: MAX_DELEGATED_SUBAGENTS }));
+          return current;
+        }
+        return { bots: [...existing, command.subagent], draftKey };
+      });
+      requestAnimationFrame(() => textareaRef.current?.focus());
+      return;
+    }
     if (command.source === "builtin" && command.name === "automation") {
       void onAutomationModeChange?.(true); setValue(text => text.startsWith("/") && !/\s/.test(text) ? "" : text); setAddMenuOpen(false); setAddMenuQuery(""); setSlashMenuOpen(false); requestAnimationFrame(() => textareaRef.current?.focus()); return;
     }
@@ -1394,7 +1398,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
       ta.style.height = "auto";
       ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
     });
-  }, [onAutomationModeChange, automationMode?.enabled, planMode?.planModeActive]);
+  }, [onAutomationModeChange, automationMode?.enabled, planMode?.planModeActive, draftKey, slashMenuOpen, slashQuery]);
 
   const sendQueued = useCallback((mode: "steer" | "followup", pending?: { message: string; images: AttachedImage[]; references: ChatDraftReference[]; selectedPlugins?: SelectedPlugin[] }) => {
     if (attachmentJobsRef.current) return;
@@ -1419,7 +1423,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   }, [value, attachedImages, references, selectedPlugins, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock]);
 
   const stageStreamingSubmission = useCallback(() => {
-    if (inputLocked || attachmentJobsRef.current || (!onSteer && !onFollowUp)) return;
+    if (selectedSubagents.length > 0 || inputLocked || attachmentJobsRef.current || (!onSteer && !onFollowUp)) return;
     const message = value.trim();
     if (!message && !attachedImages.length && !references.length) return;
 
@@ -1436,7 +1440,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
     setAtQuery(null);
     setHistoryMenuOpen(false);
     if (draftKey) setDraft(draftKey, { value: "", images: [], selectedPlugins: retained });
-  }, [value, attachedImages, references, selectedPlugins, draftKey, inputLocked, onSteer, onFollowUp]);
+  }, [value, attachedImages, references, selectedPlugins, selectedSubagents, draftKey, inputLocked, onSteer, onFollowUp]);
 
   const restoreStagedStreamingSubmission = useCallback(() => {
     if (!pendingStreamingSubmission) return;
@@ -1679,32 +1683,6 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
     }
   }, [commandPaletteOpen, composerCommandName, onLoadSlashCommands]);
 
-  // Refresh both dormancy and enterprise icon ownership whenever the palette
-  // opens. Existing sessions may have command snapshots without icon metadata.
-  useEffect(() => {
-    if ((!commandPaletteOpen && !composerCommandName) || !cwd) return;
-    const requestCwd = cwd;
-    let cancelled = false;
-    setSkillDormancyState({ cwd: requestCwd, values: {} });
-    fetch(`/api/skills?cwd=${encodeURIComponent(requestCwd)}&metadataOnly=1`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`skills fetch failed: ${res.status}`);
-        return res.json() as Promise<Partial<SkillsResponse>>;
-      })
-      .then((data) => {
-        if (cancelled) return;
-        const dormancy: Record<string, boolean> = {};
-        for (const skill of data.skills ?? []) dormancy[skill.name] = skill.disableModelInvocation;
-        setSkillDormancyState({ cwd: requestCwd, values: dormancy, skills: data.skills ?? [] });
-      })
-      .catch(() => {
-        if (!cancelled) setSkillDormancyState({ cwd: requestCwd, values: {} });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [commandPaletteOpen, cwd, composerCommandName]);
-
   useEffect(() => {
     if (slashActiveIndex >= displayedSlashCommands.length) {
       setSlashActiveIndex(Math.max(0, displayedSlashCommands.length - 1));
@@ -1773,19 +1751,6 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
       name,
     })).sort(compareModelOptions);
   }, [modelList, modelNames, model?.provider]);
-  const filteredModelOptions = React.useMemo(() => filterModelOptions(modelOptions, modelFilter), [modelOptions, modelFilter]);
-
-  // Group options by provider, preserving insertion order
-  const modelsByProvider = React.useMemo(() => {
-    const groups = new Map<string, ModelOption[]>();
-    for (const option of filteredModelOptions) {
-      const group = groups.get(option.provider);
-      if (group) group.push(option);
-      else groups.set(option.provider, [option]);
-    }
-    return [...groups].map(([provider, options]) => ({ provider, options }));
-  }, [filteredModelOptions]);
-
   const effectiveModel = deferredModel ?? model;
   const effectiveThinkingLevel = deferredThinkingLevel ?? thinkingLevel;
   const displayModelName = effectiveModel
@@ -1800,15 +1765,6 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   const compactResultText = compactResult
     ? `${compactResult.reason && compactResult.reason !== "manual" ? `${compactResult.reason[0].toUpperCase()}${compactResult.reason.slice(1)} ` : t("chat.compacted")} ${formatTokenCount(compactResult.tokensBefore)} -> ${formatTokenCount(compactResult.estimatedTokensAfter)} tokens (${t("chat.tokensSaved", { saved: formatTokenCount(compactSavedTokens) })})`
     : null;
-  const capitalizeDisplayLabel = (label: string) => label ? `${label[0].toUpperCase()}${label.slice(1)}` : label;
-  const thinkingLevelLabel = (level: string) => THINKING_LEVELS.includes(level as typeof THINKING_LEVELS[number])
-    ? t(`chat.reasoningLevel.${level}`)
-    : capitalizeDisplayLabel(level);
-  const thinkingDisplayLabel = thinkingLevelLabel((() => {
-    const lvl = effectiveThinkingLevel ?? "auto";
-    if (lvl === "auto" || !thinkingLevelMap) return lvl;
-    return thinkingLevelMap[lvl] ?? lvl;
-  })());
   // Close dropdowns on outside click
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -1843,12 +1799,13 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   }, [isMobile]);
 
   const commandLabel = activeComposerCommand ? getSlashLabel(activeComposerCommand, t) : "";
-  const composerActionsInset = hasBuiltInCommand ? 8 : 10;
-  const compactActionStyle: React.CSSProperties | undefined = hasBuiltInCommand
+  const hasSelectedCommands = Boolean(hasComposerCommand || selectedSubagents.length || selectedPlugins.length);
+  const composerActionsInset = hasSelectedCommands ? 8 : 10;
+  const compactActionStyle: React.CSSProperties | undefined = hasSelectedCommands
     ? { height: 28, padding: "0 10px", borderRadius: 7, fontSize: 12, lineHeight: "16px", boxShadow: "none" }
     : undefined;
   const commandChip = activeComposerCommand && <CommandChip
-    command={activeComposerCommand} label={commandLabel} editorRef={hasInlineCommand ? commandChipRef : undefined}
+    command={activeComposerCommand} label={commandLabel}
     remove={{ label: t("chat.removeCommand", { name: commandLabel }), disabled: inputLocked, action: removeComposerCommand }}
   />;
 
@@ -2039,6 +1996,11 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
                   {slashCommandsLoading && (
                     <div className="px-3 py-2 text-[11px] text-[color:var(--text-dim)]">{t("chat.loadingCommands")}</div>
                   )}
+                  {subagentStatusKey && matchesSubagentGroup(addMenuQuery, t) && (
+                    <CommandGroup heading={t("subagents.commandGroup")}>
+                      <p className={paletteStyles.description + " px-3 py-2"} role="status">{t(subagentStatusKey)}</p>
+                    </CommandGroup>
+                  )}
                   {groupedAddMenuCommands.map((group) => (
                     <CommandGroup key={group.source} heading={t(SLASH_SOURCE_GROUP_LABEL_KEYS[group.source])}>
                       {group.items.map(({ command }) => {
@@ -2047,8 +2009,8 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
                         const label = getSlashLabel(command, t);
                         return (
                           <CommandPaletteItem
-                            key={`${command.source}:${command.name}`}
-                            value={`${command.source}:${command.name}`}
+                            key={paletteItemKey(command)}
+                            value={paletteItemKey(command)}
                             tooltip={description ? `${label} · ${description}` : label}
                             onSelect={() => applySlashCommand(command)}
                             className={`${paletteStyles.row} cursor-pointer`}
@@ -2177,7 +2139,11 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
             >
               <Command shouldFilter={false} className="rounded-none bg-transparent text-[color:var(--text)]">
                 <CommandList className="max-h-none flex-1 px-1.5 py-1.5" style={{ maxHeight: isMobile ? 280 : 320 }}>
-                  {!slashCommandsLoading && filteredSlashCommands.length === 0 && <CommandEmpty>{t("chat.noCommands")}</CommandEmpty>}
+                  {subagentStatusKey && matchesSubagentGroup(slashQuery, t) ? (
+                    <CommandGroup heading={t("subagents.commandGroup")}>
+                      <p className={paletteStyles.description + " px-3 py-2"} role="status">{t(subagentStatusKey)}</p>
+                    </CommandGroup>
+                  ) : !slashCommandsLoading && filteredSlashCommands.length === 0 && <CommandEmpty>{t("chat.noCommands")}</CommandEmpty>}
                   {groupedSlashCommands.map((group) => (
                     <CommandGroup key={group.source} heading={t(SLASH_SOURCE_GROUP_LABEL_KEYS[group.source])}>
                       {group.items.map(({ command, index }) => {
@@ -2187,9 +2153,9 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
                         const label = getSlashLabel(command, t);
                         return (
                           <CommandPaletteItem
-                            key={`${command.source}:${command.name}`}
+                            key={paletteItemKey(command)}
                             data-slash-index={index}
-                            value={`${command.source}:${command.name}`}
+                            value={paletteItemKey(command)}
                             tooltip={description ? `${label} · ${description}` : label}
                             onSelect={() => applySlashCommand(command)}
                             onMouseEnter={() => setSlashActiveIndex(index)}
@@ -2326,11 +2292,11 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
             data-native-file-drag={nativeFileDrag || undefined}
             className={planModeActive ? `plan-mode-composer${planModeGlowReady ? " plan-mode-composer-active" : ""}` : undefined}
             style={{
-              ...(hasBuiltInCommand ? { borderRadius: 9, padding: "10px 12px 8px", gap: 7 } : {}),
+              ...(hasSelectedCommands ? { borderRadius: 9, padding: "10px 12px 8px", gap: 7 } : {}),
               border: `1px solid ${planModeActive && planModeGlowReady ? "color-mix(in srgb, #60a5fa 54%, var(--border))" : bashMode ? "var(--tool-bg)" : "color-mix(in srgb, var(--border) 70%, transparent)"}`,
               boxShadow: planModeActive && planModeGlowReady
                 ? "0 9px 24px rgba(37, 99, 235, 0.16), 0 0 0 1px rgba(96, 165, 250, 0.3), 0 0 16px rgba(59, 130, 246, 0.16)"
-                : hasBuiltInCommand ? "0 2px 5px rgb(0 0 0 / 8%)" : "var(--shadow-soft)",
+                : hasSelectedCommands ? "0 2px 5px rgb(0 0 0 / 8%)" : "var(--shadow-soft)",
               transition: planModeActive
                 ? "border-color 860ms cubic-bezier(0.16, 1, 0.3, 1), background var(--transition-ui), box-shadow 860ms cubic-bezier(0.16, 1, 0.3, 1)"
                 : "border-color var(--transition-ui), background var(--transition-ui), box-shadow var(--transition-ui)",
@@ -2362,22 +2328,42 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
               ))}
             </div>
           )}
-          {(selectedPlugins.length > 0 || references.length > 0) && <div className="message-resource-tags composer-resource-tags">
+          {hasSelectedCommands && <div className="composer-command-row" role="group" aria-label={t("chat.selectedCommands")}>
+            {commandChip}
+            {selectedSubagents.map((subagent) => (
+              <CommandChip
+                key={`subagent:${subagent.id}`}
+                command={{ source: "subagent", name: subagent.name, description: subagent.description, subagent }}
+                label={subagent.name}
+                remove={{
+                  label: t("chat.removeCommand", { name: subagent.name }),
+                  disabled: inputLocked,
+                  action: () => setSubagentSelection(current => {
+                    if (!current || current.draftKey !== draftKey) return undefined;
+                    const next = current.bots.filter(item => item.id !== subagent.id);
+                    return next.length ? { bots: next, draftKey } : undefined;
+                  }),
+                }}
+              />
+            ))}
             {selectedPlugins.map((plugin) => {
-            const actual = composerPlugins.find((item) => item.source === plugin.source && item.capabilityId === plugin.capabilityId);
-            const unavailable = composerPluginsReady && (!actual || actual.digest !== plugin.digest || !["installed", "loaded"].includes(actual.state));
-            return <LabelTooltip key={`${plugin.source}:${plugin.capabilityId}`} content={unavailable ? "插件状态已变化，请检查安装、重新选择并重载会话" : plugin.selectionMode === "persistent" ? "持续使用此插件，点击 × 移除" : undefined}><span className="message-resource-tag message-resource-capability">
-              <MessageCapabilityIcon plugin={plugin} cwd={cwd ?? undefined} /><span className="message-resource-label">{plugin.name}</span>{unavailable && <span> · 待检查</span>}
-              <button type="button" className="message-resource-remove" aria-label={`移除 ${plugin.name}`} onClick={() => {
+              const actual = composerPlugins.find((item) => item.source === plugin.source && item.capabilityId === plugin.capabilityId);
+              const unavailable = composerPluginsReady && (!actual || actual.digest !== plugin.digest || !["installed", "loaded"].includes(actual.state));
+              return <CommandChip key={`${plugin.source}:${plugin.capabilityId}`}
+                label={unavailable ? `${plugin.name} · 待检查` : plugin.name}
+                icon={<MessageCapabilityIcon plugin={plugin} cwd={cwd ?? undefined} />}
+                tooltip={unavailable ? "插件状态已变化，请检查安装、重新选择并重载会话" : plugin.selectionMode === "persistent" ? "持续使用此插件，点击 × 移除" : undefined}
+                remove={{ label: t("chat.removeCommand", { name: plugin.name }), disabled: inputLocked, action: () => {
                 const next = selectedPluginsRef.current.filter((p) => p.source !== plugin.source || p.capabilityId !== plugin.capabilityId);
                 const key = draftKeyRef.current ?? "";
                 const removed = removedPluginSelectionsRef.current.get(key) ?? new Set<string>();
                 removed.add(`${plugin.source}\0${plugin.capabilityId}`); removedPluginSelectionsRef.current.set(key, removed);
                 selectedPluginsRef.current = next; setSelectedPlugins(next);
                 if (key) setDraft(key, { value: valueRef.current, images: attachedImagesRef.current.map(imageToDraftImage), references: referencesRef.current, selectedPlugins: next });
-              }}>×</button>
-            </span></LabelTooltip>;
-          })}
+                } }} />;
+            })}
+          </div>}
+          {references.length > 0 && <div className="message-resource-tags composer-resource-tags">
             {references.map((reference) => {
                 const segments = reference.path.replace(/\\/g, "/").split("/");
                 const baseName = segments.at(-1) ?? reference.path;
@@ -2395,17 +2381,11 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
                 );
               })}
           </div>}
-          {hasBuiltInCommand && (
-            <div className="composer-command-row" role="group" aria-label={t("chat.builtIn")}>
-              {commandChip}
-            </div>
-          )}
           {/* The controls below intentionally overlap the composer. Keep their
               reserved space outside the textarea so content sizing can never
               consume it. */}
-          <div style={{ width: "100%", minWidth: 0, paddingBottom: hasBuiltInCommand ? 32 : 42 }}>
+          <div style={{ width: "100%", minWidth: 0, paddingBottom: hasSelectedCommands ? 32 : 42 }}>
           <div className="composer-command-editor" style={{ position: "relative", minWidth: 0 }}>
-          {hasInlineCommand && <div style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none" }}>{commandChip}</div>}
           <textarea
             ref={textareaRef}
             value={composerText}
@@ -2431,9 +2411,6 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
               const el = e.currentTarget;
               updateAtQuery(composerPrefix + el.value, el.selectionStart + composerPrefix.length);
             }}
-            onScroll={hasInlineCommand ? (event) => {
-              if (commandChipRef.current) commandChipRef.current.style.transform = `translateY(${-event.currentTarget.scrollTop}px)`;
-            } : undefined}
             onPaste={handlePaste}
             data-composer-attachments
             onKeyDownCapture={event => {
@@ -2461,10 +2438,9 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
               resize: "none",
               color: "var(--text)",
               opacity: inputLocked ? 0.55 : 1,
-              // Geometry must update immediately when the inline chip changes.
               transitionProperty: "color, opacity",
               fontSize: "var(--message-font-size)",
-              lineHeight: hasInlineCommand ? "max(26px, var(--message-line-height))" : "var(--message-line-height)",
+              lineHeight: "var(--message-line-height)",
               fontFamily: "var(--font-ui)",
               fontWeight: 400,
               minHeight: textareaMinHeight,
@@ -2474,7 +2450,6 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
               // Let modern Chromium grow and shrink this element from its
               // content. The max height above takes over as a scroll limit.
               fieldSizing: "content",
-              textIndent: hasInlineCommand ? "var(--composer-command-indent, 0px)" : undefined,
               paddingTop: 0,
               paddingLeft: 0,
               paddingBottom: 0,
@@ -2484,7 +2459,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
           </div>
           </div>
 
-          <div data-composer-actions style={{ position: "absolute", zIndex: 3, right: hasBuiltInCommand ? 12 : 24, bottom: composerActionsInset, minHeight: 32, display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          <div data-composer-actions style={{ position: "absolute", zIndex: 3, right: hasSelectedCommands ? 12 : 24, bottom: composerActionsInset, minHeight: 32, display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
           {contextControl}
           {isStreaming && canQueueStreamingMessage && planMode?.phase !== "executing" ? (
             <div style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>
@@ -2492,21 +2467,20 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
               <TooltipTrigger render={<button
                   onClick={stageStreamingSubmission}
                   aria-label={t("chat.send")}
+                  className="eureka-composer-action"
                   style={{
                     display: "flex", alignItems: "center", gap: 5,
                     padding: "7px 14px", height: 32,
-                    background: isDark ? "#ffffff" : "#080707",
+                    background: isDark ? "#f4f4f5" : "#18181b",
                     border: "1px solid transparent",
-                    borderRadius: 16,
-                    color: isDark ? "#080707" : "#fff",
+                    borderRadius: 999,
+                    color: isDark ? "#111111" : "#ffffff",
                     cursor: "pointer",
                     fontSize: 13, fontWeight: 500, letterSpacing: "-0.01em",
-                    boxShadow: "0 4px 12px rgba(0,0,0,0.25)",
-                    transition: "background var(--transition-ui), box-shadow var(--transition-ui)",
+                    boxShadow: isDark ? "0 1px 3px rgba(0,0,0,0.35)" : "0 1px 2px rgba(0,0,0,0.12), 0 3px 8px rgba(0,0,0,0.08)",
+                    transition: "background var(--transition-ui), box-shadow var(--transition-ui), opacity var(--transition-ui), transform 120ms ease",
                     ...compactActionStyle,
                   }}
-                  onMouseEnter={(event) => { event.currentTarget.style.opacity = "0.86"; }}
-                  onMouseLeave={(event) => { event.currentTarget.style.opacity = "1"; }}
                 >
                   <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M5 1 L9 5 L5 9" /><line x1="1" y1="5" x2="9" y2="5" />
@@ -2627,80 +2601,19 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
             </div>
             {/* Model selector: searchable provider groups. */}
             {(waitingForModels || modelOptions.length > 0 || currentName || modelError || isAutoModelSelection) && onModelChange && (
-              <Popover.Root open={modelDropdownOpen} onOpenChange={(open) => {
-                setModelDropdownOpen(open);
-                if (!open) setModelFilter("");
-                else setThinkingDropdownOpen(false);
-              }}>
-                <Tooltip>
-                  <Popover.Trigger render={<TooltipTrigger render={<button
-                    type="button"
-                    disabled={modelSwitching || waitingForModels}
-                    aria-busy={modelSwitching || waitingForModels || undefined}
-                    aria-label={waitingForModels ? t("chat.loadingModels") : currentName ? t("chat.changeModelTo", { model: currentName }) : t("chat.changeModel")}
-                    className={`${selectorStyles.trigger} ${selectorStyles.modelTrigger}`}
-                    onKeyDown={(event) => {
-                      if (event.key === "ArrowDown") {
-                        event.preventDefault();
-                        setModelDropdownOpen(true);
-                      }
-                    }}
-                  >
-                    {(modelSwitching || waitingForModels) && <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" style={{ animation: "spin 0.8s linear infinite", flexShrink: 0 }} aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36" /></svg>}
-                    <span className={selectorStyles.name}>{currentName ?? t(waitingForModels ? "chat.loadingModels" : modelOptions.length > 0 ? "chat.selectModel" : "chat.noModels")}</span>
-                    <ChevronDownIcon size={13} aria-hidden="true" />
-                  </button>} />} />
-                  <TooltipContent>{t(waitingForModels ? "chat.loadingModels" : modelSwitching ? "chat.switchingModel" : modelOptions.length > 0 ? "chat.changeModel" : "chat.noAvailableModels")}</TooltipContent>
-                </Tooltip>
-                <Popover.Portal>
-                  <Popover.Positioner side="top" align="start" sideOffset={6} collisionPadding={8} style={{ zIndex: 1200 }}>
-                    <Popover.Popup className={selectorStyles.modelPopup} aria-label={t("chat.filterModels")}>
-                      <Command shouldFilter={false} className="rounded-none bg-transparent text-[var(--text)]" style={{ flex: 1, minHeight: 0 }}>
-                        <CommandInput
-                          value={modelFilter}
-                          onValueChange={setModelFilter}
-                          placeholder={t("chat.filterModels")}
-                          aria-label={t("chat.filterModels")}
-                          autoComplete="off"
-                          spellCheck={false}
-                          style={{ fontSize: 12, color: "var(--text)" }}
-                        />
-                        <CommandList style={{ flex: 1, minHeight: 0, maxHeight: "none" }}>
-                          {modelsByProvider.length === 0 ? (
-                            <CommandEmpty style={{ display: "block", color: "var(--text-muted)", fontSize: 12 }}>
-                              {modelFilter.trim() ? t("chat.noMatchingModels") : t("chat.noAvailableModels")}
-                            </CommandEmpty>
-                          ) : modelsByProvider.map((group) => (
-                            <CommandGroup key={group.provider} heading={group.provider} className={selectorStyles.modelGroup}>
-                              {group.options.map((opt) => {
-                                const isActive = opt.modelId === effectiveModel?.modelId && opt.provider === effectiveModel?.provider;
-                                return <Tooltip key={`${opt.provider}:${opt.modelId}`}>
-                                <TooltipTrigger render={<CommandItem
-                                  value={`${opt.name} ${opt.modelId} ${opt.provider}`}
-                                  data-current={isActive}
-                                  className={selectorStyles.modelItem}
-                                  onSelect={() => {
-                                    setModelDropdownOpen(false);
-                                    setModelFilter("");
-                                    if (!isActive || isAutoModelSelection) {
-                                      if (isStreaming) setDeferredModel({ provider: opt.provider, modelId: opt.modelId });
-                                      else onModelChange(opt.provider, opt.modelId);
-                                    }
-                                  }}
-                                >
-                                  <span className={selectorStyles.name}>{opt.name}</span>
-                                </CommandItem>} />
-                                <TooltipContent side="right" className="break-words">{opt.name}</TooltipContent>
-                                </Tooltip>;
-                              })}
-                            </CommandGroup>
-                          ))}
-                        </CommandList>
-                      </Command>
-                    </Popover.Popup>
-                  </Popover.Positioner>
-                </Popover.Portal>
-              </Popover.Root>
+              <ModelPicker options={modelOptions} value={effectiveModel} label={currentName} open={modelDropdownOpen}
+                loading={waitingForModels} switching={modelSwitching}
+                onOpenChange={open => {
+                  setModelDropdownOpen(open);
+                  if (open) setThinkingDropdownOpen(false);
+                }}
+                onSelect={option => {
+                  if (!option) return;
+                  const { provider, modelId } = option;
+                  if (!isAutoModelSelection && provider === effectiveModel?.provider && modelId === effectiveModel?.modelId) return;
+                  if (isStreaming) setDeferredModel({ provider, modelId });
+                  else onModelChange(provider, modelId);
+                }} />
             )}
           </div>
 
@@ -2722,7 +2635,6 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
                 tabIndex={controlsMenuOpen ? -1 : undefined}
                 onClick={() => {
                   setModelDropdownOpen(false);
-                  setModelFilter("");
                   setControlsMenuOpen(true);
                 }}
                 style={{
@@ -2764,59 +2676,12 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
               gap: 2,
             }}>
             {onThinkingLevelChange && (
-              <DropdownMenu open={thinkingDropdownOpen} onOpenChange={setThinkingDropdownOpen}>
-                <Tooltip>
-                  <DropdownMenuTrigger render={<TooltipTrigger render={<button
-                    type="button"
-                    aria-label={t("chat.changeReasoningLabel")}
-                    className={selectorStyles.trigger}
-                  >
-                    <span className={selectorStyles.effortLabel}>{t("chat.reasoningEffort")}</span>
-                    <span>{thinkingDisplayLabel}</span>
-                    <ChevronDownIcon size={13} aria-hidden="true" />
-                  </button>} />} />
-                  <TooltipContent>{t("chat.changeReasoning", { level: thinkingDisplayLabel })}</TooltipContent>
-                </Tooltip>
-                <DropdownMenuContent
-                  align={isMobile ? "start" : "end"}
-                  side="top"
-                  sideOffset={6}
-                  className={selectorStyles.reasoningPopup}
-                >
-                  <DropdownMenuRadioGroup
-                    value={effectiveThinkingLevel ?? "auto"}
-                    onValueChange={(value: typeof THINKING_LEVELS[number]) => {
-                      if (value !== (effectiveThinkingLevel ?? "auto")) {
-                        if (isStreaming) setDeferredThinkingLevel(value);
-                        else onThinkingLevelChange(value);
-                      }
-                      setThinkingDropdownOpen(false);
-                    }}
-                  >
-                    <DropdownMenuGroup>
-                      <DropdownMenuLabel style={{ padding: "6px 8px", color: "var(--text-muted)", fontSize: 12, fontWeight: 400 }}>
-                        {t("chat.reasoningEffort")}
-                      </DropdownMenuLabel>
-                      {THINKING_LEVELS.filter((lvl) => !availableThinkingLevels || lvl === "auto" || availableThinkingLevels.includes(lvl)).map((lvl) => {
-                        const mappedVal = (lvl !== "auto" && thinkingLevelMap) ? thinkingLevelMap[lvl] : undefined;
-                        const displayLabel = thinkingLevelLabel((mappedVal != null && mappedVal !== lvl) ? mappedVal : lvl);
-                        const showOriginal = mappedVal != null && mappedVal !== lvl;
-                        return (
-                          <Tooltip key={lvl}>
-                          <TooltipTrigger render={<DropdownMenuRadioItem value={lvl} closeOnClick label={displayLabel} className={selectorStyles.reasoningItem}>
-                            <span className={selectorStyles.level}>
-                              {displayLabel}
-                              {showOriginal && <span className={selectorStyles.originalLevel}>({thinkingLevelLabel(lvl)})</span>}
-                            </span>
-                          </DropdownMenuRadioItem>} />
-                          <TooltipContent side="right">{t(THINKING_LEVEL_DESC_KEYS[lvl])}</TooltipContent>
-                          </Tooltip>
-                        );
-                      })}
-                    </DropdownMenuGroup>
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
+              <ReasoningPicker value={effectiveThinkingLevel ?? "auto"} availableLevels={availableThinkingLevels} levelMap={thinkingLevelMap}
+                open={thinkingDropdownOpen} onOpenChange={setThinkingDropdownOpen} isMobile={isMobile}
+                onSelect={value => {
+                  if (isStreaming) setDeferredThinkingLevel(value);
+                  else onThinkingLevelChange(value);
+                }} />
             )}
 
             {automationMode?.enabled && (

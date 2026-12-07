@@ -39,6 +39,7 @@ interface LiveRun {
   mutationGate?: Promise<void>;
   browserUploads?: (() => Promise<void>)[];
   artifactCount?: number;
+  progressCount?: number;
   requests: Set<Promise<unknown>>;
   browser?: ApplicationBrowserRuntime;
   stepDriver?: AutomationStepDriver;
@@ -230,7 +231,7 @@ async function rpc(live: LiveRun, method: string, args: unknown[], context: { no
     await live.stepDriver?.complete(token.execution); return null;
   }
   const attached = context && live.open.get(context.execution ?? -1) === context.nodeId ? { nodeId: context.nodeId, execution: context.execution } : {};
-  if (live.stepDriver && !attached.nodeId && method !== "log") throw new Error("聊天逐步执行要求将业务操作放入 ctx.step；请适配应用步骤，或明确选择整流程兼容执行。");
+  if (live.stepDriver && !attached.nodeId && method !== "log" && method !== "progress") throw new Error("聊天逐步执行要求将业务操作放入 ctx.step；请适配应用步骤，或明确选择整流程兼容执行。");
   if(method==="ai") {
     if(!live.detail.manifest.automation.capabilities.includes("ai")||!attached.nodeId||live.record.workflow.nodes.find(n=>n.id===attached.nodeId)?.kind!=="ai")throw new Error("只能在声明的 AI 节点调用 AI 规则。");
     if((live.aiCalls=(live.aiCalls??0)+1)>20)throw new Error("本轮 AI 判断已达到 20 次限制。");
@@ -267,6 +268,21 @@ async function rpc(live: LiveRun, method: string, args: unknown[], context: { no
     return live.browser.call(method.slice(8), args, attached);
   }
   if (method === "log") { const message = String(args[0]); await emit(live, { kind: "log", status: "info", message: message.slice(0, 1000) + (message.length > 1000 ? "…（日志已截短）" : ""), ...attached }); return null; }
+  if (method === "progress") {
+    const rawMessage = typeof args[0] === "string" ? args[0].trim() : String(args[0] ?? "").trim();
+    if (!rawMessage) throw new Error("进度说明不能为空。");
+    let progress: { current?: number; total?: number } | undefined;
+    if (args[1] !== undefined && args[1] !== null) {
+      if (typeof args[1] !== "object" || Array.isArray(args[1])) throw new Error("进度详情必须为对象。");
+      const { current, total } = args[1] as { current?: unknown; total?: unknown };
+      if (current !== undefined && (typeof current !== "number" || !Number.isFinite(current) || current < 0)) throw new Error("进度 current 必须为非负有限数值。");
+      if (total !== undefined && (typeof total !== "number" || !Number.isFinite(total) || total <= 0)) throw new Error("进度 total 必须为正有限数值。");
+      if (current !== undefined || total !== undefined) progress = { ...(current !== undefined ? { current } : {}), ...(total !== undefined ? { total } : {}) };
+    }
+    if ((live.progressCount = (live.progressCount ?? 0) + 1) > sdkContract.limits.progressEvents) return null;
+    await emit(live, { kind: "progress", status: "progress", message: rawMessage.slice(0, 200) + (rawMessage.length > 200 ? "…" : ""), ...(progress ? { progress } : {}), ...attached });
+    return null;
+  }
   if (method === "artifact" || method === "artifact-file") {
     if (!live.detail.manifest.automation.capabilities.includes("artifacts")) throw new Error("应用没有产物能力。");
     const [name, text, mediaType] = args;

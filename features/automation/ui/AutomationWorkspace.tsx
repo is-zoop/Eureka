@@ -6,7 +6,7 @@ import { AutomationAppImport, type AutomationAppImportHandle } from "./Automatio
 import { AutomationAppBrowserBridge } from "./AutomationAppBrowserBridge";
 import type { AutomationAppDetailsRequest } from "./AutomationAppDetails";
 import { AutomationStartPage } from "./AutomationStartPage";
-import type { AutomationAppIndex } from "@/features/automation/shared/automation-app";
+import { isLocalAutomationApp, type AutomationAppIndex } from "@/features/automation/shared/automation-app";
 import { getFrequentAutomationApps, readAutomationAppUsage, recordAutomationAppOpen, type AutomationAppUsage } from "@/features/automation/shared/automation-app-usage";
 import type { AutomationBrowserControls, AutomationTaskState } from "@/features/automation/shared/automation-task-state";
 import type { NativeBrowserSpec } from "@/features/workspace/platform/native-browser";
@@ -87,7 +87,7 @@ export function AutomationWorkspace(props: Props) {
     setAppUsage({ ownerKey, entries: selectedAppId ? recordAutomationAppOpen(ownerKey, selectedAppId) : readAutomationAppUsage(ownerKey) });
   }, [ownerKey, selectedAppId, props.active]);
   const frequentApps = getFrequentAutomationApps(appIndex?.apps ?? [], appUsage.ownerKey === ownerKey ? appUsage.entries : {});
-  const inSource = appIndex?.apps.filter(app => source === "market" ? Boolean(app.managedPlugin) : !app.managedPlugin) ?? [];
+  const inSource = appIndex?.apps.filter(app => isLocalAutomationApp(app) === (source === "local")) ?? [];
   const visibleApps = inSource.filter(app => `${app.displayName} ${app.name}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const [emptyBefore, emptyAfter] = t(source === "local" ? "automationUi.emptyCreateHint" : "automationUi.emptyMarketHint").split("{action}");
   return <div className={styles.workspace}>

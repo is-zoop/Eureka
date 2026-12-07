@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createMcpExtension, createCodemodeExtension, createToolSearchExtension, type ExtensionAPI, type ExtensionContext, type McpServerConfig, type McpServerEntry } from "@earendil-works/pi-coding-agent";
-import { StdioTransport, StreamableHttpTransport, type McpFetch, type McpTransport } from "@earendil-works/pi-mcp";
+import { StdioTransport, StreamableHttpTransport, type McpFetch, type McpTransport, type ServerCapabilities } from "@earendil-works/pi-mcp";
 import { getHazeNativeMcpBinding, clearHazeNativeMcpBindings } from "./haze-native-mcp-bindings";
 import { HazeMcpAuthError, resolveHazeNativeMcpHeaders } from "./haze-native-mcp-auth";
 import { persistentPluginSelectionError } from "../extensions/plugin-selection-runtime";
@@ -13,7 +13,7 @@ import { loadNativeMcpConfig, mcpServerKey, sessionMcpPreferences } from "./sess
 
 export const NATIVE_MCP_STATUS_EVENT = "eureka:mcp-status/v1";
 type Options = NonNullable<Parameters<typeof createMcpExtension>[0]>;
-type ServerStatus = { name: string; status: string; toolCount: number; directToolCount?: number; resourceCount?: number; disabled?: boolean };
+type ServerStatus = { name: string; status: string; toolCount: number; directToolCount?: number; supportsResources?: boolean; resourceCount?: number; disabled?: boolean };
 const protectedMethods = new Set(["tools/call", "resources/list", "resources/templates/list", "resources/read", "prompts/get", "prompts/list"]);
 
 declare global { var __eurekaNativeMcpDisposals: WeakMap<object, { sessionId: string; dispose(clearBinding: boolean): void }> | undefined; }
@@ -26,7 +26,7 @@ export function disposeNativeMcpRuntime(manager: object): string | undefined {
   return runtime?.sessionId;
 }
 
-function envValue(value: string): string {
+export function resolveNativeMcpValue(value: string): string {
   if (value.startsWith("!")) throw new Error("Eureka 原生 MCP 请使用环境变量引用配置凭证，暂不执行命令形式的配置值。");
   return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$env:([A-Za-z_][A-Za-z0-9_]*)|^\$([A-Za-z_][A-Za-z0-9_]*)$/g, (_match, first, second, third) => {
     const name = first ?? second ?? third;
@@ -34,7 +34,7 @@ function envValue(value: string): string {
     return process.env[name]!;
   });
 }
-function expandHome(value: string): string { return value === "~" ? homedir() : /^~[\\/]/.test(value) ? join(homedir(), value.slice(2)) : value; }
+export function expandNativeMcpHome(value: string): string { return value === "~" ? homedir() : /^~[\\/]/.test(value) ? join(homedir(), value.slice(2)) : value; }
 function address(value: string | URL): string { const url = new URL(value); url.hash = ""; return url.href; }
 
 /** Public SDK extension and transports; Haze credentials are resolved at the final HTTP boundary. */
@@ -121,7 +121,7 @@ export function installNativeMcpRuntime(pi: ExtensionAPI): void {
       const pending = new Map<string | number, { method: string; firstPage: boolean }>();
       const send = transport.send.bind(transport);
       transport.send = (message, options) => {
-        if ("method" in message && "id" in message && message.id !== undefined && message.id !== null && ["tools/list", "resources/list"].includes(message.method)) {
+        if ("method" in message && "id" in message && message.id !== undefined && message.id !== null && ["initialize", "tools/list", "resources/list"].includes(message.method)) {
           pending.set(message.id, { method: message.method, firstPage: !(message.params as { cursor?: unknown } | undefined)?.cursor });
         }
         return send(message, options);
@@ -130,7 +130,10 @@ export function installNativeMcpRuntime(pi: ExtensionAPI): void {
         if (!("id" in message) || message.id === null || message.id === undefined) return;
         const request = pending.get(message.id); pending.delete(message.id);
         if (!request || !("result" in message) || !message.result || typeof message.result !== "object") return;
-        const result = message.result as { tools?: unknown[]; resources?: unknown[]; nextCursor?: unknown };
+        const result = message.result as { capabilities?: ServerCapabilities; tools?: unknown[]; resources?: unknown[]; nextCursor?: unknown };
+        if (request.method === "initialize" && result.capabilities) {
+          setState(statuses.get(entry.name)?.status ?? "not-connected", { supportsResources: result.capabilities.resources !== undefined });
+        }
         if (request.method === "tools/list" && Array.isArray(result.tools)) setState("connected", { toolCount: result.tools.length, directToolCount: entry.config.exposure === "direct" && !entry.config.toolExposure ? result.tools.length : undefined });
         if (request.method === "resources/list" && request.firstPage && !result.nextCursor && Array.isArray(result.resources)) setState("connected", { resourceCount: result.resources.length });
       });
@@ -144,11 +147,11 @@ export function installNativeMcpRuntime(pi: ExtensionAPI): void {
       });
       return transport;
     };
-    setState("not-connected");
+    setState("not-connected", { supportsResources: undefined, resourceCount: undefined });
     if (!("url" in entry.config)) {
-      return monitor(new StdioTransport({ command: expandHome(entry.config.command), args: entry.config.args?.map(expandHome), cwd: resolve(cwd, expandHome(entry.config.cwd ?? ".")), env: Object.fromEntries(Object.entries(entry.config.env ?? {}).map(([key, value]) => [key, envValue(value)])), stderr: "pipe" }));
+      return monitor(new StdioTransport({ command: expandNativeMcpHome(entry.config.command), args: entry.config.args?.map(expandNativeMcpHome), cwd: resolve(cwd, expandNativeMcpHome(entry.config.cwd ?? ".")), env: Object.fromEntries(Object.entries(entry.config.env ?? {}).map(([key, value]) => [key, resolveNativeMcpValue(value)])), stderr: "pipe" }));
     }
-    const headers = binding ? {} : Object.fromEntries(Object.entries(entry.config.headers ?? {}).map(([key, value]) => [key, envValue(value)]));
+    const headers = binding ? {} : Object.fromEntries(Object.entries(entry.config.headers ?? {}).map(([key, value]) => [key, resolveNativeMcpValue(value)]));
     const request: McpFetch = async (input, init = {}) => {
       if (binding && isRemotePrompt(ctx.sessionManager)) throw new Error("Haze MCP is not available to remote phone requests.");
       let method: string | undefined;

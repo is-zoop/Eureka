@@ -10,6 +10,7 @@ import { randomUUID } from "crypto";
 import { allowFileRoot } from "@/features/files/server/file-access";
 import { invalidateSessionListCache } from "@/features/sessions/server/session-reader";
 import { startRpcSession } from "@/server/agent/rpc-manager";
+import { withSubagentIdentity } from "@/features/subagents/server/subagent-capability-identity";
 
 const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
@@ -91,7 +92,9 @@ export async function POST(req: Request) {
       });
     }
 
-    const result = await session.send(promptCommand);
+    const result = promptCommand.delegateSubagentId !== undefined || promptCommand.delegateSubagentIds !== undefined
+      ? await withSubagentIdentity(await readAuthSession(), () => session.send(promptCommand))
+      : await session.send(promptCommand);
     promptAccepted = promptCommand.type === "prompt";
 
     return NextResponse.json({

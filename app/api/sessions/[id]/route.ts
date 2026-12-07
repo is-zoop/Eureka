@@ -6,7 +6,7 @@ import { closeSessionBrowsers } from "@/server/browser/browser-runtime";
 import { NextResponse } from "next/server";
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import {
   resolveSessionPath,
   resolveSessionIdByPath,
@@ -22,6 +22,8 @@ import { projectTreeForResponse } from "@/features/sessions/shared/project-tree"
 import { computeSessionTotalActiveMs } from "@/features/sessions/shared/session-timing";
 import { readPlanState } from "@/features/chat/shared/plan-mode";
 import { readSessionArchives, updateSessionArchive } from "@/features/sessions/server/session-archives";
+import { readSubagentChat } from "@/features/subagents/shared/subagent";
+import { subagentWorkspacePath } from "@/features/subagents/server/subagent-workspace";
 
 export async function GET(
   req: Request,
@@ -53,6 +55,8 @@ export async function GET(
     const automationMode = readAutomationMode(sm.getBranch());
 
     const header = sm.getHeader();
+    const subagent = readSubagentChat(header);
+    const subagentCwd = subagent ? subagentWorkspacePath(getAgentDir()) : undefined;
     let modified = header?.timestamp ?? new Date().toISOString();
     try { modified = statSync(filePath).mtime.toISOString(); } catch { /* use header timestamp */ }
     const parentSessionId = header?.parentSession
@@ -61,8 +65,10 @@ export async function GET(
     const info = header ? {
       path: filePath,
       id: header.id,
-      cwd: header.cwd ?? "",
+      cwd: subagentCwd ?? header.cwd ?? "",
+      ...(subagentCwd ? { projectRoot: subagentCwd } : {}),
       name: sm.getSessionName(),
+      subagent,
       created: header.timestamp,
       modified,
       messageCount: context.messages.length,

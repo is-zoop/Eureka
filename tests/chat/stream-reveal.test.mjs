@@ -106,6 +106,28 @@ test("fresh completed text starts with a small batch while cached history is imm
   assert.equal(advanceStreamReveal(null, text, false, 1400).batches.length, 0);
 });
 
+test("a subagent reply delivered in one burst is paced without replaying history", () => {
+  const text = "已核对当前对话可用的连接器。".repeat(12);
+  const first = advanceStreamReveal(null, text, false, 1000, true, true);
+  assert.ok(first.batches.length > 8);
+  assert.ok(first.batches.at(-1).delay >= 600);
+  assert.ok(first.batches.at(-1).delay <= 840);
+  const completed = advanceStreamReveal(first, first.source, false, 1030, true, true);
+  assert.deepEqual(completed.batches, first.batches);
+  assert.equal(streamRevealParts(completed).map(({ text }) => text).join(""), text);
+  assert.equal(advanceStreamReveal(null, text, false, 1030, false, true).batches.length, 0);
+});
+
+test("subagent tables reveal complete rows with the same pacing as their surrounding text", () => {
+  const markdown = ["已查到。", "", "| 市场 | 连接器 |", "| --- | --- |", ...Array.from({ length: 6 }, (_, i) => `| 可用 | 工具 ${i} |`)].join("\n");
+  const markup = render(advanceStreamReveal(null, markdown, true, 1000, true, true), true);
+  const starts = [...markup.matchAll(/<tr [^>]*data-stream-delay="([^"]+)"/g)].map((row) => Number(row[1]));
+  assert.equal(starts.length, 7);
+  assert.ok(starts.every((delay, i) => i === 0 || delay > starts[i - 1]));
+  assert.ok(starts.at(-1) > 112);
+  assert.match(markup, /<td>工具 5<\/td>/);
+});
+
 test("live and completed block views share a cache even when the provider changes the timestamp", () => {
   const reveals = new ChatTextReveals();
   const start = assistantRevealKey(10);

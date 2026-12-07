@@ -1,4 +1,6 @@
 import type { Options as ReactMarkdownOptions } from "react-markdown";
+import type { Root } from "mdast";
+import type { VFile } from "vfile";
 import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
@@ -322,6 +324,23 @@ function normalizeInlineLatexMath(line: string): string {
 // is the standard CJK numeric-range separator (e.g. "5~7U", "100~200倍"), and
 // GFM's default single-tilde strikethrough silently mangled such ranges (#385).
 const remarkGfmOptions = { singleTilde: false } as const;
+
+/** A GFM table only becomes a table after its delimiter arrives. */
+export function remarkDeferIncompleteTable() {
+  return (tree: Root, file: VFile) => {
+    const tail = tree.children.at(-1);
+    if (tail?.type !== "paragraph") return;
+    const start = tail.position?.start.offset;
+    const end = tail.position?.end.offset;
+    if (start === undefined || end === undefined) return;
+    const source = file.toString();
+    if (source.slice(end).trim()) return;
+    const lines = source.slice(start, end).split(/\r?\n/);
+    if (!lines[0].startsWith("|") || lines.length > 2) return;
+    if (lines.length === 2 && !/^[\t |:-]+$/.test(lines[1])) return;
+    tree.children.pop();
+  };
+}
 
 export const markdownRemarkPlugins: ReactMarkdownOptions["remarkPlugins"] = [
   [remarkFrontmatter, ["yaml"]],

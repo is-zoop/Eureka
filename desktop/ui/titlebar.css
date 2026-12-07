@@ -1,8 +1,8 @@
 /* Keep the platform font stack in sync with app/globals.css. */
-:root { color-scheme: light; --background: #f6f6f6; --text: #30302e; --hover: rgba(0,0,0,.06); --active: rgba(0,0,0,.11); --font-ui: -apple-system, BlinkMacSystemFont, "Segoe WPC", "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif; }
-:root.dark { color-scheme: dark; --background: #242424; --text: #e8e8e8; --hover: rgba(255,255,255,.08); --active: rgba(255,255,255,.14); }
+:root { color-scheme: light; --background: #f3f5f8; --text: #0f172a; --hover: rgba(15,23,42,.05); --active: rgba(15,23,42,.09); --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans SC", sans-serif; }
+:root.dark { color-scheme: dark; --background: #0e0e10; --text: #f0f0f2; --hover: rgba(255,255,255,.075); --active: rgba(255,255,255,.13); }
 * { box-sizing: border-box; }
-html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: var(--background); color: var(--text); font: 400 12px var(--font-ui); font-synthesis: none; user-select: none; }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: var(--background); color: var(--text); font: 400 12px var(--font-ui); user-select: none; }
 header { display: flex; width: 100%; height: 32px; }
 .resize-top, .resize-corner { position: fixed; top: 0; height: 5px; z-index: 10; }
 .resize-top { left: 8px; right: 8px; cursor: ns-resize; }

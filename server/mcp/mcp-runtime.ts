@@ -3,7 +3,7 @@ import type { McpListenState, McpRuntimeStatus, McpServerRuntimeState } from "..
 import { MCP_STATUS_EVENT } from "./mcp-adapter";
 
 type Snapshot = {
-  servers?: ReadonlyArray<{ name?: string; status?: string; toolCount?: number; disabled?: boolean; directToolCount?: number; resourceCount?: number; failedAgoSeconds?: number; listenState?: string; catalogStale?: boolean }>;
+  servers?: ReadonlyArray<{ name?: string; status?: string; toolCount?: number; disabled?: boolean; directToolCount?: number; supportsResources?: boolean; resourceCount?: number; failedAgoSeconds?: number; listenState?: string; catalogStale?: boolean }>;
   totalTools?: number;
   totalResources?: number;
 };
@@ -27,6 +27,7 @@ export function updateMcpRuntime(sessionId: string, snapshot: Snapshot) {
   const servers = (snapshot.servers ?? []).map((server) => ({
     name: server.name ?? "unknown", state: state(server.status), toolCount: count(server.toolCount) ?? 0, disabled: Boolean(server.disabled),
     directToolCount: count(server.directToolCount), resourceCount: count(server.resourceCount),
+    supportsResources: typeof server.supportsResources === "boolean" ? server.supportsResources : undefined,
     failedAgoSeconds: count(server.failedAgoSeconds), listenState: listenState(server.listenState),
     catalogStale: server.catalogStale === true,
   }));

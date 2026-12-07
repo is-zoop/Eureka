@@ -40,17 +40,26 @@ function CapabilityDocument({ capabilityId, tab }: { capabilityId: string; tab: 
   </div>;
 }
 
-export function InstalledCapabilityResources({ item }: { item: Pick<OrganizationExtensionDetailItem, "id" | "versionHistory"> }) {
+export function InstalledCapabilityResources({ item, documents, historyDocument, fillAvailableHeight = false, defaultTab = "quickStart" }: {
+  item: Pick<OrganizationExtensionDetailItem, "id" | "versionHistory">;
+  documents?: Record<DocumentTab, string>;
+  historyDocument?: string;
+  fillAvailableHeight?: boolean;
+  defaultTab?: DocumentTab;
+}) {
   const { t, locale } = useI18n();
   const id = useId();
-  const [tab, setTab] = useState<DocumentTab>("quickStart");
+  const [tab, setTab] = useState<DocumentTab>(defaultTab);
   const versions = useMemo(() => [...item.versionHistory].sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)), [item.versionHistory]);
   const formatDate = (value: string) => {
     const timestamp = Date.parse(value);
     return Number.isNaN(timestamp) ? "—" : new Date(timestamp).toLocaleDateString(locale, { year: "numeric", month: "2-digit", day: "2-digit" });
   };
+  const rowSizing = fillAvailableHeight
+    ? "grid-rows-[minmax(0,3fr)_minmax(0,2fr)] overflow-hidden @min-[640px]:grid-rows-[minmax(0,1fr)]"
+    : "auto-rows-[420px] min-[960px]:@min-[640px]:auto-rows-[minmax(240px,1fr)]";
   return <div data-installed-resources className="@container mt-6 flex min-h-0 flex-1 flex-col">
-    <div className="grid min-h-0 min-w-0 flex-1 auto-rows-[420px] grid-cols-1 gap-4 min-[960px]:@min-[640px]:auto-rows-[minmax(240px,1fr)] @min-[640px]:grid-cols-[minmax(0,1fr)_minmax(200px,0.4fr)]">
+    <div className={`grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-4 @min-[640px]:grid-cols-[minmax(0,1fr)_minmax(200px,0.4fr)] ${rowSizing}`}>
       <section data-resource-panel="documentation" className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--bg-panel)]" aria-label={t("extensions.documentation")}>
         <Tabs value={tab} onValueChange={value => setTab(value as DocumentTab)} className="flex min-h-0 flex-1 flex-col">
           <div className="flex h-[52px] shrink-0 items-center border-b border-[var(--border)] px-3">
@@ -66,14 +75,18 @@ export function InstalledCapabilityResources({ item }: { item: Pick<Organization
           </TabsList>
           </div>
           <div role="tabpanel" id={`${id}-document`} aria-labelledby={`${id}-${tab}`} tabIndex={0} className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain break-words px-3 py-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]">
-            <CapabilityDocument capabilityId={item.id} tab={tab} />
+            {documents ? (documents[tab].trim()
+              ? <MarkdownBody className="text-sm" isStreaming={false}>{documents[tab]}</MarkdownBody>
+              : <p className="grid min-h-48 place-items-center text-sm text-[var(--text-muted)]">{t("extensions.noContent")}</p>)
+              : <CapabilityDocument capabilityId={item.id} tab={tab} />}
           </div>
         </Tabs>
       </section>
       <section data-capability-version-history data-resource-panel="history" className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--bg-panel)]" aria-label={t("extensions.versionHistory")}>
         <h3 className="flex h-[52px] shrink-0 items-center gap-2 border-b border-[var(--border)] px-3 text-sm font-semibold"><ClockIcon size={14} className="text-[var(--text-muted)]" aria-hidden="true" />{t("extensions.versionHistory")}</h3>
         <div data-version-history-scroll tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]">
-        {versions.length ? <ol className="divide-y divide-[var(--border)]">{versions.map((version, index) => {
+        {historyDocument?.trim() ? <MarkdownBody className="text-sm" isStreaming={false}>{historyDocument}</MarkdownBody>
+          : versions.length ? <ol className="divide-y divide-[var(--border)]">{versions.map((version, index) => {
           const notes = versionNotes(version.changelog);
           return <li key={`${version.version}-${version.createdAt}-${index}`} className="relative py-4 pl-4 first:pt-0">
             <span aria-hidden="true" className={`absolute left-0 h-1.5 w-1.5 rounded-full bg-[var(--text-dim)] ${index === 0 ? "top-1.5" : "top-[22px]"}`} />

@@ -20,9 +20,8 @@ interface Props {
   onRevealHistory: () => void;
 }
 
-const MINIMAP_WIDTH = 36;
-const MAX_NODE_GAP = 50;
-const MINIMAP_PADDING = 12;
+const MAX_NODE_GAP = 46;
+const MINIMAP_PADDING = 16;
 const NAVIGATION_ACTIVE_LOCK_MS = 1600;
 
 interface AssistantPreview {
@@ -209,21 +208,13 @@ function layoutNodes(allNodes: NodeInfo[], minimapHeight: number): NodeLayout {
   }
 
   const height = Math.max(1, minimapHeight);
-  const usableHeight = Math.max(0, height - MINIMAP_PADDING * 2);
-  if (allNodes.length === 1) {
-    return {
-      nodes: [{ ...allNodes[0], topRatio: MINIMAP_PADDING / height }],
-      gap: MAX_NODE_GAP,
-      fillsHeight: false,
-    };
-  }
-
-  const naturalGap = usableHeight / (allNodes.length - 1);
+  const usableHeight = Math.max(1, height - MINIMAP_PADDING * 2);
+  const naturalGap = usableHeight / allNodes.length;
   const gap = Math.min(MAX_NODE_GAP, naturalGap);
   return {
     nodes: allNodes.map((node, index) => ({
       ...node,
-      topRatio: (MINIMAP_PADDING + index * gap) / height,
+      topRatio: (MINIMAP_PADDING + (index + 0.5) * gap) / height,
     })),
     gap,
     fillsHeight: naturalGap <= MAX_NODE_GAP,
@@ -243,8 +234,10 @@ export function ChatMinimap({
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [minimapHeight, setMinimapHeight] = useState(600);
   const [minimapHovered, setMinimapHovered] = useState(false);
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [mouseYRatio, setMouseYRatio] = useState<number | null>(null);
   const draggingRef = useRef(false);
+  const suppressNextClickRef = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const allNodesRef = useRef<NodeInfo[]>([]);
   const nodeLayoutRef = useRef<NodeLayout>({
@@ -556,29 +549,40 @@ export function ChatMinimap({
   }, [lockActiveNode, onRevealHistory, scrollContainer]);
 
   const handleMouseDown = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
-    if (!visible) return;
+    if (!visible || event.button !== 0) return;
 
-    draggingRef.current = true;
     const rect = event.currentTarget.getBoundingClientRect();
-    const pointerRatio = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
-    setMouseYRatio(pointerRatio);
+    const startY = event.clientY;
+    let dragged = false;
+    draggingRef.current = true;
+    suppressNextClickRef.current = false;
+
     const jumpToPointer = (clientY: number, behavior: ScrollBehavior) => {
       const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+      setMouseYRatio(ratio);
       const node = findNearestNode(ratio);
       if (node) {
         scrollToNode(node, behavior);
       }
     };
 
-    jumpToPointer(event.clientY, "smooth");
     const onMove = (moveEvent: MouseEvent) => {
       if (!draggingRef.current) return;
+      if (!dragged && Math.abs(moveEvent.clientY - startY) < 4) return;
+      if (!dragged) {
+        dragged = true;
+        suppressNextClickRef.current = true;
+        setMinimapHovered(false);
+      }
       jumpToPointer(moveEvent.clientY, "auto");
     };
     const onUp = () => {
       draggingRef.current = false;
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      if (dragged) {
+        setTimeout(() => { suppressNextClickRef.current = false; }, 0);
+      }
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -600,105 +604,109 @@ export function ChatMinimap({
 
   if (!visible) return null;
 
-  const lastNodeTop = positionedNodes.length > 0
-    ? positionedNodes[positionedNodes.length - 1].topRatio * minimapHeight
+  const spineHeight = Math.max(1, positionedNodes.length * nodeGap);
+  const activeNode = activeIndex === null ? null : (positionedNodes[activeIndex] ?? null);
+  const mercuryHeight = Math.max(14, Math.min(nodeGap - 6, 40));
+  const mercuryTop = activeNode
+    ? Math.max(
+        MINIMAP_PADDING,
+        Math.min(
+          MINIMAP_PADDING + spineHeight - mercuryHeight,
+          activeNode.topRatio * minimapHeight - mercuryHeight / 2,
+        ),
+      )
     : MINIMAP_PADDING;
-  const railHeight = Math.max(1, lastNodeTop - MINIMAP_PADDING);
+  const hoverBarHeight = Math.max(10, Math.min(nodeGap - 10, 32));
+  const whisperNode = !minimapHovered && hoveredIndex !== null
+    ? (positionedNodes[hoveredIndex] ?? null)
+    : null;
+  const whisperText = whisperNode ? getUserPreview(whisperNode.targetTurn.userMessage) : "";
+  const whisperTop = whisperNode
+    ? Math.max(24, Math.min(minimapHeight - 24, whisperNode.topRatio * minimapHeight))
+    : 0;
 
   return (
     <div
       ref={containerRef}
+      className={styles.rail}
       onMouseDown={handleMouseDown}
       onMouseMove={(event) => {
         const rect = event.currentTarget.getBoundingClientRect();
         setMouseYRatio((event.clientY - rect.top) / rect.height);
       }}
-      style={{
-        width: MINIMAP_WIDTH,
-        flexShrink: 0,
-        position: "relative",
-        cursor: "pointer",
-        userSelect: "none",
-        background: "transparent",
-        overflow: "visible",
-      }}
+      onMouseLeave={() => setHoveredIndex(null)}
     >
+      {/* Continuous architectural 1px spine */}
       <div
-        style={{
-          position: "absolute",
-          left: "50%",
-          top: MINIMAP_PADDING,
-          height: railHeight,
-          width: 1,
-          background: "var(--border)",
-          transform: "translateX(-50%)",
-          zIndex: 0,
-        }}
+        className={styles.spine}
+        style={{ top: MINIMAP_PADDING, height: spineHeight }}
       />
 
+      {/* Flowing liquid mercury pillar indicating the active turn */}
+      {activeNode && (
+        <div
+          aria-hidden="true"
+          className={styles.mercury}
+          style={{ top: mercuryTop, height: mercuryHeight }}
+        />
+      )}
+
       {positionedNodes.map((node) => {
-        const isNearest = minimapHovered && nearestNode?.index === node.index;
         const isActive = activeIndex === node.index;
+        const isHovered = hoveredIndex === node.index;
+        const segTop = MINIMAP_PADDING + node.index * nodeGap;
 
         return (
           <div
             key={node.index}
+            className={styles.segment}
             data-minimap-node-index={node.index}
             data-minimap-node-active={isActive ? "" : undefined}
+            data-hovered={isHovered ? "true" : undefined}
             style={{
-              position: "absolute",
-              top: `${node.topRatio * 100}%`,
-              transform: "translateY(-50%)",
-              left: 0,
-              right: 0,
+              top: segTop,
               height: Math.max(1, nodeGap),
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              pointerEvents: "none",
-              zIndex: 2,
             }}
           >
+            {node.index > 0 && <span className={styles.beatTick} aria-hidden="true" />}
             <button
               type="button"
-              style={{
-                width: 14,
-                height: 14,
-                padding: 0,
-                display: "grid",
-                placeItems: "center",
-                border: "none",
-                borderRadius: "50%",
-                background: "transparent",
-                cursor: "pointer",
-                pointerEvents: "auto",
-              }}
+              className={styles.segmentTrigger}
               data-minimap-trigger=""
               aria-label={t("chat.openHistoryPreview")}
               aria-expanded={minimapHovered}
-              onMouseDown={(event) => event.stopPropagation()}
+              onMouseEnter={() => setHoveredIndex(node.index)}
+              onFocus={() => setHoveredIndex(node.index)}
+              onBlur={() => setHoveredIndex((current) => (current === node.index ? null : current))}
               onClick={() => {
+                if (suppressNextClickRef.current) return;
                 setMouseYRatio(node.topRatio);
-                setMinimapHovered((open) => open && nearestNodeIndex === node.index ? false : true);
+                setMinimapHovered((open) => (open && nearestNodeIndex === node.index ? false : true));
               }}
             >
               <span
                 aria-hidden="true"
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: "50%",
-                  background: isActive ? "var(--minimap-node-active)" : "var(--minimap-node)",
-                  boxShadow: "none",
-                  animation: isActive ? "minimap-breathe 2.2s ease-in-out infinite" : "none",
-                  transition: "transform 0.1s, background 0.1s",
-                  transform: isNearest ? "scale(1.25)" : "scale(1)",
-                }}
+                className={styles.hoverBar}
+                style={{ height: hoverBarHeight }}
               />
             </button>
           </div>
         );
       })}
+
+      {/* Lightweight single-line whisper preview while hovering the spine */}
+      {whisperNode && whisperText && (
+        <div
+          aria-hidden="true"
+          className={styles.whisper}
+          style={{ top: whisperTop }}
+        >
+          <span className={styles.whisperIndex}>
+            {String(whisperNode.index + 1).padStart(2, "0")}
+          </span>
+          <span className={styles.whisperText}>{whisperText}</span>
+        </div>
+      )}
 
       {minimapHovered && allNodes.length > 0 && (
         <div

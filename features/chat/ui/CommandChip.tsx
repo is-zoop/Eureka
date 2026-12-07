@@ -1,9 +1,12 @@
 "use client";
 
-import type { CSSProperties, ReactNode, Ref } from "react";
-import { XIcon } from "lucide-react";
+import type { ReactNode } from "react";
+import { BotIcon, XIcon } from "lucide-react";
 import { LabelTooltip } from "@/features/workspace/ui/LabelTooltip";
 import type { ComposerPlugin } from "@/features/extensions/shared/plugin-selection";
+import type { SubagentSummary } from "@/features/subagents/shared/subagent";
+import { subagentAvatarUrl } from "@/features/subagents/shared/subagent-avatar";
+import { SubagentAvatar } from "@/features/subagents/ui/SubagentAvatar";
 import { OrganizationCapabilityIcon } from "../../extensions/ui/OrganizationCapabilityIcon";
 import { AutomationIcon } from "../../automation/ui/AutomationIcon";
 import { AutomationAppIcon } from "../../automation/ui/AutomationAppIcon";
@@ -19,6 +22,8 @@ export type SlashCommandPaletteItem = SlashCommandInfo | {
   source: "builtin";
 } | {
   name: string; description: string; source: "plugin"; plugin: ComposerPlugin;
+} | {
+  name: string; description: string; source: "subagent"; subagent: SubagentSummary;
 };
 
 export type SlashCommandSource = SlashCommandPaletteItem["source"];
@@ -33,14 +38,15 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandPaletteItem[] = [
   { name: "copy", labelKey: "chat.commandCopyLabel", description: "chat.commandCopy", source: "builtin" },
 ];
 
-type CommandPaletteSource = "builtin" | "plugin" | "extension" | "skill";
+type CommandPaletteSource = "builtin" | "plugin" | "extension" | "skill" | "subagent";
 
 export function getSlashLabel(command: SlashCommandPaletteItem, t: (key: string) => string): string {
   if (command.source === "builtin") return t(command.labelKey);
-  return command.source === "plugin" ? command.name : composerCommandLabel(command.name);
+  return command.source === "plugin" || command.source === "subagent" ? command.name : composerCommandLabel(command.name);
 }
 
 export function CommandPaletteIcon({ kind, commandName }: { kind: "add" | "plan" | CommandPaletteSource; commandName?: string }) {
+  if (kind === "subagent") return <BotIcon size={16} aria-hidden="true" />;
   const common = {
     width: 16,
     height: 16,
@@ -88,6 +94,9 @@ export function CommandPaletteIcon({ kind, commandName }: { kind: "add" | "plan"
 }
 
 export function SlashCommandPaletteIcon({ command, source }: { command: SlashCommandPaletteItem; source: CommandPaletteSource }) {
+  if (command.source === "subagent" && command.subagent.avatar) {
+    return <SubagentAvatar src={subagentAvatarUrl(command.subagent)} className="size-[18px]" iconSize={15} />;
+  }
   if (command.source === "plugin") {
     const { automation, automationIcon } = command.plugin;
     if (automation && automationIcon) return <AutomationAppIcon app={{ id: automation.id, managedPlugin: automationIcon.managedPlugin, presentation: automationIcon.presentation }} identity={automationIcon.identity} size={16} />;
@@ -99,48 +108,31 @@ export function SlashCommandPaletteIcon({ command, source }: { command: SlashCom
 }
 
 type CommandChipProps = {
-  command: SlashCommandPaletteItem;
+  command?: SlashCommandPaletteItem;
   label: string;
   icon?: ReactNode;
-  editorRef?: Ref<HTMLSpanElement>;
+  tooltip?: string;
   remove?: { label: string; disabled: boolean; action: () => void };
-  disclosure?: { expanded: boolean; action: () => void };
+  disclosure?: { label: string; expanded: boolean; action: () => void };
 };
 
-const inlineChipStyle: CSSProperties = {
-  display: "inline-flex", alignItems: "center", gap: 6,
-  height: "max(28px, var(--message-line-height))", boxSizing: "border-box", padding: "2px 6px 2px 8px",
-  border: "1px solid color-mix(in srgb, var(--accent) 12%, var(--border))", borderRadius: "var(--radius-card)",
-  background: "color-mix(in srgb, var(--accent) 7%, var(--bg-panel))", color: "var(--accent)",
-  fontWeight: 600, fontSize: "var(--message-font-size)", lineHeight: "20px",
-};
-
-export function CommandChip({ command, label, icon, editorRef, remove, disclosure }: CommandChipProps) {
-  const builtIn = command.source === "builtin";
-  const source = command.source === "prompt" ? "builtin" : command.source;
-  const className = builtIn ? "composer-command-chip" : "composer-command-chip message-resource-tag message-resource-capability";
+export function CommandChip({ command, label, icon, tooltip, remove, disclosure }: CommandChipProps) {
   const contents = <>
-    {icon ?? <SlashCommandPaletteIcon command={command} source={source} />}
-    <span className="message-resource-label" style={builtIn ? undefined : { fontWeight: 500 }}>{label}</span>
+    <span className="composer-command-icon" aria-hidden="true">
+      {icon ?? (command && <SlashCommandPaletteIcon command={command} source={command.source === "prompt" ? "builtin" : command.source} />)}
+    </span>
+    <span className="message-resource-label">{label}</span>
   </>;
   if (disclosure) {
-    const invocation = `/${command.name}`;
-    return <LabelTooltip content={invocation}>
-      <button type="button" className={className} style={inlineChipStyle} aria-label={invocation} aria-expanded={disclosure.expanded} onClick={disclosure.action}>{contents}</button>
+    return <LabelTooltip content={tooltip ?? disclosure.label}>
+      <button type="button" className="composer-command-chip" aria-label={disclosure.label} aria-expanded={disclosure.expanded} onClick={disclosure.action}>{contents}</button>
     </LabelTooltip>;
   }
-  return <LabelTooltip content={label}>
-    <span
-      ref={editorRef}
-      className={className}
-      data-builtin={builtIn || undefined}
-      style={editorRef ? { ...inlineChipStyle, position: "absolute", top: 0, left: 0, zIndex: 1, pointerEvents: "auto", maxWidth: "calc(100% - 48px)" }
-        : builtIn ? undefined : inlineChipStyle}
-    >
+  return <LabelTooltip content={tooltip ?? label}>
+    <span className="composer-command-chip">
       {contents}
-      {remove && <button type="button" disabled={remove.disabled} onClick={remove.action} aria-label={remove.label}
-        style={editorRef ? { display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0, width: 20, height: 20, border: 0, borderRadius: 4, background: "transparent", color: "inherit", cursor: remove.disabled ? "default" : "pointer" } : undefined}>
-        {editorRef ? "×" : <XIcon size={12} aria-hidden="true" />}
+      {remove && <button type="button" disabled={remove.disabled} onClick={remove.action} aria-label={remove.label}>
+        <XIcon size={12} aria-hidden="true" />
       </button>}
     </span>
   </LabelTooltip>;

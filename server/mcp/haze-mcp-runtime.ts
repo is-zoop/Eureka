@@ -56,11 +56,10 @@ export async function listConfiguredHazeMcpServers(cwd: string, projectTrusted: 
       catch { enabled = false; }
     }
     for (const server of plugin.manifest.servers) {
-      if (server.auth && !plugin.approvedUrls.includes(server.url)) enabled = false;
       servers.push({
         name: pluginMcpName(install, server.name),
         label: plugin.manifest.servers.length === 1 ? install.name : `${install.name} · ${server.name}`,
-        enabled,
+        enabled: enabled && (!server.auth || plugin.approvedUrls.includes(server.url)),
       });
     }
   }

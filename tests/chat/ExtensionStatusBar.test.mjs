@@ -108,7 +108,7 @@ test("MCP details distinguish enabled, connected, cached and authentication stat
   assert.match(html, /failed 15 seconds earlier/);
   assert.match(html, /no detailed error text/);
   assert.match(html, /not been synchronized/);
-  assert.match(html, /—/);
+  assert.deepEqual(html.match(/Known resources: [^<]+/g), ["Known resources: 2"]);
   assert.doesNotMatch(html, /mcpStatus\./);
 });
 
@@ -128,4 +128,28 @@ test("MCP details keep installed servers visible when their runtime has no snaps
   } });
   assert.match(live, /Atlas.*Connected.*Disabled fixture/);
   assert.equal((live.match(/>Atlas</g) ?? []).length, 1);
+});
+
+test("MCP switches precede status text for connected and dormant connectors", () => {
+  const html = renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(McpStatusDetails, {
+    status: { sessionId: "session-a", updatedAt: "", totalTools: 1, servers: [
+      { name: "live", state: "connected", disabled: false, toolCount: 1 },
+    ] },
+    configured: [{ name: "offline", label: "Offline fixture", enabled: true }],
+    onToggle() {},
+  })));
+  assert.match(html, /role="switch"[^>]*aria-checked="true"[^>]*>.*?<button[^>]*aria-expanded="false"[^>]*>Connected/);
+  assert.match(html, /Offline fixture<\/span><button[^>]*role="switch"[^>]*aria-checked="true"[^>]*>.*?<span[^>]*>Not connected<\/span>/);
+});
+
+test("MCP details show resource counts only for connectors with known resource support", () => {
+  const html = renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(McpStatusDetails, {
+    status: { sessionId: "session-a", updatedAt: "", totalTools: 4, servers: [
+      { name: "unknown", state: "connected", disabled: false, toolCount: 1 },
+      { name: "tools-only", state: "connected", disabled: false, toolCount: 1, supportsResources: false, resourceCount: 0 },
+      { name: "unlisted", state: "connected", disabled: false, toolCount: 1, supportsResources: true },
+      { name: "empty", state: "connected", disabled: false, toolCount: 1, supportsResources: true, resourceCount: 0 },
+    ] },
+  })));
+  assert.deepEqual(html.match(/Known resources: [^<]+/g), ["Known resources: —", "Known resources: 0"]);
 });

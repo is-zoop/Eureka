@@ -5,7 +5,7 @@ import ReactMarkdown, { defaultUrlTransform, type Components, type Options } fro
 import type { Root, RootContent } from "hast";
 import { resolveLocalFileHref } from "@/features/files/shared/file-links";
 import { encodeFilePathForApi } from "@/features/files/shared/file-paths";
-import { markdownRehypePlugins, markdownRemarkPlugins, markdownSafeRehypePlugins, normalizeDisplayMath } from "@/components/content/markdown";
+import { markdownRehypePlugins, markdownRemarkPlugins, markdownSafeRehypePlugins, normalizeDisplayMath, remarkDeferIncompleteTable } from "@/components/content/markdown";
 import { MermaidBlock, CodeBlock } from "./MermaidBlock";
 import { rehypeStreamReveal, streamRevealParts } from "@/features/chat/shared/stream-reveal";
 import { useTextReveal } from "@/features/chat/client/useTextReveal";
@@ -24,10 +24,15 @@ interface MarkdownBodyProps {
   revealKey?: string;
   revealPart?: number;
   revealStructured?: boolean;
+  deferIncompleteTable?: boolean;
+  pacedReveal?: boolean;
 }
 
 const InsideMarkdownLink = createContext(false);
 const LOCAL_FILE_MARKER = "#eureka-local-file=";
+const streamingTableRemarkPlugins: Options["remarkPlugins"] = [
+  ...(markdownRemarkPlugins ?? []), remarkDeferIncompleteTable,
+];
 
 function preserveLocalFileLinks(cwd?: string) {
   return (tree: Root) => {
@@ -66,15 +71,15 @@ export function RevealedPlainText({ children, revealKey }: { children: string; r
     : text);
 }
 
-export const MarkdownBody = memo(function MarkdownBody({ children, className, isStreaming, cwd, sessionId, onOpenFile, remote = false, revealKey, revealPart, revealStructured = false }: MarkdownBodyProps) {
+export const MarkdownBody = memo(function MarkdownBody({ children, className, isStreaming, cwd, sessionId, onOpenFile, remote = false, revealKey, revealPart, revealStructured = false, deferIncompleteTable = false, pacedReveal = false }: MarkdownBodyProps) {
   const normalizedMarkdown = useMemo(() => normalizeDisplayMath(children), [children]);
-  const reveal = useTextReveal(normalizedMarkdown, Boolean(isStreaming), revealKey, revealPart);
+  const reveal = useTextReveal(normalizedMarkdown, Boolean(isStreaming), revealKey, revealPart, pacedReveal);
   const rehypePlugins = useMemo<NonNullable<Options["rehypePlugins"]>>(() => {
     const plugins = remote ? markdownSafeRehypePlugins : markdownRehypePlugins ?? [];
     const withLocalFiles: NonNullable<Options["rehypePlugins"]> = !remote && onOpenFile
       ? [...plugins.slice(0, 1), [preserveLocalFileLinks, cwd], ...plugins.slice(1)] : plugins;
-    return reveal.batches.length ? [...withLocalFiles, [rehypeStreamReveal, reveal, revealStructured]] : withLocalFiles;
-  }, [cwd, onOpenFile, remote, reveal, revealStructured]);
+    return reveal.batches.length ? [...withLocalFiles, [rehypeStreamReveal, reveal, revealStructured || pacedReveal]] : withLocalFiles;
+  }, [cwd, onOpenFile, remote, reveal, revealStructured, pacedReveal]);
   // Stable renderer identities keep stateful blocks mounted across message hover updates.
   const components = useMemo<Components>(() => ({
     span({ node, children, ...props }) {
@@ -198,7 +203,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
     <div className={["markdown-body", className].filter(Boolean).join(" ")} data-streaming={Boolean(isStreaming)}>
       <ReactMarkdown
         skipHtml={remote}
-        remarkPlugins={markdownRemarkPlugins}
+        remarkPlugins={isStreaming && deferIncompleteTable ? streamingTableRemarkPlugins : markdownRemarkPlugins}
         rehypePlugins={rehypePlugins}
         components={components}
       >

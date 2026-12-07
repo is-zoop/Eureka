@@ -62,7 +62,9 @@ test("existing-session skill command rows inherit the plugin icon from matching 
 test("draft selections render removable plugin labels without a manual browser entry", () => {
   setDraft("plugin-ui", { value: "查询", images: [], selectedPlugins: [plugin] });
   const html = render(React.createElement(ChatInput, { onSend() {}, onAbort() {}, isStreaming: false, draftKey: "plugin-ui" }));
-  assert.match(html, /Atlas数据助手/); assert.match(html, /移除 Atlas数据助手/); assert.doesNotMatch(html, /composer-browser-entry|◉ 浏览器/);
+  assert.match(html, /class="composer-command-row"/);
+  assert.match(html, /class="composer-command-chip"/);
+  assert.match(html, /Atlas数据助手/); assert.match(html, /aria-label="(?:Remove command|移除命令) Atlas数据助手"/); assert.doesNotMatch(html, /composer-browser-entry|◉ 浏览器/);
   assert.match(html, /<img[^>]+src="\/api\/organization-extensions\/42\/icon\?source=https%3A%2F%2Fhaze.example"/);
   clearDraft("plugin-ui");
 });
@@ -72,18 +74,16 @@ test("selected skill commands render a removable icon chip and keep arguments in
   const html = render(React.createElement(ChatInput, { onSend() {}, onAbort() {}, isStreaming: false, draftKey: "skill-chip",
     slashCommands: [{ source: "skill", name: "skill:atlas-ask", organizationCapability: { capabilityId: "42", source: plugin.source } }],
   }));
-  assert.match(html, /class="composer-command-chip[^"]*"/);
-  assert.match(html, /<span(?=[^>]*class="composer-command-chip[^"]*")(?=[^>]*data-slot="tooltip-trigger")[^>]*style="[^"]*display:inline-flex;align-items:center;gap:6px/);
+  const commandRow = html.match(/<div class="composer-command-row"[^>]*>.*?<\/div>/s)?.[0];
+  assert.ok(commandRow);
+  assert.match(commandRow, /class="composer-command-chip"/);
   assert.doesNotMatch(html, /\btitle="atlas-ask"/);
-  assert.match(html, /class="composer-command-chip[^"]*"[^>]+style="[^"]*border:1px solid [^"]*border-radius:var\(--radius-card\);[^"]*background:/);
-  assert.match(html, /class="composer-command-editor" style="position:relative;min-width:0"/);
-  assert.match(html, /class="composer-command-chip[^"]*"[^>]+style="[^"]*position:absolute;top:0;left:0/);
-  assert.match(html, /<textarea[^>]+style="[^"]*text-indent:var\(--composer-command-indent, 0px\)/);
-  assert.match(html, /<textarea[^>]+style="[^"]*transition-property:color, opacity/);
-  assert.doesNotMatch(html, /composer-command-row/);
-  assert.match(html, /aria-label="(?:Remove command|移除命令) atlas-ask"/);
-  assert.match(html, /src="\/api\/organization-extensions\/42\/icon/);
-  assert.match(html, /<textarea[^>]*>查询昨日天猫流量<\/textarea>/);
+  assert.match(commandRow, /aria-label="(?:Remove command|移除命令) atlas-ask"/);
+  assert.match(commandRow, /src="\/api\/organization-extensions\/42\/icon/);
+  const textarea = html.match(/<textarea[^>]*>查询昨日天猫流量<\/textarea>/)?.[0];
+  assert.ok(textarea);
+  assert.doesNotMatch(textarea, /text-indent:/);
+  assert.ok(html.indexOf(commandRow) + commandRow.length <= html.indexOf(textarea));
   assert.doesNotMatch(html, /<textarea[^>]*>\/skill:/);
   clearDraft("skill-chip");
 });

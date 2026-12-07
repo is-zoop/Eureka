@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { InfoIcon, RefreshCwIcon } from "lucide-react";
 import { useI18n } from "@/hooks/useI18n";
+import { notifyModelCatalogUpdated } from "@/features/chat/client/model-catalog-cache";
 import { LabelTooltip } from "../../workspace/ui/LabelTooltip";
 import styles from "./ModelsSettings.module.css";
 import { SettingsCard } from "../../../components/SettingsLayout";
@@ -35,7 +36,7 @@ export function PiCatalogSync({ settings = false }: { settings?: boolean }) {
       });
       if (!response.ok) throw new Error("Catalog update failed");
       setStatus(await response.json() as CatalogStatus);
-      window.dispatchEvent(new Event("eureka-models-updated"));
+      notifyModelCatalogUpdated();
     } catch { setFailed(true); }
     finally { setBusy(false); }
   };

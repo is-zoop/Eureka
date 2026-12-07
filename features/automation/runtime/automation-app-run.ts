@@ -6,7 +6,7 @@ export interface AppFileRef { grantId: string; relative?: string; label?: string
 export interface AppFileGrant { id: string; fieldId: string; path: string; kind: "file" | "directory"; access: "read" | "readwrite"; digest: string }
 export interface AppConfiguration { schemaVersion: 1; revision: number; values: Record<string, AppJson> }
 export type AppRunStatus = "running" | "waiting-user" | "waiting-browser" | "cancelling" | "completed" | "failed" | "cancelled" | "interrupted";
-export interface AppRunEvent { seq: number; runId: string; at: string; kind: "run" | "node" | "log" | "artifact" | "question"; status: string; nodeId?: string; execution?: number; message?: string; inputRef?: string; outputRef?: string }
+export interface AppRunEvent { seq: number; runId: string; at: string; kind: "run" | "node" | "log" | "progress" | "artifact" | "question"; status: string; nodeId?: string; execution?: number; message?: string; progress?: { current?: number; total?: number }; inputRef?: string; outputRef?: string }
 export interface AppArtifact { id: string; name: string; mediaType: string; size: number; sha256?: string }
 export interface AppRunRecord {
   schemaVersion: 1; id: string; appId: string; version: string; digest: string; runtimeId: string; serverId: string; serverPid: number; actionId: string;

@@ -56,8 +56,9 @@ export function MessageResourceTags({ plugins, references, command, skillLocatio
   return <div className={styles.row}>
     {command && <CommandChip command={command} label={commandLabel}
       icon={skill && !command.organizationCapability ? <MessageCapabilityIcon skill={{ name: commandLabel, location: skillLocation }} cwd={cwd} /> : undefined}
-      disclosure={skill ? { expanded, action: onToggleSkill } : undefined} />}
-    {plugins.map(plugin => <span className={`${styles.tag} ${styles.capability}`} key={`${plugin.source}:${plugin.capabilityId}`}><MessageCapabilityIcon plugin={plugin} cwd={cwd} /><span className={styles.label}>{plugin.name}</span></span>)}
+      disclosure={skill ? { label: `/${command.name}`, expanded, action: onToggleSkill } : undefined} />}
+    {plugins.map(plugin => <CommandChip key={`${plugin.source}:${plugin.capabilityId}`}
+      label={plugin.name} icon={<MessageCapabilityIcon plugin={plugin} cwd={cwd} />} />)}
     {references.map(reference => {
       const name = reference.path.replace(/\\/g, "/").split("/").at(-1) || reference.path;
       return <LabelTooltip key={`${reference.isDir}:${reference.path}`} content={reference.path}><button type="button" className={styles.tag} aria-label={t("chat.openReference", { path: reference.path })} onClick={() => onOpenReference?.(reference)}><span className={styles.icon}>{reference.isDir ? <FolderIcon size={16} /> : getFileIcon(name, 16)}</span><span className={styles.label}>{name}{reference.isDir ? "/" : ""}</span></button></LabelTooltip>;

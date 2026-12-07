@@ -1,32 +1,30 @@
-import type { HTMLAttributes } from "react";
+"use client";
+
+import { Checkbox as CheckboxPrimitive } from "@base-ui/react/checkbox";
+import { CheckIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-type CheckboxProps = Omit<HTMLAttributes<HTMLSpanElement>, "children"> & {
-  checked?: boolean;
-  disabled?: boolean;
+type CheckboxProps = Omit<CheckboxPrimitive.Root.Props, "className"> & {
+  className?: string;
 };
 
-function Checkbox({ checked = false, disabled = false, className, ...props }: CheckboxProps) {
+function Checkbox({ className, ...props }: CheckboxProps) {
   return (
-    <span
-      role="checkbox"
-      aria-checked={checked}
-      aria-disabled={disabled || undefined}
-      aria-readonly="true"
-      tabIndex={-1}
-      data-state={checked ? "checked" : "unchecked"}
+    <CheckboxPrimitive.Root
+      data-slot="checkbox"
       className={cn(
-        "inline-grid size-4 shrink-0 place-items-center rounded-[4px] border shadow-xs transition-colors",
-        checked
-          ? "border-[var(--text)] bg-[var(--text)] text-[var(--bg-panel)]"
-          : "border-[var(--border)] bg-[var(--bg-panel)] text-transparent",
-        disabled ? "cursor-default" : "cursor-pointer",
+        "peer relative inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border border-[var(--border)] bg-[var(--bg-panel)] shadow-xs outline-none transition-[color,background-color,border-color,box-shadow] focus-visible:border-[var(--input-focus-border)] focus-visible:ring-2 focus-visible:ring-[var(--input-focus-ring)] data-disabled:cursor-not-allowed data-disabled:opacity-50 data-checked:border-[var(--text)] data-checked:bg-[var(--text)] data-checked:text-[var(--bg-panel)] dark:bg-white/5",
         className,
       )}
       {...props}
     >
-      {checked && <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>}
-    </span>
+      <CheckboxPrimitive.Indicator
+        data-slot="checkbox-indicator"
+        className="grid place-content-center text-current transition-none"
+      >
+        <CheckIcon size={12} strokeWidth={2.75} aria-hidden="true" />
+      </CheckboxPrimitive.Indicator>
+    </CheckboxPrimitive.Root>
   );
 }
 

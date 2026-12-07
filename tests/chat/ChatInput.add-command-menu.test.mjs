@@ -13,10 +13,11 @@ test("opens the add command palette from the plus button", () => {
   assert.match(source, /height: isMobile \? 280 : 320/);
 });
 
-test("groups commands into add, built-in, plugin, extension, and skill sections", () => {
-  assert.match(source, /const COMMAND_PALETTE_SOURCES = \["builtin", "plugin", "extension", "skill"\] as const/);
+test("groups commands into add, subagent, built-in, plugin, extension, and skill sections", () => {
+  assert.match(source, /const COMMAND_PALETTE_SOURCES = \["subagent", "builtin", "plugin", "extension", "skill"\] as const/);
   assert.match(source, /command\.source === "builtin" \|\| command\.source === "prompt"/);
   assert.match(source, /<CommandGroup heading=\{t\("chat\.add"\)\}>/);
+  assert.match(source, /<CommandGroup heading=\{t\("subagents\.commandGroup"\)\}>/);
   assert.match(source, /<CommandPaletteIcon kind="add"/);
   assert.match(source, /<SlashCommandPaletteIcon command=\{command\} source=\{group\.source\}/);
 });

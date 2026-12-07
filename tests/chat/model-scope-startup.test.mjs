@@ -4,7 +4,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const source = await readFile(new URL("../../features/chat/client/useAgentSession.ts", import.meta.url), "utf8");
-const { getCachedModelCatalog, getCatalogDefaultModel, getCatalogThinkingPin, loadModelCatalog } =
+const { getCachedGlobalModelCatalog, getCachedModelCatalog, getCatalogDefaultModel, getCatalogThinkingPin, loadGlobalModelCatalog, loadModelCatalog, notifyModelCatalogUpdated, MODEL_CATALOG_UPDATED_EVENT } =
   await createJiti(import.meta.url, { tsconfigPaths: true }).import("../../features/chat/client/model-catalog-cache.ts");
 
 function catalog(id, pin) {
@@ -54,6 +54,46 @@ test("a failed refresh retains the previous default but a valid empty catalog cl
   assert.deepEqual(getCachedModelCatalog(cwd), previous);
   await loadModelCatalog(cwd);
   assert.equal(getCatalogDefaultModel(getCachedModelCatalog(cwd)), null);
+});
+
+test("global settings reuse the directory across mounts and refresh after a model change", async (t) => {
+  const previous = catalog("global-previous", "high");
+  const next = catalog("global-updated", "low");
+  const first = Promise.withResolvers();
+  const window = new EventTarget();
+  const oldWindow = globalThis.window;
+  globalThis.window = window;
+  let refreshEvents = 0;
+  window.addEventListener(MODEL_CATALOG_UPDATED_EVENT, () => { refreshEvents++; });
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url, "/api/models?scope=global");
+    ++calls;
+    if (calls === 1) return first.promise;
+    if (calls === 2) return Response.json({ models: {}, modelList: [], modelError: "temporarily unavailable" });
+    return Response.json(next);
+  });
+  try {
+    const preload = loadGlobalModelCatalog();
+    assert.equal(loadGlobalModelCatalog(), preload);
+    first.resolve(Response.json(previous));
+    await preload;
+    assert.deepEqual(getCachedGlobalModelCatalog(), previous);
+    assert.deepEqual(await loadGlobalModelCatalog(), previous);
+    assert.equal(calls, 1);
+    assert.equal(getCachedModelCatalog(""), undefined);
+
+    notifyModelCatalogUpdated();
+    assert.equal(refreshEvents, 1);
+    assert.deepEqual(getCachedGlobalModelCatalog(), previous);
+    await assert.rejects(loadGlobalModelCatalog(), /temporarily unavailable/);
+    assert.deepEqual(getCachedGlobalModelCatalog(), previous);
+    assert.deepEqual(await loadGlobalModelCatalog(true), next);
+    assert.equal(calls, 3);
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window;
+    else globalThis.window = oldWindow;
+  }
 });
 
 test("new-session startup sends only explicit browser overrides", () => {

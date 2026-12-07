@@ -32,6 +32,7 @@ export interface InitialModelScopeOptions {
   requestedModel?: { provider: string; modelId: string };
   defaultModel?: { provider: string; modelId: string };
   thinkingLevel?: ThinkingLevel;
+  fallbackToAvailable?: boolean;
 }
 
 export interface InitialModelScopeResult {
@@ -130,7 +131,8 @@ export function selectInitialModelScope(
   const defaultVisible = !requested && !fallbackScoped && defaultRef
     ? scope.visible.find((model) => matchesModel(model, defaultRef))
     : undefined;
-  const selectedModel = requested ?? fallbackScoped?.model ?? defaultVisible;
+  const selectedModel = requested ?? fallbackScoped?.model ?? defaultVisible
+    ?? (options.fallbackToAvailable ? scope.visible[0] : undefined);
   const scopedSelection = requestedScoped ?? fallbackScoped;
   const thinkingLevel = options.thinkingLevel ?? scopedSelection?.thinkingLevel;
 

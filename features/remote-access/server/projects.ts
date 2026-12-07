@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join, parse, resolve } from "node:path";
-import { getRpcSessionInfos } from "../../../server/agent/rpc-session-registry";
+import { getRpcSessionInfos, peekRpcSession } from "../../../server/agent/rpc-session-registry";
 import { creationOwnerFromCwd } from "../../automation/authoring/automation-creation-auth";
-import { listAllSessions, mergeSessionLists } from "../../sessions/server/session-reader";
+import { listAllSessions, mergeSessionLists, readSessionHeader } from "../../sessions/server/session-reader";
 import { resolveProject } from "../../sessions/server/worktree";
+import { readSubagentChat } from "../../subagents/shared/subagent";
 import type { RemoteProject } from "../shared/types";
 import { RemoteAccessError } from "./store";
 
@@ -15,7 +16,16 @@ export function projectId(root: string) {
 
 export async function remoteSessionCandidates() {
   const sessions = mergeSessionLists(await listAllSessions(), getRpcSessionInfos())
-    .filter(session => session.cwd && !creationOwnerFromCwd(session.cwd));
+    .filter(session => {
+      if (!session.cwd || creationOwnerFromCwd(session.cwd)) return false;
+      try {
+        const live = peekRpcSession(session.id);
+        const header = live?.inner.sessionManager.getHeader() ?? (session.path ? readSessionHeader(session.path) : null);
+        return Boolean(header && !readSubagentChat(header));
+      } catch {
+        return false;
+      }
+    });
   return Promise.all(sessions.map(async session => session.projectRoot ? session : {
     ...session, projectRoot: (await resolveProject(session.cwd)).projectRoot,
   }));

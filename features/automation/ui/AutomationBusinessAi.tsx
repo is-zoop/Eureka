@@ -3,21 +3,20 @@ import { useEffect, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { AutomationAppDetail, AutomationAppIndex } from "@/features/automation/shared/automation-app";
 import { DEFAULT_BUSINESS_AI, parseBusinessAi, type BusinessAiSettings } from "@/features/automation/runtime/automation-business-ai";
-import { AutomationPublicationModelPicker } from "./AutomationPublicationModelPicker";
+import { SettingsModelPicker, SettingsReasoningPicker, type ModelPickerCatalog } from "@/components/ModelPickers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 export function AutomationBusinessAi({ detail, index, disabled }: { detail: AutomationAppDetail; index: AutomationAppIndex; disabled: boolean }) {
   const { t } = useI18n(), [draft, setDraft] = useState<BusinessAiSettings>(DEFAULT_BUSINESS_AI), [revision, setRevision] = useState<number | null>(null);
-  const [models, setModels] = useState<{ modelList: { provider: string; id: string; name: string }[]; defaultModel?: { provider: string; modelId: string }; thinkingLevels: Record<string, string[]> }>({ modelList: [], thinkingLevels: {} });
+  const [models, setModels] = useState<ModelPickerCatalog>();
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [saved, setSaved] = useState(false), [reload, setReload] = useState(0);
-  const [classifiers, setClassifiers] = useState<{ provider: string; id: string; name: string }[]>([]);
+  const [classifiers, setClassifiers] = useState<ModelPickerCatalog["modelList"]>();
   const [classifierError, setClassifierError] = useState(false);
   const endpoint = `/api/automation/apps/${detail.install.id}/ai`;
   useEffect(() => {
     const controller = new AbortController(); setRevision(null); setError("");
-    setClassifierError(false);
+    setClassifiers(undefined); setClassifierError(false);
     void fetch("/api/automation/classifier-models", { signal: controller.signal, cache: "no-store" }).then(async response => { if (!response.ok) throw new Error(); const data = await response.json(); if (!controller.signal.aborted) setClassifiers(data.models); }).catch(() => { if (!controller.signal.aborted) setClassifierError(true); });
     void (async () => { try {
       const responses = await Promise.all([fetch(endpoint, { signal: controller.signal, cache: "no-store" }), fetch("/api/models", { signal: controller.signal })]);
@@ -27,13 +26,6 @@ export function AutomationBusinessAi({ detail, index, disabled }: { detail: Auto
     } catch (cause) { if (!controller.signal.aborted) setError((cause as Error).message); } })();
     return () => controller.abort();
   }, [endpoint, reload, t]);
-  const model = draft.model ?? models.defaultModel, key = (value: { provider: string; modelId: string }) => JSON.stringify([value.provider, value.modelId]);
-  const items = [{ value: "default", name: t("automationSettings.aiDefaultModel"), provider: t("automationSettings.aiDefaultGroup"), modelId: "default" }, ...models.modelList.map(m => ({ value: key({ provider: m.provider, modelId: m.id }), name: m.name, provider: m.provider, modelId: m.id }))];
-  if (draft.model && !items.some(i => i.value === key(draft.model!))) items.push({ value: key(draft.model), name: draft.model.modelId, provider: draft.model.provider, modelId: draft.model.modelId });
-  const levels = [{ value: "auto", label: t("automationSettings.aiAuto") }, ...(model ? models.thinkingLevels[`${model.provider}:${model.modelId}`] ?? [] : []).map(value => ({ value, label: t(`automationSettings.aiThinking.${value}`) }))];
-  if (draft.thinkingLevel && !levels.some(i => i.value === draft.thinkingLevel)) levels.push({ value: draft.thinkingLevel, label: t(`automationSettings.aiThinking.${draft.thinkingLevel}`) });
-  const classifierItems = [{ value: "none", name: t("automationUi.classifierDisabled"), provider: t("automationSettings.aiDefaultGroup"), modelId: "none" }, ...classifiers.map(m => ({ value: key({ provider: m.provider, modelId: m.id }), name: m.name, provider: m.provider, modelId: m.id }))];
-  if (draft.classifierModel && !classifierItems.some(item => item.value === key(draft.classifierModel!))) classifierItems.push({ value: key(draft.classifierModel), name: draft.classifierModel.modelId, provider: draft.classifierModel.provider, modelId: draft.classifierModel.modelId });
   const locked = disabled || busy || revision === null;
   function change(next: BusinessAiSettings) { setDraft(next); setSaved(false); }
   async function save() {
@@ -46,16 +38,21 @@ export function AutomationBusinessAi({ detail, index, disabled }: { detail: Auto
     <p className="text-xs text-[var(--text-muted)]">{t("automationUi.businessAiHint")}</p>
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
       <div className="flex min-w-0 flex-col gap-2">
-        <label htmlFor="business-ai-model">{t("automationUi.businessAiModel")}</label>
-        <AutomationPublicationModelPicker fullWidth id="business-ai-model" label={t("automationUi.businessAiModel")} items={items} value={draft.model ? key(draft.model) : "default"} disabled={locked} onChange={value => { const [provider, modelId] = value === "default" ? [] : JSON.parse(value); change({ ...draft, model: value === "default" ? null : { provider, modelId }, thinkingLevel: null }); }}/>
+        <label className="text-sm font-medium" htmlFor="business-ai-model">{t("automationUi.businessAiModel")}</label>
+        <SettingsModelPicker id="business-ai-model" models={models?.modelList} value={draft.model}
+          defaultLabel={t("automationSettings.aiDefaultModel")} disabled={locked}
+          onChange={model => change({ ...draft, model, thinkingLevel: null })} />
       </div>
       <div className="flex min-w-0 flex-col gap-2">
-        <label htmlFor="business-ai-thinking">{t("automationSettings.aiThinking")}</label>
-        <Select items={levels} value={draft.thinkingLevel ?? "auto"} disabled={locked} onValueChange={value => { if (value) change({ ...draft, thinkingLevel: value === "auto" ? null : value as BusinessAiSettings["thinkingLevel"] }); }}><SelectTrigger id="business-ai-thinking"><SelectValue/></SelectTrigger><SelectContent>{levels.map(level => <SelectItem key={level.value} value={level.value}>{level.label}</SelectItem>)}</SelectContent></Select>
+        <label className="text-sm font-medium" htmlFor="business-ai-thinking">{t("chat.reasoningEffort")}</label>
+        <SettingsReasoningPicker id="business-ai-thinking" catalog={models} model={draft.model} value={draft.thinkingLevel}
+          disabled={locked} onChange={thinkingLevel => change({ ...draft, thinkingLevel })} />
       </div>
       <div className="flex min-w-0 flex-col gap-2">
-        <label htmlFor="business-ai-classifier">{t("automationUi.classifierModel")}</label>
-        <AutomationPublicationModelPicker fullWidth id="business-ai-classifier" label={t("automationUi.classifierModel")} items={classifierItems} value={draft.classifierModel ? key(draft.classifierModel) : "none"} disabled={locked} onChange={value => { const [provider, modelId] = value === "none" ? [] : JSON.parse(value); change({ ...draft, classifierModel: value === "none" ? null : { provider, modelId } }); }}/>
+        <label className="text-sm font-medium" htmlFor="business-ai-classifier">{t("automationUi.classifierModel")}</label>
+        <SettingsModelPicker id="business-ai-classifier" models={classifiers} value={draft.classifierModel ?? null}
+          defaultLabel={t("automationUi.classifierDisabled")} disabled={locked}
+          onChange={classifierModel => change({ ...draft, classifierModel })} />
         {classifierError && <span role="status" className="text-xs text-[var(--text-muted)]">{t("automationUi.classifierLoadError")}</span>}
       </div>
     </div>
