@@ -17,20 +17,43 @@ export type ModelCatalog = {
 
 // This cache survives composer remounts. Each mount still revalidates.
 const catalogCache = new CommandRequestCache<ModelCatalog>(0, 32);
+type GlobalModelCatalog = ModelCatalog & { modelList: NonNullable<ModelCatalog["modelList"]> };
+const globalCatalogKey = "/api/models?scope=global";
+const globalCatalogCache = new CommandRequestCache<GlobalModelCatalog>(60_000, 1);
+export const MODEL_CATALOG_UPDATED_EVENT = "eureka-models-updated";
+
+async function fetchModelCatalog(url: string): Promise<ModelCatalog> {
+  const response = await fetchLocalRead(url, { timeoutMs: 15_000 });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const catalog = await response.json() as ModelCatalog;
+  if (catalog.modelError && !catalog.modelList?.length) throw new Error(catalog.modelError);
+  return catalog;
+}
 
 export function getCachedModelCatalog(cwd: string): ModelCatalog | undefined {
   return catalogCache.peek(cwd);
 }
 
 export function loadModelCatalog(cwd: string, force = false): Promise<ModelCatalog> {
-  return catalogCache.load(cwd, async () => {
-    const url = cwd ? `/api/models?cwd=${encodeURIComponent(cwd)}` : "/api/models";
-    const response = await fetchLocalRead(url, { timeoutMs: 15_000 });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const catalog = await response.json() as ModelCatalog;
-    if (catalog.modelError && !catalog.modelList?.length) throw new Error(catalog.modelError);
-    return catalog;
+  const url = cwd ? `/api/models?cwd=${encodeURIComponent(cwd)}` : "/api/models";
+  return catalogCache.load(cwd, () => fetchModelCatalog(url), force);
+}
+
+export function getCachedGlobalModelCatalog(): GlobalModelCatalog | undefined {
+  return globalCatalogCache.peek(globalCatalogKey);
+}
+
+export function loadGlobalModelCatalog(force = false): Promise<GlobalModelCatalog> {
+  return globalCatalogCache.load(globalCatalogKey, async () => {
+    const catalog = await fetchModelCatalog(globalCatalogKey);
+    if (!Array.isArray(catalog.modelList)) throw new Error("Invalid model catalog");
+    return { ...catalog, modelList: catalog.modelList };
   }, force);
+}
+
+export function notifyModelCatalogUpdated() {
+  globalCatalogCache.expire(globalCatalogKey);
+  window.dispatchEvent(new Event(MODEL_CATALOG_UPDATED_EVENT));
 }
 
 export function getCatalogDefaultModel(catalog: ModelCatalog | undefined): SelectedModel | null {

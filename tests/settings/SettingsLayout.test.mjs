@@ -31,6 +31,26 @@ test("settings rows preserve label and description associations for their contro
   assert.match(html, /aria-describedby="sound-description"/);
 });
 
+test("subagent save controls sit below the bordered scrolling form without a divider", async () => {
+  const { SubagentSettingsPage } = await jiti.import("../../features/subagents/ui/SubagentSettingsPage.tsx");
+  const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+  const html = renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(SubagentSettingsPage, {
+    section: "model", onSectionChange() {}, onSubmit() {}, onCancel() {}, saving: false, busy: false,
+  }, React.createElement("input", { name: "model" }))));
+  assert.match(html, /data-slot="settings-navigation"[^>]*>[\s\S]*role="tablist"/);
+  assert.match(html, /role="tab" aria-selected="true"[^>]*id="subagent-model-tab"/);
+  const formId = html.match(/<form id="([^"]+)"/)?.[1];
+  assert.ok(formId);
+  assert.equal((html.match(/data-slot="settings-card"/g) ?? []).length, 1);
+  assert.match(html, /data-slot="settings-card"[^>]*><div[^>]*data-slot="settings-scroll"[\s\S]*<\/form><\/div><\/div><\/div><footer data-slot="settings-footer"/);
+  assert.ok(html.indexOf('data-slot="settings-scroll"') < html.indexOf("<form"));
+  const footer = html.slice(html.indexOf('<footer data-slot="settings-footer"'));
+  assert.doesNotMatch(footer, /border-t/);
+  assert.match(footer, /type="submit"/);
+  assert.ok(footer.includes(`form="${formId}"`));
+  assert.doesNotMatch(footer, /<form/);
+});
+
 test("usage statistics uses the shared page and card surfaces while loading", async () => {
   const { UsageStatisticsPage } = await jiti.import("../../features/settings/ui/UsageStatistics.tsx");
   const { I18nProvider } = await jiti.import("@/hooks/useI18n");

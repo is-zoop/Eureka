@@ -1,12 +1,11 @@
 import { stat } from "fs/promises";
 import { resolve } from "path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
   loadModelsWithCache,
   withSafeModelLoadFailure,
   type ModelsData,
 } from "@/server/models/models-cache";
-import { loadModels } from "@/server/models/available-models";
+import { loadGlobalModels, loadModels } from "@/server/models/available-models";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/features/files/server/file-access";
 import { refreshDueModelDiscoveries } from "@/server/models/model-discovery-refresh";
 import { schedulePiCatalogSync } from "@/server/models/pi-catalog-sync";
@@ -30,10 +29,9 @@ export async function GET(req: Request) {
     if (params.has("cwd")) return Response.json({ error: "Global models do not accept a project directory" }, { status: 400 });
     // Settings belong to the installed user profile, not the packaged server's
     // working directory. Do not add installation paths to the file allow-list.
-    const agentDir = getAgentDir();
     try {
       schedulePiCatalogSync();
-      return Response.json(await loadModelsWithCache(`global:${agentDir}`, () => loadModels(agentDir, true)));
+      return Response.json(await loadGlobalModels());
     } catch { return Response.json(withSafeModelLoadFailure(EMPTY_MODELS)); }
   }
   // Request-driven background refresh: never delays opening a chat, and only

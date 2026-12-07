@@ -25,6 +25,6 @@ export function QuotaWindow({ window: quota, showGroup }: { window: Subscription
     <div role="progressbar" aria-label={showGroup && quota.group ? `${quota.group} ${label}` : label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={quota.remainingPercent} className="h-1.5 overflow-hidden rounded-full bg-[var(--bg-hover)]">
       <div className={cn("h-full rounded-full", quota.remainingPercent <= 20 ? "bg-amber-600 dark:bg-amber-400" : "bg-emerald-600 dark:bg-emerald-400")} style={{ width: `${quota.remainingPercent}%` }} />
     </div>
-    {reset && <div className="flex items-center gap-1 text-xs text-[var(--text-muted)]"><ClockIcon size={13} aria-hidden="true" />{t("subscriptions.resetsAt", { date: reset })}</div>}
+    {reset && <div className="flex items-center gap-1 text-xs tabular-nums text-[var(--text-muted)]"><ClockIcon size={13} strokeWidth={1.75} aria-hidden="true" />{t("subscriptions.resetsAt", { date: reset })}</div>}
   </div>;
 }

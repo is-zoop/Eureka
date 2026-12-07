@@ -76,7 +76,7 @@ test("the reload resolver reads the latest persisted trust decision", async (t) 
 
 test("all project resource loaders and reloads enforce project trust", async () => {
   const rpcSource = await readFile(new URL("../../server/agent/rpc-manager.ts", import.meta.url), "utf8");
-  const modelsSource = await readFile(new URL("../../app/api/models/route.ts", import.meta.url), "utf8");
+  const modelsSource = await readFile(new URL("../../server/models/available-models.ts", import.meta.url), "utf8");
   const skillsSource = await readFile(new URL("../../server/extensions/skills-service.ts", import.meta.url), "utf8");
   const skillsInstallSource = await readFile(new URL("../../app/api/skills/install/route.ts", import.meta.url), "utf8");
   const pluginsSource = await readFile(new URL("../../app/api/plugins/route.ts", import.meta.url), "utf8");

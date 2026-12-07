@@ -4,7 +4,7 @@ import styles from "../../workspace/ui/Sidebar.module.css";
 import { SessionRowTitle } from "./SessionRowTitle";
 
 import { NotificationNotice } from "@/features/workspace/ui/Notifications";
-import { notify } from "@/features/workspace/shared/notification-store";
+import { dismiss, notify } from "@/features/workspace/shared/notification-store";
 import { copyText } from "@/lib/clipboard";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -14,6 +14,16 @@ import type { SessionInfo } from "@/lib/types";
 import { loadSidebarPanel, saveSidebarPanel, type SidebarPanel } from "@/features/workspace/shared/sidebar-panel-preference";
 import { dispatchSessionRowContextMenu } from "@/features/sessions/shared/session-row-context-menu";
 import { getSessionDisplayTitle } from "@/features/sessions/shared/session-display-title";
+import { changeSessionArchive } from "@/features/sessions/client/session-archive-client";
+import {
+  collectArchivableSessionIds,
+  groupSessionTreeNodes,
+  readPinnedSessionIds,
+  togglePinnedSessionId,
+  treeContainsSessionId,
+  writePinnedSessionIds,
+  type SessionTimeGroupKey,
+} from "@/features/sessions/shared/session-list-groups";
 import { getRecentTraySessions } from "@/features/workspace/platform/desktop-tray";
 import { clearLastSelectedProject, getLastSelectedProject, setLastSelectedProject } from "@/features/workspace/shared/workspace-memory";
 import { DESKTOP_MENU_COMMAND_EVENT, type DesktopMenuRequest } from "@/features/workspace/platform/desktop-menu";
@@ -44,7 +54,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { ArchiveIcon, CheckIcon, ChevronDownIcon, CopyIcon, FileTextIcon, FolderGit2Icon, FolderIcon, FolderPlusIcon, GitBranchIcon, HashIcon, PencilIcon, PlusIcon, Trash2Icon, WandIcon } from "lucide-react";
+import { ArchiveIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, FileTextIcon, FolderGit2Icon, FolderIcon, FolderPlusIcon, GitBranchIcon, HashIcon, PencilIcon, PinIcon, PinOffIcon, PlusIcon, Trash2Icon, WandIcon } from "lucide-react";
 
 declare global {
   interface Window {
@@ -228,6 +238,7 @@ function formatRelativeTime(dateStr: string, labels: {
 function getRecentProjects(sessions: SessionInfo[]): string[] {
   const latestByRoot = new Map<string, string>(); // projectRoot -> most recent modified
   for (const s of sessions) {
+    if (s.subagent) continue;
     const root = s.projectRoot ?? s.cwd;
     if (!root) continue;
     const prev = latestByRoot.get(root);
@@ -395,14 +406,11 @@ function EurekaTitle() {
 
   return (
     <button
+      type="button"
       onClick={handleClick}
-      style={{
-        background: "none", border: "none", padding: 0, cursor: "default",
-        fontWeight: 600, fontSize: 17, letterSpacing: "-0.02em",
-        color: showVersion ? "var(--accent)" : "var(--text)",
-        fontFamily: "var(--font-ui)",
-        minWidth: "6ch",
-      }}
+      className={styles.agentTitle}
+      data-show-version={showVersion || undefined}
+      aria-label={target}
     >
       {display}
     </button>
@@ -446,6 +454,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const [explorerRefreshDone, setExplorerRefreshDone] = useState(false);
   const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
   const [sessionSearchQuery, setSessionSearchQuery] = useState("");
+  const [pinnedSessionIds, setPinnedSessionIds] = useState<Set<string>>(() => new Set());
+  const [olderExpanded, setOlderExpanded] = useState(false);
+  const [archivingOlder, setArchivingOlder] = useState(false);
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => loadUnreadSessionIds());
   const markSessionRead = useCallback((id: string) => {
@@ -485,6 +496,13 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         const next = new Set([...prev].filter((id) => existingIds.has(id)));
         return next.size === prev.size ? prev : next;
       });
+      setPinnedSessionIds((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set([...prev].filter((id) => existingIds.has(id)));
+        if (next.size === prev.size) return prev;
+        writePinnedSessionIds(next);
+        return next;
+      });
       setError(null);
     } catch (e) {
       setError(String(e));
@@ -507,6 +525,15 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // Restore after hydration to keep the server and initial client markup aligned.
   useEffect(() => {
     setSidebarPanel(loadSidebarPanel());
+    setPinnedSessionIds(readPinnedSessionIds());
+  }, []);
+
+  const togglePinSession = useCallback((id: string) => {
+    setPinnedSessionIds((previous) => {
+      const next = togglePinnedSessionId(previous, id);
+      writePinnedSessionIds(next);
+      return next;
+    });
   }, []);
 
   const selectSidebarPanel = useCallback((panel: SidebarPanel) => {
@@ -737,9 +764,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     }
   }, [allSessions, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession]);
 
+  const hasProjectOrRequestedSession = allSessions.some(session => !session.subagent || session.id === initialSessionId);
   const defaultCwdRequestedRef = useRef(false);
   useEffect(() => {
-    if (loading || error || selectedCwd !== null || allSessions.length > 0 || skipInitialProjectSelection || defaultCwdRequestedRef.current) return;
+    if (loading || error || selectedCwd !== null || hasProjectOrRequestedSession || skipInitialProjectSelection || defaultCwdRequestedRef.current) return;
     defaultCwdRequestedRef.current = true;
     void fetch("/api/default-cwd", { method: "POST" })
       .then((response) => response.json() as Promise<{ cwd?: string }>)
@@ -749,7 +777,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       .catch(() => {
         // Keep the selector usable if the default workspace cannot be created.
       });
-  }, [allSessions.length, error, loading, selectedCwd, skipInitialProjectSelection]);
+  }, [error, hasProjectOrRequestedSession, loading, selectedCwd, skipInitialProjectSelection]);
 
   // Prefer an exact UI selection while a refetch is in flight. Once the
   // response catches up, the server-resolved path handles Windows case and
@@ -947,7 +975,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // Sessions of every worktree in the selected project are shown together
   const selectedProject = projectRootFor(selectedCwd);
   const projectDeleteSessionCount = projectDeleteConfirm
-    ? allSessions.filter((session) => (session.projectRoot ?? session.cwd) === projectDeleteConfirm && !session.transient).length
+    ? allSessions.filter((session) => !session.subagent && (session.projectRoot ?? session.cwd) === projectDeleteConfirm && !session.transient).length
     : 0;
 
   useEffect(() => {
@@ -960,6 +988,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const projectActivity = useMemo(() => {
     const counts = new Map<string, { running: number; unread: number }>();
     for (const s of allSessions) {
+      if (s.subagent) continue;
       const key = s.projectRoot ?? s.cwd;
       if (!key) continue;
       let entry = counts.get(key);
@@ -989,7 +1018,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     // A project is only a sidebar grouping. Deleting it removes its persisted
     // Eureka sessions, never the project's directory or source files.
     const sessionsToDelete = allSessions.filter(
-      (session) => (session.projectRoot ?? session.cwd) === project && !session.transient,
+      (session) => !session.subagent && (session.projectRoot ?? session.cwd) === project && !session.transient,
     );
     if (sessionsToDelete.length === 0) {
       setProjectDeleteConfirm(null);
@@ -1031,15 +1060,96 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         return title.toLocaleLowerCase().includes(normalizedSessionSearch);
       })
     : visibleSessions;
-  const rowActions = { generateTitle: onGenerateSessionTitle, setArchived: onSetSessionArchived, markRead: markSessionRead };
+  const rowActions: SessionRowActions = {
+    generateTitle: onGenerateSessionTitle,
+    setArchived: onSetSessionArchived,
+    markRead: markSessionRead,
+    togglePin: togglePinSession,
+  };
   const showWorktreeSwitcher = Boolean(
     worktreeState?.isGit
     && worktreeState.isTopLevel
     && selectedCwd
     && selectedProject === worktreeState.projectRoot
   );
-  // Build parent-child tree within the filtered set
+  // Build parent-child tree within the filtered set and group by pinned + time window.
   const sessionTree = buildSessionTree(filteredSessions, projectSessions);
+  const sessionGroups = groupSessionTreeNodes(sessionTree, pinnedSessionIds);
+  const olderGroup = sessionGroups.find((group) => group.key === "older");
+  const selectedInOlder = Boolean(olderGroup && treeContainsSessionId(olderGroup.nodes, selectedSessionId));
+
+  useEffect(() => {
+    if (selectedInOlder) setOlderExpanded(true);
+  }, [selectedInOlder]);
+
+  const handleArchiveOlderGroup = useCallback(async (nodes: readonly SessionTreeNode[]) => {
+    if (archivingOlder) return;
+    const ids = collectArchivableSessionIds(nodes, runningSessionIds);
+    if (ids.length === 0) {
+      notify({ type: "info", message: t("archive.running") });
+      return;
+    }
+    if (ids.length === 1) {
+      await onSetSessionArchived(ids[0], true);
+      return;
+    }
+    setArchivingOlder(true);
+    try {
+      const archivedIds: string[] = [];
+      let hadError = false;
+      for (const id of ids) {
+        try {
+          await changeSessionArchive(id, true);
+          archivedIds.push(id);
+        } catch {
+          hadError = true;
+        }
+      }
+      if (archivedIds.length > 0) {
+        await loadSessions(false, true);
+        const notificationId = notify({
+          type: "success",
+          message: t("sidebar.archivedGroup", { count: archivedIds.length }),
+          action: {
+            label: t("archive.undo"),
+            onClick: () => {
+              void (async () => {
+                let restored = 0;
+                for (const id of archivedIds) {
+                  try {
+                    await changeSessionArchive(id, false);
+                    restored++;
+                  } catch {
+                    // ignore individual restore failure
+                  }
+                }
+                dismiss(notificationId);
+                await loadSessions(false, true);
+                if (restored > 0) {
+                  notify({ type: "success", message: t("sidebar.restoredGroup", { count: restored }) });
+                }
+              })();
+            },
+          },
+        });
+      } else if (hadError) {
+        notify({ type: "error", message: t("archive.failed") });
+      }
+    } finally {
+      setArchivingOlder(false);
+    }
+  }, [archivingOlder, loadSessions, onSetSessionArchived, runningSessionIds, t]);
+
+  const groupLabel = (key: SessionTimeGroupKey): string => {
+    switch (key) {
+      case "pinned": return t("sidebar.groupPinned");
+      case "today": return t("sidebar.groupToday");
+      case "yesterday": return t("sidebar.groupYesterday");
+      case "last7Days": return t("sidebar.groupLast7Days");
+      case "last30Days": return t("sidebar.groupLast30Days");
+      case "older": return t("sidebar.groupOlder");
+    }
+  };
   const showWtFilter = Boolean(worktreeState && worktreeState.worktrees.length >= 8);
   const visibleWorktrees = worktreeState
     ? (showWtFilter && wtFilter.trim()
@@ -1888,6 +1998,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       <Tabs value={sidebarPanel} onValueChange={(value) => selectSidebarPanel(value as SidebarPanel)} className={styles.panelTabs}>
         <TabsList
           className={styles.panelTabList}
+          data-active-panel={sidebarPanel}
           aria-label={t("sidebar.content")}
           onKeyDown={(event) => {
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -1897,6 +2008,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             document.getElementById(`${sidebarId}-${panel}-tab`)?.focus();
           }}
         >
+          <span className={styles.panelTabIndicator} aria-hidden="true" />
           <TabsTrigger value="tasks" id={`${sidebarId}-tasks-tab`} aria-controls={`${sidebarId}-tasks-panel`} tabIndex={sidebarPanel === "tasks" ? 0 : -1} className={styles.panelTab}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" /><path d="M8 12h.01" /><path d="M12 12h.01" /><path d="M16 12h.01" /></svg>
             {t("sidebar.tasks")}
@@ -1955,23 +2067,64 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             {t("sidebar.noMatchingTasks")}
           </div>
         )}
-        {!loading && sessionTree.map((node) => (
-          <SessionTreeItem
-            key={node.session.id}
-            node={node}
-            selectedSessionId={selectedSessionId}
-            runningSessionIds={runningSessionIds}
-            unreadSessionIds={unreadSessionIds}
-            onSelectSession={handleSelectSessionFromList}
-            onRenamed={loadSessions}
-            actions={rowActions}
-            onSessionDeleted={(id) => {
-              onSessionDeleted?.(id);
-              loadSessions();
-            }}
-            depth={0}
-          />
-        ))}
+        {!loading && sessionGroups.map((group, groupIndex) => {
+          const isOlderCollapsed = group.collapsible && !olderExpanded && !normalizedSessionSearch;
+          const archivableOlderCount = group.key === "older"
+            ? collectArchivableSessionIds(group.nodes, runningSessionIds).length
+            : 0;
+          return (
+            <div key={group.key}>
+              <div className={`${styles.sessionGroupHeader} ${groupIndex === 0 ? styles.sessionGroupHeaderFirst : ""}`}>
+                {group.collapsible ? (
+                  <>
+                    <button
+                      type="button"
+                      className={styles.sessionGroupToggle}
+                      aria-expanded={!isOlderCollapsed}
+                      onClick={() => setOlderExpanded((value) => !value)}
+                    >
+                      <ChevronRightIcon size={12} className={styles.sessionGroupChevron} data-open={!isOlderCollapsed} aria-hidden="true" />
+                      <span>{groupLabel(group.key)} · {group.nodes.length}</span>
+                    </button>
+                    {archivableOlderCount > 0 && (
+                      <button
+                        type="button"
+                        className={styles.sessionGroupAction}
+                        disabled={archivingOlder}
+                        onClick={() => void handleArchiveOlderGroup(group.nodes)}
+                      >
+                        {t(archivingOlder ? "sidebar.archivingGroup" : "sidebar.archiveGroup")}
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <span className={styles.sessionGroupLabel}>
+                    {group.key === "pinned" && <PinIcon size={10} aria-hidden="true" />}
+                    <span>{groupLabel(group.key)}</span>
+                  </span>
+                )}
+              </div>
+              {!isOlderCollapsed && group.nodes.map((node) => (
+                <SessionTreeItem
+                  key={node.session.id}
+                  node={node}
+                  selectedSessionId={selectedSessionId}
+                  pinnedSessionIds={pinnedSessionIds}
+                  runningSessionIds={runningSessionIds}
+                  unreadSessionIds={unreadSessionIds}
+                  onSelectSession={handleSelectSessionFromList}
+                  onRenamed={loadSessions}
+                  actions={rowActions}
+                  onSessionDeleted={(id) => {
+                    onSessionDeleted?.(id);
+                    loadSessions();
+                  }}
+                  depth={0}
+                />
+              ))}
+            </div>
+          );
+        })}
       </div>
       </div>
 
@@ -2116,11 +2269,13 @@ type SessionRowActions = {
   generateTitle: (id: string) => Promise<void>;
   setArchived: (id: string, archived: boolean) => Promise<boolean>;
   markRead: (id: string) => void;
+  togglePin: (id: string) => void;
 };
 
 function SessionTreeItem({
   node,
   selectedSessionId,
+  pinnedSessionIds,
   runningSessionIds,
   unreadSessionIds,
   onSelectSession,
@@ -2131,6 +2286,7 @@ function SessionTreeItem({
 }: {
   node: SessionTreeNode;
   selectedSessionId: string | null;
+  pinnedSessionIds: ReadonlySet<string>;
   runningSessionIds: Set<string>;
   unreadSessionIds: Set<string>;
   onSelectSession: (s: SessionInfo) => void;
@@ -2159,6 +2315,7 @@ function SessionTreeItem({
         <SessionItem
           session={node.session}
           isSelected={node.session.id === selectedSessionId}
+          isPinned={depth === 0 && pinnedSessionIds.has(node.session.id)}
           isRunning={runningSessionIds.has(node.session.id)}
           isUnread={unreadSessionIds.has(node.session.id)}
           onClick={() => onSelectSession(node.session)}
@@ -2178,6 +2335,7 @@ function SessionTreeItem({
               key={child.session.id}
               node={child}
               selectedSessionId={selectedSessionId}
+              pinnedSessionIds={pinnedSessionIds}
               runningSessionIds={runningSessionIds}
               unreadSessionIds={unreadSessionIds}
               onSelectSession={onSelectSession}
@@ -2299,6 +2457,7 @@ function showProjectActivity(
 function SessionItem({
   session,
   isSelected,
+  isPinned = false,
   isRunning,
   isUnread,
   onClick,
@@ -2312,6 +2471,7 @@ function SessionItem({
 }: {
   session: SessionInfo;
   isSelected: boolean;
+  isPinned?: boolean;
   isRunning?: boolean;
   isUnread?: boolean;
   onClick: () => void;
@@ -2465,14 +2625,17 @@ function SessionItem({
     <>
       <DeleteSessionDialog open={confirmDelete} title={title} deleting={deleting}
         onCancel={() => setConfirmDelete(false)} onConfirm={() => void performDelete()} />
-    <LabelTooltip content={title} disabled={renaming || confirmDelete || actionMenuOpen} side="right">
+    <LabelTooltip content={`${title} · ${relativeTime}`} disabled={renaming || confirmDelete || actionMenuOpen} side="right">
     <div
       className={styles.sessionRow}
       data-selected={isSelected}
       aria-current={isSelected ? "page" : undefined}
+      onMouseEnter={() => setMetaHovered(true)}
+      onMouseLeave={() => setMetaHovered(false)}
       onClick={confirmDelete || renaming ? undefined : (event) => {
         // Let Base UI receive the trigger click; prevent only the task-row selection.
-        if ((event.target as HTMLElement).closest("[data-session-menu-trigger]")) return;
+        const target = event.target as HTMLElement;
+        if (target.closest("[data-session-menu-trigger]") || target.closest("[data-session-pin-trigger]")) return;
         onClick();
       }}
       onContextMenu={confirmDelete || renaming ? undefined : handleContextMenu}
@@ -2530,7 +2693,6 @@ function SessionItem({
           <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 8 }}>
             <SessionRowTitle title={title} />
             {(isRunning || isUnread) && <span aria-label={isRunning ? t("sidebar.agentRunning") : t("sidebar.newSessionActivity")} style={{ width: 6, height: 6, flexShrink: 0, borderRadius: "50%", background: isRunning ? "var(--accent)" : "#f59e0b" }} />}
-            <span className={styles.sessionTime} onMouseEnter={() => setMetaHovered(true)} onMouseLeave={() => setMetaHovered(false)} style={{ visibility: metaHovered || actionMenuOpen ? "hidden" : "visible" }}>{relativeTime}</span>
           </div>
 
           {/* Collapse toggle — always visible when has children */}
@@ -2556,9 +2718,28 @@ function SessionItem({
             </SidebarActionTooltip>
           )}
 
-          {/* More actions — shown on hover */}
+          {/* Quick pin & more actions — shown on hover */}
           {!session.transient && (
-            <div onMouseEnter={() => setMetaHovered(true)} onMouseLeave={() => setMetaHovered(false)} style={{ display: "flex", gap: 4, position: "absolute", right: 8, top: 2, opacity: metaHovered || actionMenuOpen ? 1 : 0, pointerEvents: metaHovered || actionMenuOpen ? "auto" : "none", transition: "opacity 120ms ease" }}>
+            <div className={styles.sessionRowActions} style={{ opacity: metaHovered || actionMenuOpen ? 1 : 0, pointerEvents: metaHovered || actionMenuOpen ? "auto" : "none" }}>
+              {depth === 0 && (
+                <SidebarActionTooltip content={t(isPinned ? "sidebar.unpin" : "sidebar.pin")}>
+                  <button
+                    data-session-pin-trigger
+                    type="button"
+                    aria-label={t(isPinned ? "sidebar.unpin" : "sidebar.pin")}
+                    aria-pressed={isPinned}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      actions.togglePin(session.id);
+                    }}
+                    onFocus={() => setMetaHovered(true)}
+                    onBlur={() => setMetaHovered(false)}
+                    className={`flex size-6 cursor-pointer items-center justify-center rounded-[5px] border-0 bg-transparent p-0 hover:bg-[var(--bg-hover)] hover:text-[var(--text)] ${isPinned ? "text-[var(--text)]" : "text-[var(--text-muted)]"}`}
+                  >
+                    {isPinned ? <PinOffIcon size={13} aria-hidden="true" /> : <PinIcon size={13} aria-hidden="true" />}
+                  </button>
+                </SidebarActionTooltip>
+              )}
               <DropdownMenu open={actionMenuOpen} onOpenChange={(open, { event }) => {
                 if (open) {
                   const point = event instanceof MouseEvent && (event.type !== "click" || event.detail > 0)
@@ -2595,6 +2776,12 @@ function SessionItem({
                   onKeyDown={handleMenuShortcut}
                 >
                   <DropdownMenuGroup>
+                    {depth === 0 && (
+                      <DropdownMenuItem onClick={() => { actions.togglePin(session.id); setActionMenuOpen(false); }}>
+                        {isPinned ? <PinOffIcon aria-hidden="true" /> : <PinIcon aria-hidden="true" />}
+                        {t(isPinned ? "sidebar.unpin" : "sidebar.pin")}
+                      </DropdownMenuItem>
+                    )}
                     <DropdownMenuItem aria-keyshortcuts="F2" onClick={startRename}>
                       <PencilIcon aria-hidden="true" />
                       {t("sidebar.rename")}

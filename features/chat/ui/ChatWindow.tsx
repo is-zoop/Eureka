@@ -12,22 +12,28 @@ import { clarificationContinuationIndices, clarificationToolResult } from "@/fea
 import { splitPluginSelection } from "@/features/extensions/shared/plugin-selection";
 
 import { NotificationNotice } from "@/features/workspace/ui/Notifications";
-import { ArchiveIcon, ArchiveRestoreIcon } from "lucide-react";
+import { ArchiveIcon, ArchiveRestoreIcon, BotIcon } from "lucide-react";
 
 import { registerAbortHandler } from "@/features/workspace/client/useKeyboardShortcuts";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, CustomMessage, ExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
+import type { SubagentChat } from "@/features/subagents/shared/subagent";
+import type { SubagentAvatar } from "@/features/subagents/shared/subagent-avatar";
+import { buildFallbackSubagentGreeting, type SubagentGreeting } from "@/features/subagents/shared/subagent-greeting";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/components/content/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/features/chat/shared/terminal-input";
 import { buildTaskPhases, isTaskTurnAnchor, type TaskPhaseSource } from "@/features/chat/shared/task-phases";
 import { extractTurnWrittenFiles, type OpenTurnChanges, type WrittenFile } from "@/features/files/shared/turn-written-files";
-import { MessageView } from "./MessageView";
+import { MessageView, ProcessMessageMetadata } from "./MessageView";
 import { TaskTurnView } from "./TaskTurnView";
+import { SubagentGreetingBubble, SubagentReply, SubagentReplyPending } from "./SubagentReply";
 import { AgentActivityStatus } from "./AgentActivity";
 import { PlanCard } from "./PlanCard";
 import { PlanQuestionCard } from "./PlanQuestionCard";
 import { TurnWrittenFiles } from "../../files/ui/TurnWrittenFiles";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
+import { SubagentDelegationCard } from "@/features/subagents/ui/SubagentDelegationCard";
+import { subagentDelegationFromMessage } from "@/features/subagents/shared/subagent-delegation";
 import { ContextPopover } from "./ContextPopover";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
@@ -35,7 +41,7 @@ import { ExtensionStatusBar } from "./ExtensionStatusBar";
 import { useI18n } from "@/hooks/useI18n";
 import { useTheme } from "@/features/workspace/client/useTheme";
 import { useAgentSession } from "@/features/chat/client/useAgentSession";
-import { ChatTextRevealContext } from "@/features/chat/client/useTextReveal";
+import { ChatTextRevealContext, ChatTextRevealVisibilityContext, useChatTextRevealVisibility } from "@/features/chat/client/useTextReveal";
 import { useSessionToolPermissions } from "@/features/chat/client/useSessionToolPermissions";
 import type { SessionToolPermissions } from "@/features/chat/shared/tool-permissions";
 import type { ContextControls } from "@/features/chat/shared/context-details";
@@ -43,6 +49,8 @@ import { useDragDrop } from "@/features/workspace/client/useDragDrop";
 import { useIsMobile } from "@/features/workspace/client/useIsMobile";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import type { ChatDraftReference } from "@/features/chat/shared/draft-store";
 import { getPendingPlanQuestionGroup, getSessionPlans, isDraftPlanEntry, isReviewablePlan, type EurekaPlanAnnotation, type EurekaPlanQuestion, type EurekaPlanState } from "@/features/chat/shared/plan-mode";
@@ -61,6 +69,9 @@ import type { NativeBrowserSpec } from "@/features/workspace/platform/native-bro
 
 interface Props {
   userName?: string | null;
+  subagentTarget?: SubagentChat & { avatar?: SubagentAvatar; updatedAt?: string; description?: string };
+  onSubagentSessionInvalidated?: () => void;
+  keyboardActive?: boolean;
   automationLaunch?: AutomationLaunchRequest | null;
   onAutomationLaunchHandled?: () => void;
   browserRecording?: { openBrowser: (spec: NativeBrowserSpec, sessionId: string) => void; closeBrowser: (spec: NativeBrowserSpec) => void; visible: boolean; ready: boolean; readyBrowserId?: string };
@@ -74,7 +85,10 @@ interface Props {
   onSessionCreated?: (session: SessionInfo, sourceDraftKey: string, generateTitle?: boolean) => void;
   onNewSessionFirstMessage?: (sourceDraftKey: string, message: string | null) => void;
   onSessionForked?: (newSessionId: string) => void;
+  enableSubagentDelegation?: boolean;
+  onSubagentChatLoaded?: (sessionId: string) => void;
   modelsRefreshKey?: number;
+  commandDirectoryKey?: string;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void) => void;
   onSystemPromptChange?: (prompt: string | null) => void;
@@ -163,10 +177,11 @@ function withAssistantBlocks(
   return next;
 }
 
-export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, newSessionDraftKey, automationLaunch, onAutomationLaunchHandled, browserRecording, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onNewSessionFirstMessage, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onOpenFile, onPreviewRecording, onTaskArtifactsChange, onOpenChanges, onOpenComposerReference, playDoneSound = () => {}, unlockAudio, onPlanStateChange, onOpenPlanReview, onContentLoadingChange, onToolPermissionsChange, onRestoreArchive, automationCreation=false }: Props) {
-  const { t } = useI18n();
+export function ChatWindow({ userName, subagentTarget, onSubagentSessionInvalidated, keyboardActive = true, session, sessionRunning, newSessionCwd, newSessionDraftKey, automationLaunch, onAutomationLaunchHandled, browserRecording, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, enableSubagentDelegation, onSubagentChatLoaded, onNewSessionFirstMessage, modelsRefreshKey, commandDirectoryKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onOpenFile, onPreviewRecording, onTaskArtifactsChange, onOpenChanges, onOpenComposerReference, playDoneSound = () => {}, unlockAudio, onPlanStateChange, onOpenPlanReview, onContentLoadingChange, onToolPermissionsChange, onRestoreArchive, automationCreation=false }: Props) {
+  const { t, locale } = useI18n();
   const { isDark } = useTheme();
   const isMobile = useIsMobile();
+  const revealVisible = useChatTextRevealVisibility(keyboardActive);
   const [contextOpen, setContextOpen] = useState(false);
   const openContextPanel = useCallback(() => setContextOpen(true), []);
 
@@ -197,6 +212,8 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
     extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection,
     agentPhase,
+    subagentAck,
+    subagentDelegations,
     isNew,
     sessionIdRef, messagesEndRef, scrollContainerRef, messageContentRef, followTail, addNotice,
     handleSend, handleAbort, handleFork, handleNavigate, handleModelChange,
@@ -207,12 +224,64 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
     handleToolPresetChange, loadToolPermissions, handleThinkingLevelChange, loadSlashCommands,
     handlePlanModeChange, handleSubmitPlan, handlePlanQuestionAnswer, handlePlanReviewUpdate, handleReturnPlanForRevision, handleApprovePlan, handleAbandonPlan,
   } = useAgentSession({
+    subagentTarget, onSubagentSessionInvalidated,
     session, sessionRunning, newSessionCwd, newSessionDraftKey, automationLaunch, onAutomationLaunchHandled, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onNewSessionFirstMessage,
     modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsPanelOpen: openContextPanel, recordingReplayHandler,
   });
   // A normal homepage conversation can inherit an old working directory. Only
   // the persisted legacy binding makes it an archived creation conversation.
   const legacyCreationHistory = data?.sessionId === session?.id && data?.legacyAutomationCreation === true;
+  const subagent = subagentTarget ?? session?.subagent ?? (data?.sessionId === session?.id ? data?.info?.subagent : undefined);
+  const subagentSessionId = subagent ? session?.id : undefined;
+  useEffect(() => {
+    if (subagentSessionId) onSubagentChatLoaded?.(subagentSessionId);
+  }, [onSubagentChatLoaded, subagentSessionId]);
+
+  const greetingKey = subagentTarget ? `${subagentTarget.id}:${subagentTarget.updatedAt ?? ""}:${locale}` : "";
+  const [subagentGreeting, setSubagentGreeting] = useState<{ key: string; loading: boolean; data: SubagentGreeting | null }>({
+    key: "",
+    loading: false,
+    data: null,
+  });
+  const hasPersistedOrLiveMessages = historyDisplay.messages.length > 0 || Boolean(session && session.messageCount > 0);
+  const loadedGreetingForKey = subagentGreeting.key === greetingKey ? subagentGreeting : null;
+  const subagentTargetId = subagentTarget?.id;
+  const subagentTargetName = subagentTarget?.name ?? "";
+  const subagentTargetDescription = subagentTarget?.description ?? "";
+  useEffect(() => {
+    if (!subagentTargetId || !greetingKey || loading) return;
+    let active = true;
+    const controller = new AbortController();
+    const request = hasPersistedOrLiveMessages
+      ? fetch(`/api/subagents/${encodeURIComponent(subagentTargetId)}/greeting`, { signal: controller.signal })
+      : (() => {
+          setSubagentGreeting(current => current.key === greetingKey && current.data
+            ? current
+            : { key: greetingKey, loading: true, data: null });
+          return fetch(`/api/subagents/${encodeURIComponent(subagentTargetId)}/greeting`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ locale }),
+            signal: controller.signal,
+          });
+        })();
+    void request.then(async response => {
+      if (!response.ok) throw new Error();
+      const body = await response.json() as { greeting?: SubagentGreeting | null };
+      if (active) setSubagentGreeting({ key: greetingKey, loading: false, data: body.greeting ?? null });
+    }).catch(() => {
+      if (!active || controller.signal.aborted) return;
+      setSubagentGreeting({
+        key: greetingKey,
+        loading: false,
+        data: hasPersistedOrLiveMessages
+          ? null
+          : buildFallbackSubagentGreeting({ name: subagentTargetName, description: subagentTargetDescription }, locale),
+      });
+    });
+    return () => { active = false; controller.abort(); };
+  }, [subagentTargetId, subagentTargetName, subagentTargetDescription, greetingKey, locale, loading, hasPersistedOrLiveMessages]);
+  const chatCwd = session?.cwd ?? newSessionCwd;
   const archived = Boolean(session?.archivedAt);
   const recordingSessionId = session?.id ?? sessionIdRef.current;
   const recording = useBrowserRecording({
@@ -220,7 +289,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
     sessionId: recordingSessionId,
     onError: message => addNotice({ type: "error", message }),
   });
-  recordingReplayHandler.current = browserRecording && !archived && !legacyCreationHistory ? recording.dispatch : null;
+  recordingReplayHandler.current = browserRecording && !archived && !legacyCreationHistory && !subagent ? recording.dispatch : null;
   const [restoringArchive, setRestoringArchive] = useState(false);
 
   async function restoreArchive() {
@@ -267,7 +336,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
     onOpenChange={setContextOpen}
   /> : null, [contextSessionId, activeLeafId, sessionStats, contextUsage, contextControls, contextOpen]);
   const toolPermissions = useSessionToolPermissions({
-    sessionId: session?.id ?? sessionIdRef.current,
+    sessionId: subagent ? null : session?.id ?? sessionIdRef.current,
     preset: toolPreset,
     busy: sessionBusy || isCompacting,
     locked: planMode.planModeActive || planMode.phase === "executing",
@@ -276,7 +345,8 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
   });
   useEffect(() => {
     if (toolPermissions) onToolPermissionsChange?.(toolPermissions.sessionId, toolPermissions);
-  }, [onToolPermissionsChange, toolPermissions]);
+    else if (subagentSessionId) onToolPermissionsChange?.(subagentSessionId, null);
+  }, [onToolPermissionsChange, subagentSessionId, toolPermissions]);
   useEffect(() => {
     const id = session?.id ?? sessionIdRef.current;
     return () => { if (id) onToolPermissionsChange?.(id, null); };
@@ -294,8 +364,10 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
 
   // Register the abort handler for the global Esc shortcut
   useEffect(() => {
+    if (!keyboardActive) return;
     registerAbortHandler(sessionBusy ? handleAbort : null);
-  }, [sessionBusy, handleAbort]);
+    return () => registerAbortHandler(null);
+  }, [keyboardActive, sessionBusy, handleAbort]);
 
   // --- Lazy-load historical messages ---
   // Only render the last N messages initially. When the user scrolls to the
@@ -505,13 +577,13 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
   const chatInputElement = (
     <ChatInput
       ref={chatInputRef}
-      onSend={(message, images, references, plugins) => void handleSend(message, images, references, plugins)}
+      onSend={handleSend}
       onAbort={automationCreation||automation.enabled?()=>{window.dispatchEvent(new CustomEvent("eureka:automation-pause",{detail:{sessionId:session?.id,taskId:automation.task?.id}}));void handleAbort();}:handleAbort}
       automationMode={automation}
       automationPrompt={isEmptyNew && automation.ready && !automation.error && automation.task?.baseApp && automation.applicationName ? { taskId: automation.task.id, text: t("automation.command.modifyPrefill", { name: automation.applicationName, version: automation.task.baseApp.version }) } : undefined}
       onAutomationRetry={automation.retry}
-      onAutomationModeChange={legacyCreationHistory ? undefined : automation.change}
-      browserRecordingAvailable={recordingAvailable}
+      onAutomationModeChange={legacyCreationHistory || subagent ? undefined : automation.change}
+      browserRecordingAvailable={recordingAvailable && !subagent}
       onSteer={agentRunning ? handleSteer : undefined}
       onFollowUp={agentRunning ? handleFollowUp : undefined}
       onPromptWithStreamingBehavior={agentRunning ? handlePromptWithStreamingBehavior : undefined}
@@ -525,7 +597,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
       modelsLoading={modelsLoading}
       modelError={modelError}
       modelScopeWarnings={modelScopeWarnings}
-      onModelChange={handleModelChange}
+      onModelChange={subagent ? undefined : handleModelChange}
       modelSwitching={modelSwitching}
       onCompact={session || isNew ? handleCompact : undefined}
       onAbortCompaction={handleAbortCompaction}
@@ -533,10 +605,10 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
       compactError={compactError}
       compactResult={compactResult}
       planMode={planMode}
-      onPlanModeChange={!automationCreation&&(session || isNew) ? handlePlanModeChange : undefined}
+      onPlanModeChange={!automationCreation && !subagent && (session || isNew) ? handlePlanModeChange : undefined}
       onCancelPlan={session || isNew ? handleAbandonPlan : undefined}
       thinkingLevel={thinkingLevel}
-      onThinkingLevelChange={session || isNew ? handleThinkingLevelChange : undefined}
+      onThinkingLevelChange={!subagent && (session || isNew) ? handleThinkingLevelChange : undefined}
       availableThinkingLevels={availableThinkingLevels}
       thinkingLevelMap={currentThinkingLevelMap}
       retryInfo={retryInfo}
@@ -545,12 +617,16 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
       onRecallQueue={handleRecallQueue}
       slashCommands={slashCommands}
       slashCommandsLoading={slashCommandsLoading}
-      onLoadSlashCommands={loadSlashCommands}
+      onLoadSlashCommands={subagent ? undefined : loadSlashCommands}
+      commandDirectoryKey={commandDirectoryKey}
+      commandPreloadActive={keyboardActive}
       onBuiltinCommand={handleBuiltinSlashCommand}
+      subagentChat={Boolean(subagent)}
+      enableSubagentDelegation={enableSubagentDelegation && !subagent && !automationCreation && !legacyCreationHistory && toolPreset !== "none" && Boolean(chatCwd)}
       onAudioUnlock={unlockAudio}
       draftKey={session?.id ?? newSessionDraftKey ?? undefined}
       sessionId={session?.id ?? sessionIdRef.current ?? undefined}
-      cwd={session?.cwd ?? newSessionCwd}
+      cwd={chatCwd}
       onOpenReference={onOpenComposerReference}
     />
   );
@@ -586,6 +662,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
       onDrop={archived ? undefined : handleDrop}
     >
       {legacyCreationHistory && <div className="border-b border-[var(--border)] px-5 py-3 text-xs text-[var(--text-muted)]">这是旧版创建会话，仅供查看。请在首页普通对话选择“自动化”命令，开始新的创建任务。</div>}
+      {subagent && !subagentTarget && <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border)] px-5 py-3 text-xs text-[var(--text-muted)]"><BotIcon size={15} aria-hidden="true" />{t("subagents.chatWith", { name: subagent.name })}</div>}
       {archived && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-5 py-2 text-xs text-[var(--text-muted)]">
         <span className="flex items-center gap-2"><ArchiveIcon size={14} aria-hidden="true" />{t("archive.readOnly")}</span>
         {onRestoreArchive && <Button size="sm" className="gap-1.5 bg-black text-white dark:bg-white dark:text-black" disabled={restoringArchive} onClick={() => void restoreArchive()}>
@@ -638,7 +715,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
         />
       )}
 
-      {isEmptyNew ? (
+      {isEmptyNew && !subagentTarget ? (
         <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8">
           <div className="w-full max-w-[var(--chat-content-width)]">
             <div className="mb-16 flex justify-center px-4 text-[var(--text)]">
@@ -670,6 +747,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
         <div ref={scrollContainerRef} className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-4 [scrollbar-width:none]">
           <div style={{ minWidth: 0, minHeight: "100%", display: "flex", flexDirection: "column", padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
             <div ref={messageContentRef} style={{ width: "100%", minWidth: 0, maxWidth: "var(--chat-content-width)", margin: "0 auto", flex: "1 0 auto", display: "flex", flexDirection: "column", justifyContent: "flex-start" }}>
+            <ChatTextRevealVisibilityContext.Provider value={revealVisible}>
             <ChatTextRevealContext.Provider value={textReveals}>
             {(() => {
               let streamingConsumed = false;
@@ -731,7 +809,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                     onPreviewRecording={onPreviewRecording}
                     onOpenReference={onOpenComposerReference}
                     entryId={entryIds[idx]}
-                    onFork={readOnly || sessionBusy || isNew || !entryIds[idx] || (!historyHasMore && idx === 0 && msg.role === "user") ? undefined : handleFork}
+                    onFork={subagent || readOnly || sessionBusy || isNew || !entryIds[idx] || (!historyHasMore && idx === 0 && msg.role === "user") ? undefined : handleFork}
                     forking={forkingEntryId === entryIds[idx]}
                     onNavigate={readOnly || sessionBusy ? undefined : handleNavigate}
                     prevAssistantEntryId={readOnly || sessionBusy ? undefined : prevAssistantEntryId}
@@ -742,6 +820,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                     writtenFiles={options.writtenFiles}
                     onOpenChanges={onOpenChanges}
                     replyAppendix={options.replyAppendix}
+                    subagentReply={Boolean(subagent)}
                   />
                 );
                 const canSubmitPlan = planMode.planModeActive
@@ -816,10 +895,48 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
               };
 
               const rendered: ReactNode[] = [];
+              if (subagentTarget && !historyHasMore && loadedGreetingForKey
+                && (loadedGreetingForKey.data || (loadedGreetingForKey.loading && messages.length === 0 && !agentRunning))) {
+                const idleEmptyChat = messages.length === 0 && !agentRunning && !archived && !streamState.isStreaming;
+                rendered.push(
+                  <SubagentGreetingBubble
+                    key={`subagent-greeting-${greetingKey}`}
+                    id={subagentTarget.id}
+                    avatar={subagentTarget.avatar}
+                    loading={loadedGreetingForKey.loading && !loadedGreetingForKey.data}
+                    greeting={loadedGreetingForKey.data}
+                    blink={idleEmptyChat}
+                  />,
+                );
+              }
+              const persistedDelegationIds = new Set(
+                messages.flatMap(message => {
+                  const card = subagentDelegationFromMessage(message);
+                  return card ? [card.id] : [];
+                }),
+              );
+              const liveDelegations = subagentDelegations.filter(card => !persistedDelegationIds.has(card.id));
+              const renderedLiveDelegationIds = new Set<string>();
               let logicalTurnId = "";
+              const previousUserTurn = (before: number) => {
+                let reply: string | null = null;
+                for (let i = before - 1; i >= 0; i--) {
+                  if (continuationIndices.has(i)) continue;
+                  const prior = messages[i];
+                  if (prior.role === "user") return { request: getUserInputText(prior), reply };
+                  if (!reply && prior.role === "assistant" && prior.stopReason === "stop") reply = getAssistantText(prior) || null;
+                }
+              };
               for (let idx = 0; idx < messages.length;) {
                 const msg = messages[idx];
-                if (!isTaskTurnAnchor(msg)) {
+                const standaloneDelegation = subagentDelegationFromMessage(msg);
+                if (standaloneDelegation) {
+                  rendered.push(<SubagentDelegationCard key={standaloneDelegation.id} delegation={standaloneDelegation} />);
+                  idx += 1;
+                  continue;
+                }
+                const hasAnchor = isTaskTurnAnchor(msg);
+                if (!hasAnchor && !(subagent && msg.role === "assistant")) {
                   rendered.push(renderMessage(idx));
                   idx += 1;
                   continue;
@@ -830,16 +947,21 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                 let endIdx = userIdx + 1;
                 while (endIdx < messages.length && (continuationIndices.has(endIdx) || !isTaskTurnAnchor(messages[endIdx]))) endIdx += 1;
 
-                const isLiveTail = (agentRunning || streamState.isStreaming) && endIdx === messages.length && userIdx === lastAnchorIdx;
+                const isLiveTail = (agentRunning || streamState.isStreaming) && endIdx === messages.length
+                  && (userIdx === lastAnchorIdx || (!hasAnchor && lastAnchorIdx < 0));
                 if (isLiveTail) streamingConsumed = true;
                 const assistantIndices: number[] = [];
                 const extraIndices: number[] = [];
                 const replayResultIndices: number[] = [];
+                const delegationCards = [];
                 const sources: TaskPhaseSource[] = [];
-                for (let sourceIdx = userIdx + 1; sourceIdx < endIdx; sourceIdx++) {
+                for (let sourceIdx = hasAnchor ? userIdx + 1 : userIdx; sourceIdx < endIdx; sourceIdx++) {
                   if (continuationIndices.has(sourceIdx)) continue;
                   const sourceMessage = messages[sourceIdx];
-                  if (sourceMessage.role === "assistant") {
+                  const delegation = subagentDelegationFromMessage(sourceMessage);
+                  if (delegation) {
+                    delegationCards.push(delegation);
+                  } else if (sourceMessage.role === "assistant") {
                     assistantIndices.push(sourceIdx);
                     sources.push({ message: sourceMessage as AssistantMessage, messageIndex: sourceIdx, entryId: entryIds[sourceIdx] });
                   } else if (isRecordingApiReplayResult(sourceMessage)) {
@@ -862,12 +984,41 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                   summaryExcludedMessageIndices: protectedPlanIndices,
                   clarificationGroups,
                 });
-                rendered.push(renderMessage(userIdx));
-                if (turn.phases.length > 0 || (sources.length > 0 && turn.status !== "completed" && turn.status !== "running")) {
+                if (hasAnchor) rendered.push(renderMessage(userIdx));
+                if (liveDelegations.length > 0 && userIdx === lastAnchorIdx && msg.role === "user") {
+                  const userText = getUserInputText(msg)?.trim();
+                  for (const liveCard of liveDelegations) {
+                    if (userText === liveCard.request.trim()) {
+                      delegationCards.push(liveCard);
+                      renderedLiveDelegationIds.add(liveCard.id);
+                    }
+                  }
+                }
+                for (const delegation of delegationCards) rendered.push(<SubagentDelegationCard key={delegation.id} delegation={delegation} />);
+                const answer = turn.answerSource;
+                const finalAnswer = answer && withAssistantBlocks(answer.message, turn.answerBlockIndices.map(blockIndex => answer.message.content[blockIndex]));
+                const text = subagent && finalAnswer && !isLiveTail ? getAssistantText(finalAnswer) : undefined;
+                const turnContent = sources.flatMap((source) => source.message.content ?? []);
+                const writtenFiles = extractTurnWrittenFiles(turnContent, toolResultsMap, messageCwd);
+                const replayResults = isLiveTail ? [] : replayResultIndices.map(sourceIdx => renderMessage(sourceIdx));
+                const answerView = answer && finalAnswer ? renderMessage(answer.messageIndex, {
+                  messageOverride: finalAnswer, writtenFiles, isStreaming: answer.isStreaming,
+                  sourceBlockIndices: turn.answerBlockIndices,
+                  keyPrefix: "final-answer", replyAppendix: replayResults.length ? replayResults : undefined,
+                }) : null;
+                const waitingForInput = isLiveTail && agentPhase?.kind === "waiting_user";
+                const subagentContent = subagent ? answerView ?? (isLiveTail && <SubagentReplyPending
+                  request={getUserInputText(msg)} previousTurn={previousUserTurn(userIdx)} turn={turn}
+                  runningToolIds={runningToolIds} toolResults={toolResultsMap} ack={subagentAck} waitingForInput={waitingForInput} />) : undefined;
+                let taskView: ReactNode;
+                let taskElement: HTMLDivElement | null = null;
+                if (turn.phases.length > 0 || subagentContent || (sources.length > 0 && turn.status !== "completed" && turn.status !== "running")) {
                   const tail = sources.at(-1);
-                  const turnKey = messageKeys[userIdx] + ":" + (isLiveTail ? "live" : tail?.entryId ?? String(tail?.message.timestamp ?? endIdx));
-                  rendered.push(<div key={"task-turn-" + turnKey} ref={(element) => {
+                  const turnKey = subagent ? messageKeys[userIdx] : messageKeys[userIdx] + ":" + (isLiveTail ? "live" : tail?.entryId ?? String(tail?.message.timestamp ?? endIdx));
+                  taskView = <div key={"task-turn-" + turnKey} ref={(element) => {
+                    taskElement = element;
                     for (const sourceIdx of assistantIndices) {
+                      if (subagent && sourceIdx === answer?.messageIndex) continue;
                       const refIndex = visibleRefIndexByMessage.get(sourceIdx);
                       if (refIndex === undefined) continue;
                       const current = messageRefs.current[refIndex];
@@ -876,6 +1027,7 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                     }
                   }}>
                     <TaskTurnView turn={turn} toolResults={toolResultsMap} runningToolIds={runningToolIds}
+                      subagentReply={subagent ? { content: subagentContent, text, metadata: !isLiveTail && answer && <ProcessMessageMetadata message={answer.message} modelNames={modelNames} /> } : undefined}
                       turnId={logicalTurnId || messageKeys[userIdx]}
                       continuation={endIdx < messages.length && messages[endIdx].role === "custom" && (messages[endIdx] as CustomMessage).customType === "compaction"}
                       archived={archived || messageReadOnly[userIdx]}
@@ -883,8 +1035,9 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                       cwd={messageCwd} onOpenFile={onOpenFile} sessionId={session?.id ?? sessionIdRef.current ?? undefined} modelNames={modelNames}
                       phaseRef={(phase) => (element) => {
                         for (const sourceIdx of new Set([...phase.summary, ...phase.items].map((ref) => ref.source.messageIndex))) {
+                          if (subagent && sourceIdx === answer?.messageIndex) continue;
                           const refIndex = visibleRefIndexByMessage.get(sourceIdx);
-                          if (refIndex !== undefined) messageRefs.current[refIndex] = element;
+                          if (refIndex !== undefined) messageRefs.current[refIndex] = element ?? (subagent ? taskElement : null);
                         }
                       }}
                       renderExtras={(phase) => {
@@ -895,31 +1048,29 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                         const indices = new Set([...phase.summary, ...phase.items].map((ref) => ref.source.messageIndex));
                         const phaseToolIds = new Set(phase.items.flatMap((ref) => ref.block.type === "toolCall" ? [ref.block.toolCallId] : []));
                         return <>
-                          {extraIndices.filter((sourceIdx) => sourceIdx >= start && sourceIdx < end).map((sourceIdx) => renderMessage(sourceIdx, { attachRef: false }))}
+                          {!subagent && extraIndices.filter((sourceIdx) => sourceIdx >= start && sourceIdx < end).map((sourceIdx) => renderMessage(sourceIdx, { attachRef: false }))}
                           {[...indices].filter((sourceIdx) => sourceIdx < messages.length && !protectedPlanIndices.has(sourceIdx)).flatMap((sourceIdx) =>
                             groupPlanQuestions(getPlanQuestionsForMessage(messages[sourceIdx], planMode.questions).filter((question) => question.status === "answered" && phaseToolIds.has(question.toolCallId)))
                               .map((questions) => <PlanQuestionCard key={questions[0]?.toolCallId} questions={questions} readOnly />))}
                         </>;
                       }} />
-                  </div>);
-                } else {
+                  </div>;
+                }
+                if (!subagent && taskView) rendered.push(taskView);
+                else {
                   for (const sourceIdx of extraIndices) rendered.push(renderMessage(sourceIdx));
                 }
                 for (const sourceIdx of protectedPlanIndices) {
                   if (sourceIdx !== turn.answerSource?.messageIndex) rendered.push(renderMessage(sourceIdx));
                 }
-                const turnContent = sources.flatMap((source) => source.message.content ?? []);
-                const writtenFiles = extractTurnWrittenFiles(turnContent, toolResultsMap, messageCwd);
-                const replayResults = isLiveTail ? [] : replayResultIndices.map(sourceIdx => renderMessage(sourceIdx));
-                if (turn.answerSource) {
-                  const finalAssistant = turn.answerSource.message;
-                  const finalAnswer = withAssistantBlocks(finalAssistant, turn.answerBlockIndices.map((blockIndex) => finalAssistant.content[blockIndex]));
-                  rendered.push(renderMessage(turn.answerSource.messageIndex, {
-                    messageOverride: finalAnswer, writtenFiles, isStreaming: turn.answerSource.isStreaming,
-                    sourceBlockIndices: turn.answerBlockIndices,
-                    keyPrefix: "final-answer", replyAppendix: replayResults.length ? replayResults : undefined,
-                  }));
-                } else if (writtenFiles.length > 0) {
+                if (subagent && taskView) {
+                  rendered.push(<SubagentReply key={"subagent-reply-" + messageKeys[userIdx]}
+                    id={subagent.id} avatar={subagentTarget?.avatar} running={isLiveTail}
+                    waitingForInput={waitingForInput}>
+                    {taskView}
+                  </SubagentReply>);
+                } else if (answerView) rendered.push(answerView);
+                if (!answer && writtenFiles.length > 0) {
                   rendered.push(
                     <div key={`turn-files-${entryIds[userIdx] ?? userIdx}`} className="mb-4">
                       <TurnWrittenFiles files={writtenFiles} cwd={messageCwd} sessionId={session?.id ?? sessionIdRef.current ?? undefined} onOpenFile={onOpenFile} onOpenChanges={onOpenChanges} />
@@ -929,7 +1080,22 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                 if (!turn.answerSource) rendered.push(...replayResults);
                 idx = endIdx;
               }
+              const unrenderedLiveDelegations = liveDelegations.filter(card => !renderedLiveDelegationIds.has(card.id));
+              if (unrenderedLiveDelegations.length > 0) {
+                const requestText = unrenderedLiveDelegations[0].request;
+                rendered.push(<MessageView key={unrenderedLiveDelegations[0].id + "-request"} message={{
+                  role: "user", content: requestText, timestamp: 0,
+                }} />);
+                for (const liveCard of unrenderedLiveDelegations) {
+                  rendered.push(<SubagentDelegationCard key={liveCard.id} delegation={liveCard} />);
+                }
+              }
               const { startIndex, hasMore } = getVisibleRenderWindow(rendered.length, visibleCount);
+              const showSubagentTail = subagent && !streamingConsumed && (agentRunning || streamState.isStreaming);
+              const tailMessage = showSubagentTail && streamState.streamingMessage;
+              const tailTurn = showSubagentTail ? buildTaskPhases(tailMessage ? [{
+                message: tailMessage, isStreaming: true, messageIndex: messages.length,
+              }] : [], { running: true, runningToolIds, toolResults: toolResultsMap }) : undefined;
               return (
                 <>
                   {(hasMore || historyHasMore) && (
@@ -940,16 +1106,28 @@ export function ChatWindow({ userName, session, sessionRunning, newSessionCwd, n
                     </div>
                   )}
                   {rendered.slice(startIndex)}
-                  {!streamingConsumed && streamState.isStreaming && hasStreamingContent && streamState.streamingMessage && (
+                  {showSubagentTail && subagent && tailTurn && (
+                    <SubagentReply id={subagent.id} avatar={subagentTarget?.avatar} running waitingForInput={agentPhase?.kind === "waiting_user"}>
+                      <TaskTurnView turn={tailTurn} subagentReply={{
+                        content: tailMessage && tailTurn.answerSource
+                          ? <MessageView message={withAssistantBlocks(tailMessage, tailTurn.answerBlockIndices.map(index => tailMessage.content[index]))}
+                            isStreaming subagentReply sourceBlockIndices={tailTurn.answerBlockIndices} modelNames={modelNames} cwd={messageCwd} onOpenFile={onOpenFile} sessionId={session?.id ?? sessionIdRef.current ?? undefined} />
+                          : <SubagentReplyPending turn={tailTurn} runningToolIds={runningToolIds} toolResults={toolResultsMap} ack={subagentAck} waitingForInput={agentPhase?.kind === "waiting_user"} />,
+                      }} toolResults={toolResultsMap} runningToolIds={runningToolIds} agentPhase={agentPhase}
+                        cwd={messageCwd} onOpenFile={onOpenFile} sessionId={session?.id ?? sessionIdRef.current ?? undefined} modelNames={modelNames} />
+                    </SubagentReply>
+                  )}
+                  {!subagent && !streamingConsumed && streamState.isStreaming && hasStreamingContent && streamState.streamingMessage && (
                     <MessageView message={streamState.streamingMessage} isStreaming modelNames={modelNames} cwd={messageCwd} onOpenFile={onOpenFile} sessionId={session?.id ?? sessionIdRef.current ?? undefined} />
                   )}
-                  {!streamingConsumed && agentRunning && !hasStreamingContent && agentPhase && (
+                  {!subagent && !streamingConsumed && agentRunning && !hasStreamingContent && agentPhase && (
                     <div className="py-2 text-[13px] text-text-muted"><AgentActivityStatus phase={agentPhase} /></div>
                   )}
                 </>
               );
             })()}
             </ChatTextRevealContext.Provider>
+            </ChatTextRevealVisibilityContext.Provider>
             {bashRunning && !pendingBash && (
               <div className="py-2 text-[13px] text-text-muted">
                 <AgentActivityStatus phase={{ kind: "running_command" }} />
@@ -1028,64 +1206,38 @@ function ExtensionDialog({
   };
 
   return (
-    <div
-      style={{
-        position: "absolute",
-        inset: 0,
-        zIndex: 90,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 20,
-        background: "rgba(0,0,0,0.18)",
-      }}
-    >
+    <div className="absolute inset-0 z-[90] flex items-center justify-center bg-black/35 p-5 backdrop-blur-[2px] dark:bg-black/60">
       <div
         role="dialog"
         aria-modal="true"
-        style={{
-          width: "min(560px, 100%)",
-          border: "1px solid var(--border)",
-          borderRadius: "var(--radius-popover)",
-          background: "var(--bg-panel)",
-          boxShadow: "var(--shadow-floating)",
-          overflow: "hidden",
-        }}
+        className="eureka-top-panel-card flex w-[min(560px,100%)] flex-col overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text)] shadow-[var(--shadow-floating)]"
       >
-        <div style={{ padding: "12px 14px", borderBottom: "1px solid var(--border)" }}>
-          <div style={{ color: "var(--text)", fontSize: 15, fontWeight: 500, letterSpacing: "-0.01em" }}>{request.title}</div>
-          <div style={{ marginTop: 3, color: "var(--text-dim)", fontSize: 11, fontFamily: "var(--font-mono)" }}>{t("chat.extensionRequest")}</div>
+        <div className="border-b border-[var(--border)] px-5 py-4">
+          <div className="text-base font-medium tracking-[-0.01em] text-[var(--text)]">{request.title}</div>
+          <div className="mt-1 font-mono text-[11px] text-[var(--text-dim)]">{t("chat.extensionRequest")}</div>
         </div>
 
-        <div style={{ padding: 14 }}>
+        <div className="p-5">
           {request.method === "confirm" && (
-            <div style={{ color: "var(--text-muted)", fontSize: 14, lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{request.message}</div>
+            <div className="whitespace-pre-wrap text-sm leading-6 text-[var(--text-muted)]">{request.message}</div>
           )}
           {request.method === "select" && (
-            <div style={{ display: "grid", gap: 8 }}>
+            <div className="grid gap-2">
               {request.options.map((option) => (
-                <button
+                <Button
                   key={option}
+                  type="button"
+                  variant="outline"
                   onClick={() => onRespond(request, { value: option })}
-                  style={{
-                    width: "100%",
-                    padding: "9px 10px",
-                    borderRadius: "var(--radius-control)",
-                    border: "1px solid var(--border)",
-                    background: "var(--bg-panel)",
-                    color: "var(--text)",
-                    cursor: "pointer",
-                    textAlign: "left",
-                    fontSize: 14,
-                  }}
+                  className="h-auto w-full justify-start px-3 py-2.5 text-left text-sm font-normal"
                 >
                   {option}
-                </button>
+                </Button>
               ))}
             </div>
           )}
           {request.method === "input" && (
-            <input
+            <Input
               autoFocus
               value={value}
               placeholder={request.placeholder}
@@ -1094,20 +1246,10 @@ function ExtensionDialog({
                 if (e.key === "Enter") submitValue();
                 if (e.key === "Escape") onRespond(request, { cancelled: true });
               }}
-              style={{
-                width: "100%",
-                padding: "9px 10px",
-                borderRadius: "var(--radius-control)",
-                border: "1px solid var(--border)",
-                background: "var(--bg-panel)",
-                color: "var(--text)",
-                outline: "none",
-                fontSize: 14,
-              }}
             />
           )}
           {request.method === "editor" && (
-            <textarea
+            <Textarea
               autoFocus
               value={value}
               onChange={(e) => setValue(e.target.value)}
@@ -1115,66 +1257,23 @@ function ExtensionDialog({
                 if (e.key === "Escape") onRespond(request, { cancelled: true });
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submitValue();
               }}
-              style={{
-                width: "100%",
-                minHeight: 220,
-                padding: 10,
-                borderRadius: "var(--radius-control)",
-                border: "1px solid var(--border)",
-                background: "var(--bg-panel)",
-                color: "var(--text)",
-                outline: "none",
-                resize: "vertical",
-                fontSize: 14,
-                lineHeight: 1.55,
-                fontFamily: "var(--font-mono)",
-              }}
+              className="min-h-[220px] font-mono text-sm leading-relaxed"
             />
           )}
         </div>
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, padding: "10px 14px", borderTop: "1px solid var(--border)", background: "var(--bg-panel)" }}>
-          <button
-            onClick={() => onRespond(request, { cancelled: true })}
-            style={{
-              padding: "6px 10px",
-              borderRadius: "var(--radius-control)",
-              border: "1px solid var(--border)",
-              background: "var(--bg)",
-              color: "var(--text-muted)",
-              cursor: "pointer",
-            }}
-          >
-             {t("chat.cancel")}
-          </button>
+        <div className="flex justify-end gap-2 border-t border-[var(--border)] px-5 py-3">
+          <Button type="button" variant="outline" size="sm" onClick={() => onRespond(request, { cancelled: true })}>
+            {t("chat.cancel")}
+          </Button>
           {request.method === "confirm" ? (
-            <button
-              onClick={submitValue}
-              style={{
-                padding: "6px 10px",
-                borderRadius: "var(--radius-control)",
-                border: "1px solid var(--accent)",
-                background: "var(--accent)",
-                color: "#fff",
-                cursor: "pointer",
-              }}
-            >
-               {t("chat.confirm")}
-            </button>
+            <Button type="button" size="sm" onClick={submitValue}>
+              {t("chat.confirm")}
+            </Button>
           ) : request.method !== "select" ? (
-            <button
-              onClick={submitValue}
-              style={{
-                padding: "6px 10px",
-                borderRadius: "var(--radius-control)",
-                border: "1px solid var(--accent)",
-                background: "var(--accent)",
-                color: "#fff",
-                cursor: "pointer",
-              }}
-            >
-               {t("chat.submit")}
-            </button>
+            <Button type="button" size="sm" onClick={submitValue}>
+              {t("chat.submit")}
+            </Button>
           ) : null}
         </div>
       </div>
@@ -1209,35 +1308,14 @@ function ExtensionCustomPanel({
   }, [request.id]);
 
   return (
-    <div
-      style={{
-        position: "absolute",
-        inset: 0,
-        zIndex: 95,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 20,
-        background: "rgba(0,0,0,0.18)",
-      }}
-    >
+    <div className="absolute inset-0 z-[95] flex items-center justify-center bg-black/35 p-5 backdrop-blur-[2px] dark:bg-black/60">
       <div
         role="dialog"
         aria-modal="true"
         onClick={(event) => {
           if (!(event.target as HTMLElement).closest("button")) inputRef.current?.focus();
         }}
-        style={{
-          position: "relative",
-          width: "min(920px, 100%)",
-          maxHeight: "min(760px, calc(100vh - 40px))",
-          border: "1px solid var(--border)",
-          borderRadius: 8,
-          background: "var(--bg)",
-          boxShadow: "0 20px 60px rgba(0,0,0,0.28)",
-          overflow: "hidden",
-          outline: "none",
-        }}
+        className="eureka-top-panel-card relative max-h-[min(760px,calc(100vh-40px))] w-[min(920px,100%)] overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--bg-panel)] shadow-[var(--shadow-floating)] outline-none"
       >
         <textarea
           ref={inputRef}
@@ -1287,22 +1365,11 @@ function ExtensionCustomPanel({
             pointerEvents: "none",
           }}
         />
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 12px", borderBottom: "1px solid var(--border)" }}>
-           <div style={{ color: "var(--text)", fontSize: 13, fontWeight: 600 }}>{t("chat.extensionPanel")}</div>
-          <button
-            onClick={() => onInput(request, "\x03")}
-            style={{
-              padding: "5px 9px",
-              borderRadius: 6,
-              border: "1px solid var(--border)",
-              background: "var(--bg-panel)",
-              color: "var(--text-muted)",
-              cursor: "pointer",
-              fontSize: 12,
-            }}
-          >
-             {t("chat.close")}
-          </button>
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] px-4 py-2.5">
+          <div className="text-[13px] font-semibold text-[var(--text)]">{t("chat.extensionPanel")}</div>
+          <Button type="button" variant="outline" size="sm" className="h-7 px-2.5 text-xs" onClick={() => onInput(request, "\x03")}>
+            {t("chat.close")}
+          </Button>
         </div>
         <pre
           style={{

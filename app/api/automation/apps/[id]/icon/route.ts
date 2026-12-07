@@ -8,6 +8,12 @@ export async function GET(request: Request, route: { params: Promise<{ id: strin
     if (!isAppId(id)) throw new AutomationAppError("应用 ID 无效");
     const auth = await automationAppAccess(request, { ownerKey: query.get("ownerKey"), runtimeId: query.get("runtimeId") });
     const image = await auth.store.presentationIcon(id); auth.assertIdentity();
-    return new Response(new Uint8Array(image.bytes), { headers: { "Content-Type": image.mimeType, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
+    const cacheControl = query.get("v") === image.digest ? "private, max-age=300, immutable" : "private, no-store";
+    return new Response(new Uint8Array(image.bytes), { headers: {
+      "Content-Type": image.mimeType,
+      "Cache-Control": cacheControl,
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "X-Content-Type-Options": "nosniff",
+    } });
   } catch (error) { return appFailure(error); }
 }

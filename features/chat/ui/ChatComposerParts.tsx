@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
+import { cn } from "@/lib/utils";
 
 export function ComposerSurface({ style, ...props }: ComponentPropsWithRef<"div">) {
   return <div {...props} style={{
@@ -11,7 +12,7 @@ export function ComposerSurface({ style, ...props }: ComponentPropsWithRef<"div"
     gap: 8,
     alignItems: "flex-start",
     background: "var(--input-bg)",
-    border: "1px solid color-mix(in srgb, var(--border) 70%, transparent)",
+    border: "1px solid var(--border)",
     borderRadius: "var(--radius-card)",
     padding: "10px 10px 10px 14px",
     boxShadow: "var(--shadow-soft)",
@@ -20,24 +21,26 @@ export function ComposerSurface({ style, ...props }: ComponentPropsWithRef<"div"
   }} />;
 }
 
-export function ComposerActionButton({ action, emphasized = true, isDark, type = "button", style, children, ...props }: ComponentPropsWithRef<"button"> & {
+export function ComposerActionButton({ action, emphasized = true, isDark, type = "button", className, style, children, ...props }: ComponentPropsWithRef<"button"> & {
   action: "send" | "stop";
   emphasized?: boolean;
   isDark: boolean;
 }) {
-  return <button type={type} {...props} style={{
+  return <button type={type} {...props} className={cn("eureka-composer-action", className)} style={{
     pointerEvents: "auto",
     flexShrink: 0,
     display: "flex", alignItems: "center", gap: 6,
     padding: "7px 14px", height: 32,
-    background: emphasized ? (isDark ? "#ffffff" : "#080707") : "var(--bg-panel)",
+    background: emphasized ? (isDark ? "#f4f4f5" : "#18181b") : "var(--bg-hover)",
     border: "none",
-    borderRadius: 16,
-    color: emphasized ? (isDark ? "#080707" : "#fff") : "var(--text-dim)",
+    borderRadius: 999,
+    color: emphasized ? (isDark ? "#111111" : "#ffffff") : "var(--text-dim)",
     cursor: emphasized ? "pointer" : "not-allowed",
     fontSize: 13, fontWeight: 500, letterSpacing: "-0.01em",
-    boxShadow: emphasized ? "0 4px 12px rgba(0,0,0,0.25)" : "none",
-    transition: action === "send" ? "background var(--transition-ui), box-shadow var(--transition-ui)" : undefined,
+    boxShadow: emphasized
+      ? (isDark ? "0 1px 3px rgba(0,0,0,0.35)" : "0 1px 2px rgba(0,0,0,0.12), 0 3px 8px rgba(0,0,0,0.08)")
+      : "none",
+    transition: "background var(--transition-ui), box-shadow var(--transition-ui), opacity var(--transition-ui), transform 120ms ease",
     ...style,
   }}>
     {action === "stop"

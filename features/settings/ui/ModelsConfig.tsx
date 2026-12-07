@@ -9,11 +9,12 @@ import { Dialog } from "@base-ui/react/dialog";
 import { ArrowUpRightIcon, ChevronDownIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
 import { useIsMobile } from "@/features/workspace/client/useIsMobile";
 import { useI18n } from "@/hooks/useI18n";
+import { notifyModelCatalogUpdated } from "@/features/chat/client/model-catalog-cache";
 import { invalidateSubscriptionQuotaPreview } from "@/features/settings/client/useSubscriptionQuotas";
 import { Button } from "../../../components/ui/button";
 import { PiCatalogSync } from "./PiCatalogSync";
 import { LabelTooltip } from "../../workspace/ui/LabelTooltip";
-import { ProviderIcon } from "./ProviderIcon";
+import { ProviderIcon } from "@/components/ProviderIcon";
 import { SettingsCard, SettingsLayout, SettingsSection } from "../../../components/SettingsLayout";
 import settingsStyles from "./ModelsSettings.module.css";
 import type { ModelCatalogPreset, ModelCatalogRecommendation } from "@/server/models/model-catalog";
@@ -1807,6 +1808,7 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
   const handleAuthChange = useCallback(() => {
     invalidateSubscriptionQuotaPreview();
     refreshAuthProviders();
+    notifyModelCatalogUpdated();
   }, [refreshAuthProviders]);
 
   useEffect(() => {
@@ -1862,7 +1864,10 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ providerName }),
-      }).then(() => fetch("/api/models-config/discovery"))
+      }).then((response) => {
+        if (response.ok) notifyModelCatalogUpdated();
+        return fetch("/api/models-config/discovery");
+      })
         .then((response) => response.json())
         .then((next: { providers?: Record<string, { enabled: boolean }> }) => {
           if (next.providers) setDiscoveryProviders(next.providers);
@@ -1986,6 +1991,7 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
         }
         lastSavedConfigRef.current = snapshot;
         invalidateSubscriptionQuotaPreview();
+        notifyModelCatalogUpdated();
         setSavedOk(true);
         notify({ type: "success", message: t("i18n.saved") });
         setTimeout(() => setSavedOk(false), 2000);

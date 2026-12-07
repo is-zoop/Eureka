@@ -209,6 +209,7 @@ interface Props {
   writtenFiles?: WrittenFile[];
   onOpenChanges?: OpenTurnChanges;
   replyAppendix?: ReactNode;
+  subagentReply?: boolean;
 }
 
 function formatTime(ts?: number): string | null {
@@ -257,12 +258,12 @@ function haveSameRelevantToolResults(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, slashCommands, isStreaming, sourceBlockIndices, toolResults, runningToolIds, modelNames, cwd, onOpenFile, onPreviewRecording, onOpenReference, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent, showTimestamp, prevTimestamp, sessionId, writtenFiles, onOpenChanges, replyAppendix }: Props) {
+export const MessageView = memo(function MessageView({ message, slashCommands, isStreaming, sourceBlockIndices, toolResults, runningToolIds, modelNames, cwd, onOpenFile, onPreviewRecording, onOpenReference, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent, showTimestamp, prevTimestamp, sessionId, writtenFiles, onOpenChanges, replyAppendix, subagentReply }: Props) {
   if (message.role === "user") {
     return <UserMessageView message={message as UserMessage} slashCommands={slashCommands} cwd={cwd} onOpenFile={onOpenFile} onOpenReference={onOpenReference} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} prevAssistantEntryId={prevAssistantEntryId} onEditContent={onEditContent} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} sourceBlockIndices={sourceBlockIndices} toolResults={toolResults} runningToolIds={runningToolIds} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} writtenFiles={writtenFiles} onOpenChanges={onOpenChanges} replyAppendix={replyAppendix} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} sourceBlockIndices={sourceBlockIndices} toolResults={toolResults} runningToolIds={runningToolIds} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} writtenFiles={writtenFiles} onOpenChanges={onOpenChanges} replyAppendix={replyAppendix} subagentReply={subagentReply} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -306,6 +307,7 @@ export const MessageView = memo(function MessageView({ message, slashCommands, i
     && prev.onOpenChanges === next.onOpenChanges
     && haveSameWrittenFiles(prev.writtenFiles, next.writtenFiles)
     && prev.replyAppendix === next.replyAppendix
+    && prev.subagentReply === next.subagentReply
     && prev.onOpenReference === next.onOpenReference
     && prev.entryId === next.entryId
     && prev.onFork === next.onFork
@@ -536,6 +538,7 @@ function AssistantMessageView({
   writtenFiles,
   onOpenChanges,
   replyAppendix,
+  subagentReply,
 }: {
   message: AssistantMessage;
   isStreaming?: boolean;
@@ -552,6 +555,7 @@ function AssistantMessageView({
   writtenFiles?: WrittenFile[];
   onOpenChanges?: OpenTurnChanges;
   replyAppendix?: ReactNode;
+  subagentReply?: boolean;
 }) {
   const { t } = useI18n();
   const time = showTimestamp ? formatTime(message.timestamp) : null;
@@ -678,14 +682,43 @@ function AssistantMessageView({
 
   if (blocks.length === 0 && !isStreaming && !providerError) return replyAppendix ?? null;
 
+  const body = <>
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      {blockItems.map(({ block, originalIndex }) => (
+        <BlockView key={`${entryId ?? "stream"}-${originalIndex}`} block={block} toolResults={toolResults} runningToolIds={runningToolIds} isStreaming={isStreaming} subagentReply={subagentReply} isActiveThinking={originalIndex === activeThinkingIndex} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} timingKey={thinkingTimingKey(sessionId, message.timestamp, originalIndex, entryId)} messageTimestamp={message.timestamp} durationEstimated={!isStreaming} toolCallDurations={toolCallDurations} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} revealPart={sourceBlockIndices?.[originalIndex]} />
+      ))}
+    </div>
+
+    {providerError && (
+      <div
+        role="alert"
+        style={{
+          marginTop: blocks.length > 0 ? 8 : 0,
+          padding: "7px 10px",
+          border: "1px solid rgba(239,68,68,0.3)",
+          borderRadius: 6,
+          background: "rgba(239,68,68,0.07)",
+          color: "#ef4444",
+          fontFamily: "var(--font-mono)",
+          fontSize: 12,
+          lineHeight: 1.5,
+          whiteSpace: "pre-wrap",
+          overflowWrap: "anywhere",
+        }}
+      >
+        Error: {providerError}
+      </div>
+    )}
+  </>;
+
   return (
     <div
-      style={{ marginBottom: 16 }}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      style={subagentReply ? undefined : { marginBottom: 16 }}
+      onMouseEnter={subagentReply ? undefined : () => setHovered(true)}
+      onMouseLeave={subagentReply ? undefined : () => setHovered(false)}
     >
       {/* Model label */}
-      <div
+      {!subagentReply && <div
         style={{
           fontSize: 11,
           color: "var(--text-dim)",
@@ -704,7 +737,7 @@ function AssistantMessageView({
             <>
 
               {est > 0 && (
-                <LabelTooltip content={t("i18n.estimatedTokens")}><span style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--text)" }}>
+                <LabelTooltip content={t("i18n.estimatedTokens")}><span style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--text)", fontVariantNumeric: "tabular-nums" }}>
                   <span style={{ display: "flex", alignItems: "center", gap: 2, fontSize: 11, fontWeight: 400 }}>
                     <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
                       <line x1="5" y1="1.5" x2="5" y2="8.5" /><polyline points="2 6 5 8.5 8 6" />
@@ -714,7 +747,7 @@ function AssistantMessageView({
                   {tps !== null && (() => {
                     const bg = tps >= 50 ? "#53b3cb" : tps >= 30 ? "#9bc53d" : tps >= 15 ? "#f9c22e" : "#e01a4f";
                     return (
-                      <span style={{ marginLeft: 6, padding: "1px 6px", borderRadius: 4, background: bg, color: "#fff", fontSize: 11, fontWeight: 400 }}>
+                      <span style={{ marginLeft: 6, padding: "1px 6px", borderRadius: 4, background: bg, color: "#fff", fontSize: 11, fontWeight: 400, fontVariantNumeric: "tabular-nums" }}>
                         {tps.toFixed(1)} t/s
                       </span>
                     );
@@ -724,34 +757,9 @@ function AssistantMessageView({
             </>
           );
         })()}
-      </div>
+      </div>}
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {blockItems.map(({ block, originalIndex }) => (
-          <BlockView key={`${entryId ?? "stream"}-${originalIndex}`} block={block} toolResults={toolResults} runningToolIds={runningToolIds} isStreaming={isStreaming} isActiveThinking={originalIndex === activeThinkingIndex} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} timingKey={thinkingTimingKey(sessionId, message.timestamp, originalIndex, entryId)} messageTimestamp={message.timestamp} durationEstimated={!isStreaming} toolCallDurations={toolCallDurations} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} revealPart={sourceBlockIndices?.[originalIndex]} />
-        ))}
-      </div>
-
-      {providerError && (
-        <div
-          role="alert"
-          style={{
-            marginTop: blocks.length > 0 ? 8 : 0,
-            padding: "7px 10px",
-            border: "1px solid rgba(239,68,68,0.3)",
-            borderRadius: 6,
-            background: "rgba(239,68,68,0.07)",
-            color: "#ef4444",
-            fontFamily: "var(--font-mono)",
-            fontSize: 12,
-            lineHeight: 1.5,
-            whiteSpace: "pre-wrap",
-            overflowWrap: "anywhere",
-          }}
-        >
-          Error: {providerError}
-        </div>
-      )}
+      {subagentReply ? <div className="subagent-reply-bubble">{body}</div> : body}
 
       {replyAppendix}
 
@@ -759,11 +767,11 @@ function AssistantMessageView({
         <TurnWrittenFiles files={writtenFiles} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile} onOpenChanges={onOpenChanges} />
       )}
 
-      <div style={{
+      {!subagentReply && <div style={{
         display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 4,
       }}>
         {message.usage && !isStreaming && (
-          <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
+          <div style={{ fontSize: 11, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums" }}>
             {formatUsage(message.usage)}
           </div>
         )}
@@ -793,14 +801,14 @@ function AssistantMessageView({
         {time && !isStreaming && (
           <span style={{ fontSize: 10, color: "var(--text-dim)", marginLeft: "auto" }}>{time}</span>
         )}
-      </div>
+      </div>}
     </div>
   );
 }
 
-function BlockView({ block, toolResults, runningToolIds, isStreaming, isActiveThinking, streamingDuration, toolCallDurations, cwd, onOpenFile, sessionId, entryId, blockIndex, revealPart = blockIndex, metadata, timingKey, messageTimestamp, durationEstimated }: { block: AssistantContentBlock; toolResults?: Map<string, ToolResultMessage>; runningToolIds?: ReadonlySet<string>; isStreaming?: boolean; isActiveThinking?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string) => void; sessionId?: string; entryId?: string; blockIndex: number; revealPart?: number; metadata?: ReactNode; timingKey?: string; messageTimestamp?: number; durationEstimated?: boolean }) {
+function BlockView({ block, toolResults, runningToolIds, isStreaming, subagentReply, isActiveThinking, streamingDuration, toolCallDurations, cwd, onOpenFile, sessionId, entryId, blockIndex, revealPart = blockIndex, metadata, timingKey, messageTimestamp, durationEstimated }: { block: AssistantContentBlock; toolResults?: Map<string, ToolResultMessage>; runningToolIds?: ReadonlySet<string>; isStreaming?: boolean; subagentReply?: boolean; isActiveThinking?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string) => void; sessionId?: string; entryId?: string; blockIndex: number; revealPart?: number; metadata?: ReactNode; timingKey?: string; messageTimestamp?: number; durationEstimated?: boolean }) {
   if (block.type === "text") {
-    return <SafeMarkdownBody isStreaming={isStreaming} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile}
+    return <SafeMarkdownBody isStreaming={isStreaming} deferIncompleteTable={subagentReply} pacedReveal={subagentReply} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile}
       revealKey={assistantRevealKey(messageTimestamp)} revealPart={revealPart}>{formatPlanCompletionMarkers(block.text)}</SafeMarkdownBody>;
   }
   if (block.type === "thinking") {
@@ -964,14 +972,24 @@ function ToolCallBlock({ block, result, duration, isRunning = false, metadata }:
     load_tools: "toolActivity.load",
     request_user_input: "clarification.title",
     eureka_generate_image: "imageGeneration.title",
+    eureka_delegate_subagent: "subagents.delegateToolLabel",
   };
   const labelKey = isEditTool ? "toolActivity.edit" : isWriteTool ? "toolActivity.write" : labelKeys[toolName] ?? "toolActivity.generic";
   const label = t(labelKey);
   const writeFailure = toolName === "eureka_app_write" && result?.isError
     ? result.content.find(item => item.type === "text" && item.text.trim()) : undefined;
+  const delegatedPreview = toolName === "eureka_delegate_subagent"
+    ? (() => {
+        const card = isRecord(result?.details) && isRecord(result.details.subagentDelegation) ? result.details.subagentDelegation : undefined;
+        const name = typeof card?.name === "string" ? card.name : typeof block.input?.subagentId === "string" ? block.input.subagentId : "";
+        const task = typeof block.input?.task === "string" ? block.input.task.replace(/\s+/g, " ").trim().slice(0, 120) : "";
+        return [name, task].filter(Boolean).join(" · ");
+      })()
+    : "";
   const preview = writeFailure?.type === "text" ? writeFailure.text.trim().split(/\r?\n/)[0].slice(0, 240)
     : toolName === "request_user_input" && isRecord(result?.details) && typeof result.details.eurekaClarificationSummary === "string"
-      ? result.details.eurekaClarificationSummary : getToolPreview(block);
+      ? result.details.eurekaClarificationSummary
+      : delegatedPreview || getToolPreview(block);
   const filePath = block.input?.path ?? block.input?.file_path;
   const isFile = (toolName === "read" || isEditTool || isWriteTool) && typeof filePath === "string" && filePath.length > 0;
   const summary = isFile ? filePath.split(/[\\/]/).at(-1) || filePath

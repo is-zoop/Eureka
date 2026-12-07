@@ -49,7 +49,7 @@ export function FileContextMenu({ children, tooltip, ...actions }: MenuActions &
     {tooltip ? <LabelTooltip content={tooltip}>{trigger}</LabelTooltip> : trigger}
     <ContextMenu.Portal>
       <ContextMenu.Positioner className="z-[1200]">
-        <ContextMenu.Popup className="min-w-44 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] p-1 text-[var(--text)] shadow-lg outline-none">
+        <ContextMenu.Popup className="min-w-44 origin-[var(--transform-origin)] rounded-[var(--radius-popover)] border border-[var(--border)] bg-[var(--bg-panel)] p-1 text-[var(--text)] shadow-[var(--shadow-overlay)] outline-none transition-[opacity,transform] duration-150 ease-out data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 motion-reduce:transition-none">
           <FileMenuItems {...actions} />
         </ContextMenu.Popup>
       </ContextMenu.Positioner>

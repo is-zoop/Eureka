@@ -9,6 +9,7 @@ const jiti = createJiti(import.meta.url, {
   tsconfigPaths: true,
 });
 const { MarkdownBody } = await jiti.import("../../components/content/MarkdownBody.tsx");
+const { ChatTextRevealVisibilityContext } = await jiti.import("@/features/chat/client/useTextReveal");
 const { normalizeDisplayMath } = await jiti.import("../../components/content/markdown.ts");
 
 function renderMarkdown(markdown) {
@@ -26,6 +27,38 @@ test("marks streaming separately so pretty wrapping only applies to completed pr
     assert.match(html, new RegExp(`data-streaming="${isStreaming}"`));
     assert.match(html, /<code class="markdown-inline-code">code<\/code>/);
   }
+});
+
+test("a subagent live reply paces its first populated snapshot", () => {
+  const text = "正在核对当前会话可以使用的连接器。".repeat(8);
+  const render = isStreaming => renderToStaticMarkup(
+    React.createElement(MarkdownBody, { pacedReveal: true, isStreaming }, text),
+  );
+  assert.ok((render(true).match(/class="stream-reveal-batch"/g) ?? []).length > 8);
+  assert.doesNotMatch(render(false), /stream-reveal-batch/);
+});
+
+test("text in a hidden chat is already shown when the live snapshot is rendered", () => {
+  const text = "已经收到的回复内容。".repeat(8);
+  const html = renderToStaticMarkup(React.createElement(ChatTextRevealVisibilityContext.Provider, { value: false },
+    React.createElement(MarkdownBody, { isStreaming: true, pacedReveal: true }, text),
+  ));
+  assert.ok(html.includes(text));
+  assert.doesNotMatch(html, /stream-reveal-batch/);
+});
+
+test("subagent streaming hides a trailing Markdown table opener until the delimiter arrives", () => {
+  const render = (markdown, isStreaming, deferIncompleteTable = true) => renderToStaticMarkup(
+    React.createElement(MarkdownBody, { isStreaming, deferIncompleteTable }, markdown),
+  );
+  const partial = "已查完。\n\n| 市场";
+  assert.match(render(partial, true), /已查完/);
+  assert.doesNotMatch(render(partial, true), /市场/);
+  assert.doesNotMatch(render(partial + " | 说明 |\n| --", true), /市场/);
+  assert.match(render(partial + " | 说明 |\n| --- | --- |\n| Haze | 已启用 |", true), /<table[\s\S]*市场[\s\S]*已启用/);
+  assert.match(render(partial, false), /\| 市场/);
+  assert.match(render(partial, true, false), /\| 市场/);
+  assert.match(render("已查完。\n\n> | 市场", true), /\| 市场/);
 });
 
 test("opens non-file markdown links in a safe new tab", () => {

@@ -36,7 +36,20 @@ import type { OrganizationCapabilityRef } from "../../features/extensions/shared
 import { applyHazeProjectSkillOverrides } from "../extensions/haze-skill-overrides";
 import { applyOrganizationPluginSkills, clearPluginSnapshot } from "../extensions/haze-plugin-resources";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, initTheme, SessionManager, Theme } from "@earendil-works/pi-coding-agent";
+import { getProviderEnvValue } from "@earendil-works/pi-ai/utils/provider-env";
+import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, initTheme, SessionManager, SettingsManager, Theme } from "@earendil-works/pi-coding-agent";
+import { subagentChatCommand } from "@/features/subagents/server/subagent-chat";
+import { extractRecentSubagentContext, generateSubagentAck, SUBAGENT_ACK_DEFER_MS, type SubagentAckTurn } from "@/features/subagents/server/subagent-ack";
+import { createSubagentCapabilities, SUBAGENT_MCP_TOOL, SUBAGENT_SCRIPT_TOOL, SUBAGENT_SKILL_TOOL } from "@/features/subagents/server/subagent-capability-runtime";
+import { subagentRequestIdentityKey } from "@/features/subagents/server/subagent-capability-identity";
+import { createSubagentKnowledgeTool, SUBAGENT_KNOWLEDGE_TOOL } from "@/features/subagents/server/subagent-knowledge-tool";
+import { createSubagentDelegation } from "@/features/subagents/server/subagent-delegation";
+import { MAX_DELEGATED_SUBAGENTS, SUBAGENT_DELEGATE_TOOL } from "@/features/subagents/shared/subagent-delegation";
+import { createSubagentSessionServices } from "@/features/subagents/server/subagent-session-services";
+import { getSubagent } from "@/features/subagents/server/subagent-store";
+import { selectSubagentModel } from "@/features/subagents/server/subagent-model";
+import { readSubagentChat, type SubagentChat } from "@/features/subagents/shared/subagent";
+import { ensureSubagentWorkspace } from "@/features/subagents/server/subagent-workspace";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { installNativeMcpRuntime, disposeNativeMcpRuntime } from "../mcp/native-mcp-runtime";
@@ -54,7 +67,7 @@ import { invalidateModelsCache } from "../models/models-cache";
 import { schedulePiCatalogSync } from "../models/pi-catalog-sync";
 import { restoreLegacyAzureProvider, restoreKimiCodingCompatibility } from "../models/model-runtime-compat";
 import { resolveVisibleModels, selectInitialModelScope } from "../models/model-scope";
-import { cacheSessionPath, invalidateSessionListCache, readSessionHeader } from "../../features/sessions/server/session-reader";
+import { cacheSessionPath, invalidateSessionListCache, readSessionHeader, resolveSessionPath } from "../../features/sessions/server/session-reader";
 import { observeContextSnapshots, persistLiveContextSnapshot } from "../../features/chat/shared/context-snapshot";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "../../lib/project-trust";
 import { persistExplicitStartupPreferences } from "./startup-preferences";
@@ -509,7 +522,7 @@ function withExtensionTools(session: AgentSessionLike, toolNames: string[]): str
   const extensionToolNames = session
     .getAllTools()
     .map((t) => t.name)
-    .filter((name) => !codingToolNames.has(name) && name !== PLAN_MODE_QUESTION_TOOL && name !== PLAN_MODE_COMPLETE_TOOL && name !== AUTOMATION_CHAT_TOOL && name !== IMAGE_GENERATION_TOOL && !RECORDING_SCOPED_TOOLS.includes(name));
+    .filter((name) => !codingToolNames.has(name) && name !== PLAN_MODE_QUESTION_TOOL && name !== PLAN_MODE_COMPLETE_TOOL && name !== AUTOMATION_CHAT_TOOL && name !== IMAGE_GENERATION_TOOL && name !== SUBAGENT_DELEGATE_TOOL && !RECORDING_SCOPED_TOOLS.includes(name));
 
   return [...new Set([...toolNames, ...extensionToolNames])];
 }
@@ -523,6 +536,13 @@ export class AgentSessionWrapper {
   private warmingLeaf: string | null | undefined;
   private warmingUsage = { count: 0, total: 0 };
   getObservationSnapshot() {
+    const model = this.inner.model;
+    const retention = getProviderEnvValue("PI_CACHE_RETENTION") === "long" ? "long" : "short";
+    const lifetime = model?.promptCache?.[retention];
+    // Pi needs more than ten seconds to schedule a refresh. Codex Responses
+    // does not forward the output limit that keeps a refresh lightweight.
+    if (model?.api === "openai-codex-responses" || typeof lifetime !== "number" || !Number.isFinite(lifetime) || lifetime <= 10) return {};
+
     const leaf = this.inner.sessionManager.getLeafId?.();
     if (leaf !== this.warmingLeaf) {
       this.warmingLeaf = leaf;
@@ -543,6 +563,7 @@ export class AgentSessionWrapper {
   private extensionWidgetGenerations = new Map<string, number>();
   private extensionWidgetsResetting = false;
   private pendingPromptCount = 0;
+  private subagentRunIdentity = "";
   private promptAdmissionTail: Promise<void> = Promise.resolve();
   private extensionsBound = false;
   private extensionBindingPromise: Promise<void> | null = null;
@@ -559,13 +580,19 @@ export class AgentSessionWrapper {
   private planExecutionEntryOffset: number | null = null;
   private waitingForUser = false;
   private unsubscribeUiWait: (() => void) | null = null;
+  private activeSubagentAck: { controller: AbortController; timer: ReturnType<typeof setTimeout> | null } | null = null;
 
-  constructor(public readonly inner: AgentSessionLike) {
+  get isSubagentSession() { return Boolean(this.subagentChat); }
+
+  get subagentDelegationSnapshot() { return this.subagentDelegation?.snapshot; }
+
+  constructor(public readonly inner: AgentSessionLike, private readonly subagentChat?: SubagentChat, private readonly subagentDelegation?: ReturnType<typeof createSubagentDelegation>) {
     const previousWait = [...inner.sessionManager.getEntries()].reverse().find(entry => entry.type === "custom" && entry.customType === "eureka_ui_wait");
     if (previousWait?.type === "custom" && (previousWait.data as { waiting?: boolean } | undefined)?.waiting === true) inner.sessionManager.appendCustomEntry("eureka_ui_wait", { waiting: false, recovered: true });
     this.unsubscribeUiWait = subscribeUiWait(inner.sessionManager, waiting => {
       if (!this._alive || this.waitingForUser === waiting) return;
       this.waitingForUser = waiting;
+      if (waiting) this.cancelSubagentAck();
       try { this.inner.sessionManager.appendCustomEntry("eureka_ui_wait", { waiting, active: this.isRunning() }); } catch { console.warn("Unable to persist UI wait timing"); }
       this.emit({ type: "ui_wait_state", waitingForUser: waiting });
     });
@@ -656,6 +683,16 @@ export class AgentSessionWrapper {
           } catch (error) {
             console.warn("[pi-web] Could not prepare desktop task completion:", error instanceof Error ? error.message : String(error));
           }
+        }
+      }
+      if (event.type === "agent_end" || event.type === "agent_settled" || event.type === "tool_execution_start") {
+        this.cancelSubagentAck();
+      } else if (event.type === "message_end" && (event.message as { role?: unknown } | undefined)?.role === "assistant") {
+        this.cancelSubagentAck();
+      } else if (event.type === "message_update") {
+        const deltaType = (event.assistantMessageEvent as { type?: unknown } | undefined)?.type;
+        if (deltaType === "text_delta" || deltaType === "toolcall_start" || deltaType === "toolcall_end") {
+          this.cancelSubagentAck();
         }
       }
       if (event.type === "agent_end") {
@@ -833,6 +870,7 @@ export class AgentSessionWrapper {
   }
 
   getCommandSnapshot() {
+    if (this.subagentChat) return { commands: [] };
     const commands: Array<SlashCommandInfo & { organizationCapability?: OrganizationCapabilityRef }> = [];
     for (const registered of this.inner.extensionRunner.getRegisteredCommands()) {
       commands.push({ name: registered.invocationName, description: registered.description, source: "extension", sourceInfo: registered.sourceInfo });
@@ -958,6 +996,62 @@ export class AgentSessionWrapper {
     return release;
   }
 
+  private async refreshSubagentModel(id: string) {
+    const agentDir = getAgentDir();
+    const profile = getSubagent(agentDir, id);
+    const settings = SettingsManager.create(agentDir, agentDir, { projectTrusted: false });
+    const scope = await resolveVisibleModels(this.inner.modelRuntime, settings.getEnabledModels());
+    const { model, thinkingLevel } = selectSubagentModel(profile, scope, settings);
+    if (!model) throw new Error("No model is available for this subagent.");
+    if (model.provider !== this.inner.model?.provider || model.id !== this.inner.model?.id) {
+      await this.inner.setModel(model);
+    }
+    if (thinkingLevel && thinkingLevel !== this.inner.agent.state?.thinkingLevel) {
+      this.inner.setThinkingLevel(thinkingLevel);
+    }
+  }
+
+  private cancelSubagentAck(): void {
+    const active = this.activeSubagentAck;
+    if (!active) return;
+    if (active.timer) clearTimeout(active.timer);
+    active.controller.abort();
+    this.activeSubagentAck = null;
+  }
+
+  private scheduleSubagentAck(prompt: string, recentContext: readonly SubagentAckTurn[]): void {
+    this.cancelSubagentAck();
+    const subagent = this.subagentChat;
+    const currentModel = this.inner.model;
+    if (!subagent || !currentModel || !prompt.trim()) return;
+    const model = this.inner.modelRuntime.getModel(currentModel.provider, currentModel.id);
+    if (!model) return;
+    let profile: { name: string; description: string } = { name: subagent.name, description: "" };
+    try {
+      const saved = getSubagent(getAgentDir(), subagent.id);
+      profile = { name: saved.name, description: saved.description };
+    } catch { /* Fall back to the session header's name. */ }
+
+    const controller = new AbortController();
+    const handle: { controller: AbortController; timer: ReturnType<typeof setTimeout> | null } = { controller, timer: null };
+    this.activeSubagentAck = handle;
+    handle.timer = setTimeout(() => {
+      handle.timer = null;
+      if (this.activeSubagentAck !== handle || controller.signal.aborted || !this._alive || this.waitingForUser) return;
+      void generateSubagentAck({
+        modelRuntime: this.inner.modelRuntime,
+        model,
+        profile,
+        prompt,
+        recentContext,
+        signal: controller.signal,
+      }).then((text) => {
+        if (!text || this.activeSubagentAck !== handle || controller.signal.aborted || !this._alive || !this.isRunning() || this.waitingForUser) return;
+        this.emit({ type: "subagent_ack", text });
+      }).catch(() => {});
+    }, SUBAGENT_ACK_DEFER_MS);
+  }
+
   private resetIdleTimer(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
@@ -1011,6 +1105,10 @@ export class AgentSessionWrapper {
 
   private async sendCommand(command: Record<string, unknown>, continuation?: ClarificationGroup): Promise<unknown> {
     assertDesktopUpdateIdle();
+    if (this.subagentChat) {
+      if (isRemoteAction()) throw new Error("Subagent chats are available in the local workspace.");
+      command = subagentChatCommand(command);
+    }
     if (command.type === "pause_automation_task" || command.type === "exit_automation_task") {
       const ref = localAutomationTask(command.automationTask);
       assertAutomationTaskIdentity(ref); automationQueueGeneration(this.inner.sessionManager, ref, true);
@@ -1073,12 +1171,34 @@ export class AgentSessionWrapper {
       case "prompt":
       case "execute_plan": {
         const isPlanExecution = type === "execute_plan";
+        const rawDelegateSubagentId = command.delegateSubagentId;
+        const rawDelegateSubagentIds = command.delegateSubagentIds;
+        let delegateSubagentIds: string[] | undefined;
+        if (rawDelegateSubagentIds !== undefined) {
+          if (!Array.isArray(rawDelegateSubagentIds) || rawDelegateSubagentIds.length === 0
+            || rawDelegateSubagentIds.length > MAX_DELEGATED_SUBAGENTS
+            || rawDelegateSubagentIds.some(item => typeof item !== "string" || !item.trim())) {
+            throw new Error("请在首页普通会话中发送文字任务来调用子代理。");
+          }
+          delegateSubagentIds = [...new Set(rawDelegateSubagentIds.map(item => item.trim()))];
+        } else if (rawDelegateSubagentId !== undefined) {
+          if (typeof rawDelegateSubagentId !== "string" || !rawDelegateSubagentId.trim()) {
+            throw new Error("请在首页普通会话中发送文字任务来调用子代理。");
+          }
+          delegateSubagentIds = [rawDelegateSubagentId.trim()];
+        }
         if (command.clarificationEnabled !== undefined && typeof command.clarificationEnabled !== "boolean") throw new Error("clarificationEnabled 必须为布尔值");
         this.clarification.refresh();
         if (this.clarification.blocked && !continuation) throw new Error("请先回答、重试继续或取消当前澄清问题");
         this.refreshPlanModeState();
         const rawAutomationTask = continuation?.task.automationTask ?? command.automationTask;
         const automationTask = rawAutomationTask === undefined ? undefined : localAutomationTask(rawAutomationTask);
+        if (delegateSubagentIds !== undefined && (!this.subagentDelegation
+          || isRemoteAction() || isPlanExecution || automationTask || continuation || this.planModeState.planModeActive
+          || this.forceEmptySystemPrompt || command.streamingBehavior || command.images !== undefined || command.selectedPlugins !== undefined
+          || typeof command.message !== "string" || !command.message.trim() || command.message.length > 8000 || /^[!/]/.test(command.message.trim()))) {
+          throw new Error("请在首页普通会话中发送文字任务来调用子代理。");
+        }
         if (automationTask && /^[!/]/.test(String(command.message ?? "").trim())) throw new Error("自动化需求请直接描述，不执行其他斜杠或终端命令。");
         if (automationTask && (isPlanExecution || this.planModeState.planModeActive || this.planModeState.phase === "executing")) throw new Error("请先结束计划模式，再创建自动化。");
         if (isPlanExecution) {
@@ -1108,7 +1228,7 @@ export class AgentSessionWrapper {
             ? undefined
             : command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
           const skills = this.inner.resourceLoader.getSkills().skills;
-          const selectedPlugins = isPlanExecution || automationTask ? [] : continuation?.task.plugins ?? taskPluginSelection(this.cwd, this.sessionId, command.selectedPlugins, skills, String(command.message ?? ""));
+          const selectedPlugins = this.subagentChat || isPlanExecution || automationTask || delegateSubagentIds ? [] : continuation?.task.plugins ?? taskPluginSelection(this.cwd, this.sessionId, command.selectedPlugins, skills, String(command.message ?? ""));
           const remoteCommand = isRemoteAction() ? /^\/([^\s]+)/.exec(String(command.message ?? ""))?.[1] : undefined;
           const assertRemoteCommand = () => {
             if (remoteCommand && (selectedPlugins.length || !remoteCommandOptions(this.getCommandSnapshot().commands).some(item => item.name === remoteCommand))) {
@@ -1116,17 +1236,22 @@ export class AgentSessionWrapper {
             }
           };
           assertRemoteCommand();
-          const selection = isPlanExecution ? { message: PLAN_EXECUTION_TRIGGER, automations: [] } : await prepareComposerSelection(this.cwd, this.inner.sessionId, selectedPlugins, this.inner.resourceLoader.getSkills().skills, command.message as string);
+          const selection = isPlanExecution || this.subagentChat || delegateSubagentIds
+            ? { message: isPlanExecution ? PLAN_EXECUTION_TRIGGER : String(command.message), automations: [] }
+            : await prepareComposerSelection(this.cwd, this.inner.sessionId, selectedPlugins, this.inner.resourceLoader.getSkills().skills, command.message as string);
           assertRemoteActionAuthorized();
           assertRemoteCommand();
           const promptMessage = selection.message;
           if (this.isRunning()) {
+            if (delegateSubagentIds) throw new Error("请等待当前运行结束后再调用子代理。");
+            if (this.subagentChat && this.subagentRunIdentity !== subagentRequestIdentityKey()) throw new Error("当前子代理运行属于另一个登录会话。");
             if (!command.streamingBehavior || continuation) throw new Error("请等待当前运行结束");
             const owner = automationTaskOwner(Boolean(automationTask), selectedPlugins);
             this.clarification.enqueue({ ...(owner ? { owner } : {}), id: randomUUID(), message: String(command.message ?? ""), selectedPlugins, clarificationEnabled: command.clarificationEnabled === true || Boolean(automationTask), images: command.images as ClarificationQueuedInput["images"], behavior: command.streamingBehavior === "steer" ? "steer" : "followUp", automationTask, ...(automationTask ? { automationGeneration: automationQueueGeneration(this.inner.sessionManager, automationTask) } : {}) });
             this.emit({ type: "queue_update", steering: this.queuedInput("steer"), followUp: this.queuedInput("followUp") });
             return null;
           }
+          if (this.subagentChat) await this.refreshSubagentModel(this.subagentChat.id);
           const owner = automationTaskOwner(Boolean(automationTask), selectedPlugins);
           let restoreAutomationTools: (() => void) | undefined;
           if (selection.automations.length) {
@@ -1175,6 +1300,8 @@ export class AgentSessionWrapper {
           const finishPrompt = () => {
             if (promptSettled) return;
             promptSettled = true;
+            this.subagentDelegation?.finish();
+            this.cancelSubagentAck();
             clearRemotePrompt?.();
             clearRecordingReplayClient?.();
             restoreAutomationTools?.();
@@ -1184,10 +1311,18 @@ export class AgentSessionWrapper {
           };
 
           assertDesktopUpdateIdle();
+          if (this.subagentChat) this.subagentRunIdentity = subagentRequestIdentityKey();
           this.pendingPromptCount += 1;
           notifyRunningChange();
           let prompt: Promise<void>;
           try {
+            this.subagentDelegation?.clear();
+            if (delegateSubagentIds) {
+              this.subagentDelegation?.start(delegateSubagentIds, promptMessage, card => {
+                acceptPreflight();
+                this.emit({ type: "subagent_delegation", card });
+              });
+            }
             if (isPlanExecution) {
               this.planExecutionEntryOffset = this.inner.sessionManager.getEntries().length;
               const manager = this.inner.sessionManager as object;
@@ -1234,6 +1369,9 @@ export class AgentSessionWrapper {
                 },
               });
             }
+            const ackContext = this.subagentChat && !continuation
+              ? extractRecentSubagentContext(this.inner.sessionManager.getBranch())
+              : null;
             prompt = this.inner.prompt(promptMessage, {
               ...(promptImages?.length ? { images: promptImages } : {}),
 
@@ -1242,6 +1380,7 @@ export class AgentSessionWrapper {
               // validation and extension preflight have accepted the submission.
               preflightResult: () => acceptPreflight(),
             });
+            if (ackContext) this.scheduleSubagentAck(promptMessage, ackContext);
           } catch (error) {
             if (isPlanExecution) {
               const manager = this.inner.sessionManager as object;
@@ -1305,6 +1444,8 @@ export class AgentSessionWrapper {
       }
 
       case "abort": {
+        this.cancelSubagentAck();
+        this.subagentDelegation?.stop();
         const chatStop = stopChatTask(this.inner.sessionManager, this.sessionId, this.clarification.task?.id).catch(() => {});
         if (activePlanExecutionManagers.has(this.inner.sessionManager as object)) {
           abortedPlanExecutionManagers.add(this.inner.sessionManager as object);
@@ -1367,6 +1508,7 @@ export class AgentSessionWrapper {
           extensionWidgets: this.getExtensionWidgets(),
           planMode: this.planModeState,
           clarification: this.clarification.state,
+          subagentDelegation: this.subagentDelegationSnapshot,
         };
       }
 
@@ -1722,12 +1864,25 @@ export class AgentSessionWrapper {
           if (this.isRunning()) throw new Error("会话仍在运行，请等待完成后再重新加载扩展。");
           if (type === "set_session_mcp") {
             const { name, enabled } = command;
+            if (typeof name !== "string" || typeof enabled !== "boolean") throw new Error("连接器开关参数无效。");
+            if (readSessionArchives().has(this.sessionId)) throw new Error("归档会话无法切换连接器。");
             const status = getMcpRuntime(this.sessionId);
             const server = status?.servers.find((item) => item.name === name);
-            if (typeof name !== "string" || typeof enabled !== "boolean" || !server) throw new Error("当前会话中找不到这个 MCP。");
-            if (enabled === !(server.disabled || server.state === "disabled")) return { status };
             const manager = this.inner.sessionManager;
-            const previous = sessionMcpPreferences(manager).get(name);
+            const preferences = sessionMcpPreferences(manager);
+            let currentEnabled: boolean;
+            if (server) {
+              currentEnabled = !(server.disabled || server.state === "disabled");
+            } else {
+              const { listConfiguredMcpServers } = await import("../mcp/mcp-inventory");
+              const configured = (await listConfiguredMcpServers(this.cwd, preferences)).find((item) => item.name === name);
+              if (!configured || configured.sessionLocked || !this.isAlive() || readSessionArchives().has(this.sessionId)) {
+                throw new Error("当前会话无法切换这个 MCP。");
+              }
+              currentEnabled = configured.enabled;
+            }
+            if (enabled === currentEnabled) return { status };
+            const previous = preferences.get(name);
             if (!enabled) {
               disabledMcpTools = new Set(this.inner.getAllTools()
                 .filter((tool) => tool.namespace?.aliases?.includes(name))
@@ -1815,6 +1970,8 @@ export class AgentSessionWrapper {
 
   destroy(): void {
     if (!this._alive) return;
+    this.cancelSubagentAck();
+    this.subagentDelegation?.stop();
     clearUiWait(this.inner.sessionManager);
     this._alive = false;
     const nativeSessionId = disposeNativeMcpRuntime(this.inner.sessionManager);
@@ -2229,6 +2386,7 @@ export class AgentSessionWrapper {
   ): Promise<T> {
     if (signal?.aborted) return Promise.resolve(defaultValue);
 
+    const approvedIdentity = this.subagentChat ? subagentRequestIdentityKey() : undefined;
     const id = randomUUID();
     const fullRequest = {
       type: "extension_ui_request",
@@ -2267,7 +2425,10 @@ export class AgentSessionWrapper {
           receiptTimer = undefined;
           return true;
         } } : {}),
-        resolve: (response) => settle(parseResponse(response)),
+        resolve: (response) => {
+          if (approvedIdentity !== undefined && approvedIdentity !== subagentRequestIdentityKey()) return;
+          settle(parseResponse(response));
+        },
         cancel: () => settle(defaultValue),
       });
       this.emit(fullRequest as AgentEvent);
@@ -2497,6 +2658,7 @@ export async function appendSessionRecording(sessionId: string, sessionFile: str
     assertRemoteActionAuthorized();
     const transcript = parseBrowserRecordingTranscript(command);
     const manager = SessionManager.open(sessionFile);
+    if (readSubagentChat(manager.getHeader())) throw new Error("子代理对话无法追加浏览器录制。");
     if (creationBinding(manager.getEntries())) throw new Error("旧版创建会话仅供查看，请在首页普通对话录制网页。");
     const recordingId = command.recording === undefined ? undefined : await saveRecording(manager, command.recording);
     const starting = getLocks().get(sessionId);
@@ -2527,6 +2689,10 @@ export async function sendSessionToolCommand(sessionId: string, sessionFile: str
   const existing = getRegistry().get(sessionId);
   if (existing?.isAlive()) return existing.send(command);
   const manager = SessionManager.open(sessionFile, undefined);
+  if (readSubagentChat(manager.getHeader())) {
+    subagentChatCommand(command);
+    return [];
+  }
   if(creationBinding(manager.getEntries())&&command.type==="set_tools")throw new Error("自动化创建会话使用固定的能力集合。");
   if (command.type === "get_tools") return sessionToolEntries(manager.getEntries());
   const plan = readPlanState(manager.getEntries() as SessionEntry[]);
@@ -2537,10 +2703,46 @@ export async function sendSessionToolCommand(sessionId: string, sessionFile: str
   return null;
 }
 
+export async function sendSessionMcpCommand(sessionId: string, name: string, enabled: boolean) {
+  return withDesktopUpdateAdmission(async () => {
+    assertRemoteActionAuthorized();
+    const command = { type: "set_session_mcp", name, enabled };
+    if (readSessionArchives().has(sessionId)) throw new Error("归档会话无法切换连接器。");
+    const existing = getRegistry().get(sessionId);
+    if (existing?.isAlive()) return existing.send(command);
+
+    const filePath = await resolveSessionPath(sessionId);
+    if (!filePath) throw new Error("会话不存在。");
+    const header = readSessionHeader(filePath);
+    if (header?.id !== sessionId || !header.cwd) throw new Error("会话不存在。");
+    if (readSubagentChat(header)) throw new Error("子代理对话使用固定的能力配置。");
+    const { listConfiguredMcpServers } = await import("../mcp/mcp-inventory");
+    const configured = (await listConfiguredMcpServers(header.cwd)).find((item) => item.name === name);
+
+    // A prompt may have started while the on-disk configuration was being read.
+    const starting = getLocks().get(sessionId);
+    if (starting) await starting;
+    if (readSessionArchives().has(sessionId)) throw new Error("归档会话无法切换连接器。");
+    const live = getRegistry().get(sessionId);
+    if (live?.isAlive()) return live.send(command);
+    if (!configured || configured.sessionLocked || !existsSync(filePath)) throw new Error("当前会话无法切换这个 MCP。");
+    const manager = SessionManager.open(filePath, undefined);
+    if (manager.getSessionId() !== sessionId || manager.getCwd() !== header.cwd || creationBinding(manager.getEntries())) {
+      throw new Error("当前会话无法切换连接器。");
+    }
+    const currentEnabled = sessionMcpPreferences(manager).get(name) ?? configured.enabled;
+    if (currentEnabled !== enabled) saveSessionMcpPreference(manager, name, enabled);
+    clearMcpRuntime(sessionId);
+    return { status: null };
+  });
+}
+
 export async function readSessionCommands(sessionId: string, sessionFile: string) {
   const live = getRegistry().get(sessionId);
   if (live?.isAlive()) return typeof live.getCommandSnapshot === "function" ? live.getCommandSnapshot() : live.send({ type: "get_commands" });
-  const cwd = readSessionHeader(sessionFile)?.cwd;
+  const header = readSessionHeader(sessionFile);
+  if (readSubagentChat(header)) return { commands: [] };
+  const cwd = header?.cwd;
   if (!cwd) throw new Error("Session project not found");
   const { commands } = await loadCommandResources(cwd);
   return { commands };
@@ -2589,12 +2791,16 @@ export async function startRpcSession(
 
   let sessionManager: SessionManager;
   if (sessionFile) {
-    sessionManager = SessionManager.open(sessionFile, undefined);
+    const subagent = readSubagentChat(readSessionHeader(sessionFile));
+    if (subagent && isRemoteAction()) throw new Error("Subagent chats are available in the local workspace.");
+    sessionManager = SessionManager.open(sessionFile, undefined, subagent ? ensureSubagentWorkspace(getAgentDir()) : undefined);
   } else {
     if (!cwd) throw new Error("cwd is required for a new session");
     sessionManager = SessionManager.create(cwd, undefined);
   }
   const sessionCwd = sessionManager.getCwd();
+  const subagentChat = readSubagentChat(sessionManager.getHeader());
+  if (subagentChat && isRemoteAction()) throw new Error("Subagent chats are available in the local workspace.");
   const creation=creationBinding(sessionManager.getEntries());
   if(creation)assertCreationIdentity(creation);
   const requestedTools = options.toolNames ?? readSessionToolNames(sessionManager.getEntries());
@@ -2607,12 +2813,13 @@ export async function startRpcSession(
     // Some extensions access the SDK's global theme even outside the terminal UI.
     initTheme();
     const agentDir = getAgentDir();
+    const subagent = subagentChat ? getSubagent(agentDir, subagentChat.id) : undefined;
 
     // Determine which tools to pass based on requested toolNames.
     // Since v0.68.0, session creation expects string[] tool names instead of Tool[] instances.
     let toolsOption: string[] | undefined;
-    if(creation)toolsOption=[]; // Archived creation sessions do not regain executable tools.
-    if (toolNames !== undefined && !creation) {
+    if (creation || subagent) toolsOption = subagent ? [SUBAGENT_KNOWLEDGE_TOOL, SUBAGENT_MCP_TOOL, SUBAGENT_SCRIPT_TOOL, SUBAGENT_SKILL_TOOL] : [];
+    if (toolNames !== undefined && !creation && !subagent) {
       // toolNames === [] -> "all off" (an empty allow-list disables every tool).
       // Otherwise DO NOT pass a builtin-only allow-list: passing CODING_TOOL_NAMES
       // set allowedToolNames to coding builtins only, which filtered every
@@ -2628,11 +2835,13 @@ export async function startRpcSession(
     // Gate untrusted project extensions so opening a repository does not run
     // its .pi/extensions code automatically (see lib/project-trust.ts, #236).
     const trustReloadOptions = projectTrustReloadOptions(sessionCwd, agentDir);
-    const services = await createAgentSessionServices({
+    const subagentCapabilities = subagent ? createSubagentCapabilities(agentDir, subagent.id) : null;
+    const subagentDelegation = subagent || creation ? undefined : createSubagentDelegation(agentDir);
+    const services = subagent ? await createSubagentSessionServices(agentDir, sessionCwd, subagent, subagentCapabilities!) : await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
       resourceLoaderOptions: {
-        extensionFactories: creation?[]:[EUREKA_NATIVE_PLAN_EXTENSION, EUREKA_AUTOMATION_INTAKE_EXTENSION, EUREKA_AUTOMATION_CHAT_EXTENSION, installHazeManagedMcpRuntime, installNativeMcpRuntime, installUiWaitRuntime, installPluginBrowserHandoff, EUREKA_MCP_EXTENSION, EUREKA_TASK_PROGRESS_EXTENSION, EUREKA_WRITE_DIFF_EXTENSION, EUREKA_IMAGE_GENERATION_EXTENSION, EUREKA_BROWSER_RECORDING_EXTENSION, EUREKA_PROMPT_POLICY_EXTENSION],
+        extensionFactories: creation?[]:[EUREKA_NATIVE_PLAN_EXTENSION, EUREKA_AUTOMATION_INTAKE_EXTENSION, EUREKA_AUTOMATION_CHAT_EXTENSION, installHazeManagedMcpRuntime, installNativeMcpRuntime, installUiWaitRuntime, installPluginBrowserHandoff, EUREKA_MCP_EXTENSION, EUREKA_TASK_PROGRESS_EXTENSION, EUREKA_WRITE_DIFF_EXTENSION, EUREKA_IMAGE_GENERATION_EXTENSION, EUREKA_BROWSER_RECORDING_EXTENSION, subagentDelegation!.extension, EUREKA_PROMPT_POLICY_EXTENSION],
         ...(creation?{noExtensions:true,noSkills:true,noPromptTemplates:true,noContextFiles:true}:{}),
         skillsOverride: (base) => applyOrganizationPluginSkills(sessionCwd, applyHazeProjectSkillOverrides(sessionCwd, base)),
       },
@@ -2651,8 +2860,9 @@ export async function startRpcSession(
     const defaultProvider = services.settingsManager.getDefaultProvider();
     const defaultModelId = services.settingsManager.getDefaultModel();
     const hasExistingMessages = sessionManager.getBranch().some((entry) => entry.type === "message");
-    const initial = hasExistingMessages
-      ? { scopedModels: [...scope.scopedModels] }
+    const initial = subagent
+      ? selectSubagentModel(subagent, scope, services.settingsManager)
+      : hasExistingMessages ? { scopedModels: [...scope.scopedModels] }
       : selectInitialModelScope(scope, {
         ...(initialModel ? { requestedModel: initialModel } : {}),
         ...(defaultProvider && defaultModelId
@@ -2667,9 +2877,11 @@ export async function startRpcSession(
       ...(initial.thinkingLevel ? { thinkingLevel: initial.thinkingLevel } : {}),
       ...(initial.scopedModels.length > 0 ? { scopedModels: initial.scopedModels } : {}),
       ...(toolsOption !== undefined ? { tools: toolsOption } : {}),
+      ...(subagent && subagentCapabilities ? { customTools: [createSubagentKnowledgeTool(agentDir, subagent.id), ...subagentCapabilities.tools] } : {}),
     });
+    if (subagent) inner.setActiveToolsByName([SUBAGENT_KNOWLEDGE_TOOL]);
 
-    const persistedPreferences = isRemoteAction() ? null : await persistExplicitStartupPreferences(
+    const persistedPreferences = subagent || isRemoteAction() ? null : await persistExplicitStartupPreferences(
       services.settingsManager,
       {
         ...(initialModel ? { model: initialModel } : {}),
@@ -2688,16 +2900,16 @@ export async function startRpcSession(
     // If specific tool names were requested (non-empty), set the active tools to the
     // requested builtin coding tools PLUS all extension/package tools, so installed
     // extensions stay usable in Eureka just like in the `pi` CLI.
-    if (toolNames && toolNames.length > 0 && !creation) {
+    if (toolNames && toolNames.length > 0 && !creation && !subagent) {
       inner.setActiveToolsByName(withExtensionTools(inner, toolNames));
     }
 
-    const wrapper = new AgentSessionWrapper(inner);
-    if (toolNames !== undefined && !creation) saveSessionToolNames(sessionManager, toolNames);
+    const wrapper = new AgentSessionWrapper(inner, subagentChat, subagentDelegation);
+    if (toolNames !== undefined && !creation && !subagent) saveSessionToolNames(sessionManager, toolNames);
     // When all tools are disabled, clear the system prompt entirely.
     // pi's buildSystemPrompt always produces a non-empty prompt even with no tools;
     // keep this forced after extension resource discovery and reloads as well.
-    if (toolNames?.length === 0 && !creation) {
+    if (toolNames?.length === 0 && !creation && !subagent) {
       wrapper.setForceEmptySystemPrompt(true);
     }
     wrapper.start();
@@ -2708,7 +2920,7 @@ export async function startRpcSession(
 
     wrapper.onDestroy(() => registry.delete(realSessionId));
     registry.set(realSessionId, wrapper);
-    wrapper.beginExtensionBinding({ forceEmptySystemPrompt: toolNames?.length === 0 && !creation });
+    wrapper.beginExtensionBinding({ forceEmptySystemPrompt: toolNames?.length === 0 && !creation && !subagent });
 
     return { session: wrapper, realSessionId };
   })().finally(() => {

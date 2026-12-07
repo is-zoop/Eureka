@@ -1,11 +1,15 @@
 import { createAgentSessionServices, getAgentDir, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { projectTrustReloadOptions } from "../../lib/project-trust";
-import { withModelRuntimeError, type ModelsData } from "./models-cache";
+import { loadModelsWithCache, withModelRuntimeError, type ModelsData } from "./models-cache";
 import { restoreLegacyAzureProvider, restoreKimiCodingCompatibility } from "./model-runtime-compat";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
 
 const modelNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+export function loadGlobalModels(agentDir = getAgentDir()): Promise<ModelsData> {
+  return loadModelsWithCache(`global:${agentDir}`, () => loadModels(agentDir, true));
+}
 
 function compareModelEntries(
   a: { id: string; name: string; provider: string },
@@ -61,6 +65,7 @@ export async function loadModels(cwd: string, globalScope = false): Promise<Mode
   const defaultProvider = settings.getDefaultProvider();
   const defaultModelId = settings.getDefaultModel();
   const initial = selectInitialModelScope(scope, {
+    fallbackToAvailable: globalScope,
     ...(defaultProvider && defaultModelId
       ? { defaultModel: { provider: defaultProvider, modelId: defaultModelId } }
       : {}),

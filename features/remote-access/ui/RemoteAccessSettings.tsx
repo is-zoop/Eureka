@@ -142,9 +142,6 @@ export function RemoteAccessSettings() {
   const addressDescription = discovery === "checking" ? "remote.detectingAddress" :
     discovery === "verified" ? "remote.serveFound" : discovery === "suggested" ? "remote.suggestedAddress" :
     discovery === "missing" ? "remote.serveNotDetected" : "remote.addressHint";
-  const connectionDescription = connectionError && process.env.NODE_ENV === "development"
-    ? `${connectionError}Dev` : connectionError;
-
   function closePairing() {
     if (mutating.current) return;
     if (pairing) {
@@ -215,8 +212,8 @@ export function RemoteAccessSettings() {
             </SettingsRow>}
           </>}
           {!status && !connectionError && <p role="status" className="py-4 text-sm text-[var(--text-muted)]">{t("remote.loading")}</p>}
-          {connectionDescription && <div className="flex flex-wrap items-center justify-between gap-3 py-3">
-            <p role="alert" className="text-sm text-[var(--text-muted)]">{t(connectionDescription)}</p>
+          {connectionError && <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <p role="alert" className="text-sm text-[var(--text-muted)]">{t(connectionError)}</p>
             <Button size="sm" variant="outline" onClick={() => setStatusAttempt(attempt => attempt + 1)}>{t("remote.retry")}</Button>
           </div>}
           {error && !pairingOpen && !removal && <p role="alert" className="py-3 text-sm text-[var(--text-muted)]">{errorMessage}</p>}

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "schemaVersion": 1,
-  "sdkVersion": "1.3.0",
+  "sdkVersion": "1.4.0",
   "capabilities": [
     "files.read",
     "files.write",
@@ -44,9 +44,17 @@
     "browserUploadSelections": 16,
     "browserContextDepth": 3,
     "artifactBytes": 1073741824,
-    "artifactFiles": 64
+    "artifactFiles": 64,
+    "progressEvents": 200
   },
   "methods": {
+    "core": [
+      "step",
+      "log",
+      "progress",
+      "sleep",
+      "ask"
+    ],
     "files": [
       "list",
       "readText",

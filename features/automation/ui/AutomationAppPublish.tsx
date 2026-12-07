@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircleIcon, SparklesIcon } from "lucide-react";
-import type { AutomationAppEditValues, AutomationAppIndex } from "@/features/automation/shared/automation-app";
+import type { AutomationAppEditValues } from "@/features/automation/shared/automation-app";
+import type { AutomationAppIdentity } from "@/features/automation/shared/automation-plugin-preview";
 import type { PublicationDraft, PublicationView } from "@/features/automation/publication/automation-publication";
 import { PUBLICATION_AI_MAX_TIMEOUT_MS } from "@/features/automation/publication/automation-publication-ai-settings";
 import { loadPublicationView } from "@/features/automation/publication/automation-publication-client";
@@ -18,7 +19,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 interface Props {
-  appId: string; index: AutomationAppIndex; active: boolean; initialView: PublicationView | null; onClose: () => void;
+  appId: string; index: AutomationAppIdentity; active: boolean; initialView: PublicationView | null; onClose: () => void;
 }
 
 const publicationActionClassName = "border border-transparent bg-black text-white hover:bg-black hover:opacity-100";

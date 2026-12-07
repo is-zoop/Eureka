@@ -10,6 +10,7 @@ import type { UserInputResponse } from "@/features/chat/shared/user-input";
 import { dedupePlugins, splitPluginSelection, selectionEnvelope, type SelectedPlugin } from "@/features/extensions/shared/plugin-selection";
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useId } from "react";
 import { useStreamingState } from "./useStreamingState";
+import { COMMAND_DIRECTORY_CHANGED_EVENT } from "./use-command-directory";
 import { useSessionHistory } from "../../sessions/client/useSessionHistory";
 import type {
   AgentMessage,
@@ -26,9 +27,13 @@ import { isBlockingExtensionUiRequest } from "@/features/workspace/platform/brow
 import { normalizeToolCalls } from "@/features/chat/shared/normalize";
 import { useChatTailFollow } from "./useChatTailFollow";
 import { preserveRunningToolActivity } from "@/features/chat/shared/agent-activity";
+import { readSubagentDelegation, readSubagentDelegations, subagentDelegationFromMessage, type SubagentDelegationCard } from "@/features/subagents/shared/subagent-delegation";
 import { observeThinkingEvent, observeThinkingSnapshot, finishMessageThinking, transferMessageThinking, bindMessageThinkingTimings } from "@/features/chat/shared/thinking-timing";
 import { observeThinkingPreviewEvent, rememberMessageThinkingPreviews, transferThinkingPreviews } from "@/features/chat/shared/thinking-preview-cache";
-import { DESKTOP_REPLY_SENT_EVENT, isPromptRejectedError, sendAgentCommand } from "@/features/chat/shared/agent-client";
+import { AgentCommandError, DESKTOP_REPLY_SENT_EVENT, isPromptRejectedError, sendAgentCommand } from "@/features/chat/shared/agent-client";
+import { requestSubagentChat } from "@/features/subagents/client/subagent-chat";
+import type { SubagentChat, SubagentSummary } from "@/features/subagents/shared/subagent";
+import { useI18n } from "@/hooks/useI18n";
 import { clearDraft, rekeyDraft, restoreDraftSubmission, type ChatDraftReference } from "@/features/chat/shared/draft-store";
 import { getPreferredToolPreset, subscribeToolPresetPreference } from "@/features/chat/shared/tool-preset-preference";
 import { getToolNamesForPreset, type ToolEntry, type ToolPreset } from "@/features/chat/shared/tool-presets";
@@ -49,6 +54,7 @@ import { RecordingReplaySubmissions } from "@/features/browser-recording/shared/
 
 export interface SessionData {
   sessionId: string;
+  info?: SessionInfo | null;
   filePath: string;
   totalActiveMs: number;
   tree: SessionTreeNode[];
@@ -86,6 +92,7 @@ type AgentStateResponse = {
   thinkingLevel?: string;
   isStreaming?: boolean;
   isPromptRunning?: boolean;
+  subagentDelegation?: SubagentDelegationCard | SubagentDelegationCard[];
   waitingForUser?: boolean;
   isBashRunning?: boolean;
   isCompacting?: boolean;
@@ -159,6 +166,8 @@ export type BuiltinSlashCommandResult =
   | { handled: true; message?: string; error?: string; action?: "openSessionStats"; submission?: string };
 
 export interface UseAgentSessionOptions {
+  subagentTarget?: SubagentChat;
+  onSubagentSessionInvalidated?: () => void;
   automationLaunch?: AutomationLaunchRequest | null;
   onAutomationLaunchHandled?: () => void;
   session: SessionInfo | null;
@@ -202,6 +211,30 @@ function readCompactResult(result: unknown, reason: string): CompactResultInfo |
   return { reason, tokensBefore: r.tokensBefore, estimatedTokensAfter: r.estimatedTokensAfter };
 }
 
+function mergeSubagentDelegations(
+  current: SubagentDelegationCard[],
+  incoming: SubagentDelegationCard[],
+): SubagentDelegationCard[] {
+  if (incoming.length === 0) return current;
+  const next = [...current];
+  for (const card of incoming) {
+    const byId = next.findIndex(item => item.id === card.id);
+    if (byId !== -1) {
+      if (next[byId].revision <= card.revision) {
+        next[byId] = card;
+      }
+      continue;
+    }
+    const optimisticIdx = next.findIndex(item => item.id.startsWith("optimistic:") && item.botId === card.botId);
+    if (optimisticIdx !== -1) {
+      next[optimisticIdx] = card;
+    } else {
+      next.push(card);
+    }
+  }
+  return next;
+}
+
 export interface ChatInputHandle {
   insertText: (text: string) => void;
   insertIfEmpty: (content: string) => void;
@@ -229,9 +262,11 @@ type SlashCommandsResponse = {
 };
 
 export function useAgentSession(opts: UseAgentSessionOptions) {
+  const { t } = useI18n();
   const noticeScope = useId();
   const {
     session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onNewSessionFirstMessage,
+    subagentTarget, onSubagentSessionInvalidated,
     modelsRefreshKey, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsPanelOpen, recordingReplayHandler,
   } = opts;
   const recordingReplays = useRef(new RecordingReplaySubmissions());
@@ -249,6 +284,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const modelCwd = newSessionCwd ?? session?.cwd ?? "";
 
   const [data, setData] = useState<SessionData | null>(null);
+  const isSubagentChat = Boolean(subagentTarget || session?.subagent || (data?.sessionId === session?.id && data?.info?.subagent));
+  const canLoadModelCatalog = !isSubagentChat && (!session || data?.sessionId === session.id);
   const [loading, setLoading] = useState(!isNew);
   const [error, setError] = useState<string | null>(null);
   const [activeLeafId, setActiveLeafId] = useState<string | null>(null);
@@ -257,6 +294,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [streamState, dispatch] = useStreamingState();
   const [textReveals] = useState(() => new ChatTextReveals());
   const [agentRunning, setAgentRunning] = useState(false);
+  const [subagentAck, setSubagentAck] = useState<string | null>(null);
+  const [subagentDelegations, setSubagentDelegations] = useState<SubagentDelegationCard[]>([]);
   const [bashRunning, setBashRunning] = useState(false);
   const [pendingBash, setPendingBash] = useState<{ command: string; excludeFromContext: boolean } | null>(null);
   const [catalogSnapshot, setCatalogSnapshot] = useState(() => ({ cwd: modelCwd, data: getCachedModelCatalog(modelCwd) }));
@@ -329,6 +368,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const agentRunningRef = useRef(false);
   const sdkAgentActiveRef = useRef(false);
   const rpcPromptPendingRef = useRef(false);
+  const submittingPromptRunIdRef = useRef<number | null>(null);
+  const agentActivityVersionRef = useRef(0);
   const notifiedPromptRunIdRef = useRef(-1);
   const bashRunningRef = useRef(false);
   const bashRecoveryIdRef = useRef(0);
@@ -341,6 +382,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   });
   const executeBashRef = useRef<(command: string, excludeFromContext: boolean) => Promise<void> | undefined>(undefined);
   const ensuringNewSessionRef = useRef<Promise<string | null> | null>(null);
+  const openedSubagentSessionRef = useRef<SessionInfo | null>(null);
   const newSessionPromotedRef = useRef(false);
   const newSessionModelOverrideRef = useRef<SelectedModel | null>(null);
   const thinkingLevelOverrideRef = useRef<Exclude<ThinkingLevelOption, "auto"> | null>(null);
@@ -381,12 +423,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const setToolPresetState = opts.setToolPreset ?? setToolPreset;
 
   useLayoutEffect(() => {
-    if (!isNew || sessionIdRef.current) return;
+    if (!isNew || isSubagentChat || sessionIdRef.current) return;
     setToolPresetState(getPreferredToolPreset());
     return subscribeToolPresetPreference(() => {
       if (!sessionIdRef.current && !ensuringNewSessionRef.current) setToolPresetState(getPreferredToolPreset());
     });
-  }, [isNew, setToolPresetState]);
+  }, [isNew, isSubagentChat, setToolPresetState]);
 
   const currentModel = currentModelOverride ?? data?.context.model ?? pendingModel ?? null;
   const displayModel = isNew ? (newSessionModel ?? newSessionDefaultModel ?? catalogDefaultModel) : currentModel;
@@ -417,6 +459,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (
       !sessionHookMountedRef.current
       && !newSessionPromotedRef.current
+      && !subagentTarget
       && targetDraftKey === newSessionDraftKey
     ) return;
     const input = opts.chatInputRef?.current;
@@ -425,7 +468,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } else if (destinationDraftKey) {
       restoreDraftSubmission(destinationDraftKey, text, draftImages, references, selectedPlugins);
     }
-  }, [newSessionDraftKey, opts.chatInputRef, resolveComposerDraftKey]);
+  }, [newSessionDraftKey, opts.chatInputRef, resolveComposerDraftKey, subagentTarget]);
 
   const sessionStats = useMemo(() => {
     if (sessionStatsOverride) {
@@ -469,7 +512,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } satisfies SessionStatsInfo;
   }, [messages, sessionStatsOverride, contextUsage, data?.filePath, data?.totalActiveMs, session?.id, session?.name]);
 
-  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, reload = false, recordingRefresh = false): Promise<{ running: boolean; state?: AgentStateResponse } | null> => {
+  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, reload = false, recordingRefresh = false, isExpected: () => boolean = () => true): Promise<{ running: boolean; state?: AgentStateResponse } | null> => {
     const historyRequest = beginHistorySnapshot();
     const messageRevision = liveMessageRevisionRef.current;
     const requestedRun = promptRunIdRef.current;
@@ -481,7 +524,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const url = `/api/sessions/${encodeURIComponent(sid)}?${params}`;
       const res = recordingRefresh ? await fetchLocalRead(url, { timeoutMs: 30000 })
         : await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(30000) });
-      if (sessionIdRef.current !== sid || !isCurrentHistorySnapshot(historyRequest)) return null;
+      if (sessionIdRef.current !== sid || !isCurrentHistorySnapshot(historyRequest) || !isExpected()) return null;
       if (res.status === 404) {
         if (recordingRefresh) throw new Error("录制会话暂时无法读取。");
         if (showLoading) {
@@ -495,11 +538,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? "会话读取未获授权，请确认当前登录后重新读取。" : `会话读取失败（HTTP ${res.status}），请重新读取。`);
       const d = await res.json() as SessionData;
       if (sessionIdRef.current !== sid) return null;
-      if (!isCurrentHistorySnapshot(historyRequest) || requestedRun !== promptRunIdRef.current) return null;
+      if (!isCurrentHistorySnapshot(historyRequest) || requestedRun !== promptRunIdRef.current || !isExpected()) return null;
       if (messageRevision !== liveMessageRevisionRef.current) {
         if (historyRetryTimerRef.current === null) historyRetryTimerRef.current = setTimeout(() => {
           historyRetryTimerRef.current = null;
-          if (sessionIdRef.current === sid && isCurrentHistorySnapshot(historyRequest)) void loadSession(sid, showLoading, includeState, reload, recordingRefresh);
+          if (sessionIdRef.current === sid && isCurrentHistorySnapshot(historyRequest) && isExpected()) void loadSession(sid, showLoading, includeState, reload, recordingRefresh, isExpected);
         }, 150);
         return null;
       }
@@ -535,10 +578,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
         const agentState = await stateRes.json() as { running: boolean; state?: AgentStateResponse };
         if (sessionIdRef.current !== sid) return null;
-        if (!isCurrentHistorySnapshot(historyRequest) || requestedRun !== promptRunIdRef.current) return null;
+        if (!isCurrentHistorySnapshot(historyRequest) || requestedRun !== promptRunIdRef.current || !isExpected()) return null;
 
         const liveState = agentState.state;
         if (liveState) {
+          const delegations = readSubagentDelegations(liveState.subagentDelegation);
+          if (liveState.isPromptRunning && delegations.length > 0) {
+            setSubagentDelegations(current => mergeSubagentDelegations(current, delegations));
+          }
           if (liveState.contextUsage !== undefined) setContextUsage(liveState.contextUsage ?? null);
           if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt ?? null);
           if (liveState.thinkingLevel !== undefined) setThinkingLevel((liveState.thinkingLevel as ThinkingLevelOption) ?? "auto");
@@ -556,7 +603,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         return null;
       }
     } catch (e) {
-      if (sessionIdRef.current === sid && isCurrentHistorySnapshot(historyRequest)) {
+      if (sessionIdRef.current === sid && isCurrentHistorySnapshot(historyRequest) && isExpected()) {
         const message = e instanceof DOMException && e.name === "TimeoutError" ? "会话读取超时，请稍后重新读取。" : e instanceof Error ? e.message : String(e);
         if (recordingRefresh) notify({ type: "warning", message: `录制消息已保存。读取会话历史时遇到问题。${message}` });
         else setError(message);
@@ -586,6 +633,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (sessionIdRef.current !== sid) return;
       if (!isCurrentHistorySnapshot(request)) return;
       applyHistorySnapshot(d.history, d.context.messages.length);
+      setSubagentDelegations([]);
       setError(null);
       setMessages(d.context.messages);
       setEntryIds(d.context.entryIds ?? []);
@@ -630,7 +678,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (input) input.rekeyDraft(provisionalDraftKey, sid);
       else rekeyDraft(provisionalDraftKey, sid);
     }
-    onSessionCreated?.({
+    const subagentSession = openedSubagentSessionRef.current;
+    onSessionCreated?.(subagentSession ?? {
       id: sid,
       path,
       cwd: newSessionCwd,
@@ -640,15 +689,28 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       messageCount,
       firstMessage,
       transient: !path,
-    }, provisionalDraftKey, generateTitle);
+    }, provisionalDraftKey, !subagentSession && generateTitle);
   }, [isNew, newSessionCwd, newSessionDraftKey, onSessionCreated, opts.chatInputRef]);
 
-  const ensureNewSession = useCallback(async () => {
+  const ensureNewSession = useCallback(async (fromPrompt = false) => {
     if (sessionIdRef.current) return sessionIdRef.current;
     if (!isNew || !newSessionCwd) return sessionIdRef.current;
+    if (subagentTarget && !fromPrompt) return null;
     if (ensuringNewSessionRef.current) return ensuringNewSessionRef.current;
 
     const promise = (async () => {
+      if (subagentTarget) {
+        try {
+          const { session: chat } = await requestSubagentChat(subagentTarget.id, { create: true });
+          if (!chat) throw new Error();
+          openedSubagentSessionRef.current = chat;
+          sessionIdRef.current = chat.id;
+          return chat.id;
+        } catch (error) {
+          const code = error instanceof Error && ["chatDirectoryUnavailable", "notFound"].includes(error.message) ? error.message : "chatOpenFailed";
+          throw new Error(t(`subagents.${code}`));
+        }
+      }
       // Only send explicit user overrides. The server resolves the current
       // enabledModels scope atomically with AgentSession construction.
       const selectedModel = newSessionModelOverrideRef.current;
@@ -699,7 +761,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       ensuringNewSessionRef.current = null;
     }
-  }, [isNew, newSessionCwd, setToolPresetState]);
+  }, [isNew, newSessionCwd, setToolPresetState, subagentTarget, t]);
 
   // Opening the System panel is also allowed to initialize an otherwise dormant
   // session. This is deliberately a non-prompt command: it creates no message
@@ -750,7 +812,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [agentRunning, modelsRefreshKey]);
 
   // Warm the metadata directory while opening the chat, without starting an agent.
-  useEffect(() => { void loadSlashCommands(); }, [loadSlashCommands, modelsRefreshKey]);
+  useEffect(() => {
+    if (!isSubagentChat) void loadSlashCommands();
+  }, [isSubagentChat, loadSlashCommands, modelsRefreshKey]);
 
   const cancelEventStreamGrace = useCallback(() => {
     eventStreamGraceGenerationRef.current += 1;
@@ -887,10 +951,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   const settleUiStage = useCallback(() => {
     const wasRunning = agentRunningRef.current;
+    agentActivityVersionRef.current++;
     finishMessageThinking(sessionIdRef.current ?? undefined, thinkingMessageTimestampRef.current, Date.now(), true);
+    thinkingMessageTimestampRef.current = undefined;
     agentRunningRef.current = false;
     setAgentRunning(false);
     setAgentPhase(null);
+    setSubagentAck(null);
     setRetryInfo(null);
     dispatch({ type: "end" });
     return wasRunning;
@@ -974,14 +1041,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return () => window.removeEventListener(DESKTOP_REPLY_SENT_EVENT, syncDesktopReply);
   }, [loadSession, maintainEventsConnected, scheduleEventStreamClose]);
 
-  const finishPromptWithoutStream = useCallback(async (sid: string | null = sessionIdRef.current, runId = promptRunIdRef.current) => {
+  const finishPromptWithoutStream = useCallback(async (sid: string | null = sessionIdRef.current, runId = promptRunIdRef.current, activityVersion = agentActivityVersionRef.current) => {
     // Bail out before loadSession too: a stale finish for a previous run
     // must not overwrite the messages of the run currently streaming.
-    if (promptRunIdRef.current !== runId) return;
+    const isExpected = () => promptRunIdRef.current === runId
+      && submittingPromptRunIdRef.current !== runId
+      && agentActivityVersionRef.current === activityVersion
+      && sessionIdRef.current === sid;
+    if (!isExpected()) return;
     try {
-      if (sid) await loadSession(sid);
+      if (sid) await loadSession(sid, false, false, false, false, isExpected);
     } finally {
-      if (promptRunIdRef.current !== runId) return;
+      if (!isExpected()) return;
       const promptWasPending = rpcPromptPendingRef.current;
       const agentWasActive = sdkAgentActiveRef.current;
       recordingReplays.current.clear();
@@ -998,19 +1069,21 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [loadSession, notifyPromptStage, onAgentEnd, scheduleEventStreamClose, settleUiStage]);
 
-  const waitForPromptSettlement = useCallback(async (sid: string, runId?: number) => {
+  const waitForPromptSettlement = useCallback(async (sid: string, runId = promptRunIdRef.current) => {
     await delay(PROMPT_SETTLE_INITIAL_DELAY_MS);
     const startedAt = Date.now();
 
     while (agentRunningRef.current && Date.now() - startedAt < PROMPT_SETTLE_MAX_MS) {
-      if (runId !== undefined && promptRunIdRef.current !== runId) return;
+      if (sessionIdRef.current !== sid || promptRunIdRef.current !== runId) return;
+      const activityVersion = agentActivityVersionRef.current;
       try {
         const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
         if (res.ok) {
           const data = await res.json() as { running?: boolean; state?: AgentStateResponse };
           const state = data.state;
-          if (!data.running || !state || (!state.isStreaming && !state.isPromptRunning)) {
-            await finishPromptWithoutStream(sid, runId);
+          if (activityVersion === agentActivityVersionRef.current
+            && (!data.running || !state || (!state.isStreaming && !state.isPromptRunning))) {
+            await finishPromptWithoutStream(sid, runId, activityVersion);
             return;
           }
         }
@@ -1057,6 +1130,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const reconcileAgentState = useCallback(async (sid: string) => {
     if (!agentRunningRef.current || sessionIdRef.current !== sid) return;
     const runId = promptRunIdRef.current;
+    // The runtime can still be idle while we connect or wait for preflight.
+    if (submittingPromptRunIdRef.current === runId) return;
+    const activityVersion = agentActivityVersionRef.current;
     try {
       const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
       if (!res.ok) return;
@@ -1065,6 +1141,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // and the user already started the next one while this request was in
       // flight) — everything in it is stale, drop it.
       if (sessionIdRef.current !== sid || promptRunIdRef.current !== runId) return;
+      if (activityVersion !== agentActivityVersionRef.current) return;
       const state = data.state;
       // Mirror compaction state unconditionally: a missed compaction_end
       // would otherwise leave the "Stop compaction" UI stuck. No state
@@ -1088,7 +1165,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (state.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
         if (state.extensionWidgets !== undefined) setExtensionWidgets(state.extensionWidgets ?? []);
       }
-      await finishPromptWithoutStream(sid, runId);
+      await finishPromptWithoutStream(sid, runId, activityVersion);
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
@@ -1173,8 +1250,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         updateClarification(event.state as ClarificationState);
         break;
       case "connected": {
+        const cards = readSubagentDelegations(event.subagentDelegation);
+        if (cards.length > 0) {
+          setSubagentDelegations(current => {
+            if (current.some(item => item.id.startsWith("optimistic:")) && !cards.some(card => card.status === "running")) {
+              return current;
+            }
+            return mergeSubagentDelegations(current, cards);
+          });
+        }
         dispatch({ type: "end" });
         if (event.isStreaming === true) {
+          agentActivityVersionRef.current++;
           cancelEventStreamGrace();
           sdkAgentActiveRef.current = true;
           agentRunningRef.current = true;
@@ -1183,7 +1270,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         break;
       }
+      case "subagent_delegation": {
+        const card = readSubagentDelegation(event.card);
+        if (card) {
+          setSubagentDelegations(current => mergeSubagentDelegations(current, [card]));
+          if (card.status === "running") scheduleLiveFollow();
+        }
+        break;
+      }
       case "agent_start":
+        agentActivityVersionRef.current++;
         cancelEventStreamGrace();
         sdkAgentActiveRef.current = true;
         agentRunningRef.current = true;
@@ -1224,6 +1320,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
         const sid = sessionIdRef.current;
         const wasRunning = settleUiStage();
+        setSubagentDelegations(current => current.filter(item => !item.id.startsWith("optimistic:")));
         setIsCompacting(false);
         if (sid) {
           void loadSession(sid);
@@ -1240,6 +1337,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           rpcPromptPendingRef.current = false;
           optimisticUserMessageKeyRef.current = null;
           const firstNotification = notifyPromptStage(runId);
+          setSubagentDelegations(current => current.filter(item => !item.id.startsWith("optimistic:")));
           if (!promptWasPending && !firstNotification) break;
 
           const sid = sessionIdRef.current;
@@ -1263,6 +1361,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           message: (event.error as string | undefined) ?? "Extension command failed",
         });
         break;
+      case "subagent_ack":
+        if (agentRunningRef.current && typeof event.text === "string" && event.text.trim()) {
+          setSubagentAck(event.text.trim());
+        }
+        break;
       case "message_start":
       case "message_update": {
         // Ignore streaming events arriving after this run already finished
@@ -1274,6 +1377,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (!msg) break;
           if (msg?.role === "user") break;
           if (msg?.role === "assistant") {
+            agentActivityVersionRef.current++;
             thinkingMessageTimestampRef.current = msg.timestamp;
             textReveals.observe(assistantRevealKey(msg.timestamp), event.recoveredSnapshot !== true);
             observeThinkingSnapshot(sessionIdRef.current ?? undefined, msg, Date.now());
@@ -1305,16 +1409,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (!agentRunningRef.current) break;
         const completed = chatMessageFromEvent(event.message);
         if (!completed) break;
+        agentActivityVersionRef.current++;
         const completionObservedAt = Date.now();
         if (completed?.role === "assistant") {
+          const streamedTimestamp = thinkingMessageTimestampRef.current;
+          thinkingMessageTimestampRef.current = undefined;
           const key = assistantRevealKey(completed.timestamp);
-          textReveals.alias(assistantRevealKey(thinkingMessageTimestampRef.current), key);
+          textReveals.alias(assistantRevealKey(streamedTimestamp), key);
           textReveals.observe(key);
           const now = completionObservedAt;
           const sid = sessionIdRef.current ?? undefined;
-          finishMessageThinking(sid, thinkingMessageTimestampRef.current, now);
-          transferMessageThinking(sid, thinkingMessageTimestampRef.current, completed.timestamp);
-          transferThinkingPreviews(sid, thinkingMessageTimestampRef.current, completed.timestamp);
+          finishMessageThinking(sid, streamedTimestamp, now);
+          transferMessageThinking(sid, streamedTimestamp, completed.timestamp);
+          transferThinkingPreviews(sid, streamedTimestamp, completed.timestamp);
           rememberMessageThinkingPreviews(sid, completed);
           finishMessageThinking(sid, completed.timestamp, now);
         } else if (completed.role === "toolResult") {
@@ -1333,6 +1440,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           optimisticUserMessageKeyRef.current = null;
           updateLiveMessages((prev) => appendDeliveredUserMessage(prev, delivered, optimisticKey));
         } else if (completed) {
+          const delegation = subagentDelegationFromMessage(completed);
+          if (delegation) setSubagentDelegations(current => current.filter(item => item.id !== delegation.id));
           const displayMessage = completed.role === "assistant"
             ? { ...completed, generationCompletedAt: completionObservedAt }
             : completed;
@@ -1425,34 +1534,48 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [dispatch, updateClarification, addNotice, cancelEventStreamGrace, handleExtensionUiRequest, loadSession, notifyPromptStage, onAgentEnd, acceptRecordingTask, scheduleEventStreamClose, scheduleLiveFollow, settleUiStage, textReveals, updateLiveMessages]);
   handleAgentEventRef.current = handleAgentEvent;
 
-  const handleSend = useCallback(async (message: string, images?: AttachedImage[], references?: ChatDraftReference[], options?: SelectedPlugin[] | { bypassPlanQuestionGuard?: boolean; executePlan?: boolean }) => {
+  const handleSend = useCallback(async (message: string, images?: AttachedImage[], references?: ChatDraftReference[], options?: SelectedPlugin[] | { bypassPlanQuestionGuard?: boolean; executePlan?: boolean }, delegateSubagents?: SubagentSummary[] | SubagentSummary | string) => {
+    const delegatedList: SubagentSummary[] = Array.isArray(delegateSubagents)
+      ? delegateSubagents
+      : delegateSubagents && typeof delegateSubagents !== "string"
+        ? [delegateSubagents]
+        : [];
+    const delegateSubagentIds = typeof delegateSubagents === "string"
+      ? [delegateSubagents]
+      : delegatedList.map(bot => bot.id);
+    const hasDelegation = delegateSubagentIds.length > 0;
+    const delegationPayload = delegateSubagentIds.length > 1
+      ? { delegateSubagentIds }
+      : delegateSubagentIds.length === 1
+        ? { delegateSubagentId: delegateSubagentIds[0] }
+        : {};
     let automationTask;
-    try { automationTask = automation.submission(); } catch (e) { addNotice({ type: "warning", message: e instanceof Error ? e.message : "自动化任务不可用。" }); restoreSubmission(message, images, references, composerDraftKey, Array.isArray(options) ? options : undefined); return; }
+    try { automationTask = automation.submission(); } catch (e) { addNotice({ type: "warning", message: e instanceof Error ? e.message : "自动化任务不可用。" }); restoreSubmission(message, images, references, composerDraftKey, Array.isArray(options) ? options : undefined); return false; }
     const selectedPlugins = Array.isArray(options) ? options : [];
     const clarificationEnabled = submissionClarificationPreference(resolveComposerDraftKey(composerDraftKey), message);
     options = Array.isArray(options) ? undefined : options;
     const wireMessage = [...composerReferenceText(references), message.trim()].filter(Boolean).join(" ");
     const trimmedMessage = wireMessage.trim();
-    if (!trimmedMessage && !images?.length) return;
+    if (!trimmedMessage && !images?.length) return false;
     if (agentRunningRef.current || rpcPromptPendingRef.current || bashRunningRef.current) {
       restoreSubmission(message, images, references, composerDraftKey, selectedPlugins);
-      return;
+      return false;
     }
     if (blockingClarification(clarification)) {
       addNotice({ type: "warning", message: "请先回答、重试继续或取消当前澄清问题。" });
       restoreSubmission(message, images, references, composerDraftKey, selectedPlugins);
-      return;
+      return false;
     }
     if (!options?.bypassPlanQuestionGuard && getPendingPlanQuestion(planMode)) {
       addNotice({ type: "warning", message: "请先回答当前规划澄清问题。" });
       restoreSubmission(message, images, references, composerDraftKey, selectedPlugins);
-      return;
+      return false;
     }
-    const isSlashCommandPrompt = !images?.length && trimmedMessage.startsWith("/") && !isRecordReplayCommand(trimmedMessage);
-    const replayClientId = recordingReplayHandler?.current && !automationTask && !options?.executePlan && !planMode.planModeActive
+    const isSlashCommandPrompt = !isSubagentChat && !images?.length && trimmedMessage.startsWith("/") && !isRecordReplayCommand(trimmedMessage);
+    const replayClientId = recordingReplayHandler?.current && !hasDelegation && !automationTask && !options?.executePlan && !planMode.planModeActive
       && (!isSlashCommandPrompt || /^\/skill:/i.test(trimmedMessage)) ? crypto.randomUUID() : undefined;
 
-    const isBashCommand = !images?.length && trimmedMessage.startsWith("!");
+    const isBashCommand = !isSubagentChat && !images?.length && trimmedMessage.startsWith("!");
     if (isBashCommand) {
       if (automationTask) { addNotice({ type: "warning", message: "请先退出自动化创建，再执行本地命令。" }); restoreSubmission(message, images, references, composerDraftKey, selectedPlugins); return; }
       if (planMode.planModeActive) {
@@ -1474,6 +1597,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const promptRunId = promptRunIdRef.current + 1;
     cancelEventStreamGrace();
     rpcPromptPendingRef.current = true;
+    submittingPromptRunIdRef.current = promptRunId;
+    const finishSubmission = () => {
+      if (submittingPromptRunIdRef.current === promptRunId) submittingPromptRunIdRef.current = null;
+    };
 
     const imageBlocks = images?.map((img) => ({ type: "image" as const, source: { type: "base64" as const, media_type: img.mimeType, data: img.data } }));
     const userMsg: AgentMessage = {
@@ -1489,6 +1616,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     promptRunIdRef.current = promptRunId;
     agentRunningRef.current = true;
     setAgentRunning(true);
+    const optimisticDelegations: SubagentDelegationCard[] = delegatedList.map(bot => ({
+      id: `optimistic:${promptRunId}:${bot.id}`,
+      botId: bot.id,
+      name: bot.name,
+      avatar: bot.avatar,
+      ...(bot.model ? { model: { provider: bot.model.provider, modelId: bot.model.modelId } } : {}),
+      request: wireMessage,
+      status: delegatedList.length > 1 ? "queued" : "running",
+      text: "",
+      revision: 0,
+    }));
+    const optimisticDelegationIds = new Set(optimisticDelegations.map(item => item.id));
+    setSubagentAck(null);
+    setSubagentDelegations(optimisticDelegations);
     setAgentPhase(isSlashCommandPrompt ? { kind: "running_command" } : { kind: "waiting_model" });
     dispatch({ type: "start" });
     pendingScrollToTailRef.current = true;
@@ -1501,9 +1642,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (isNew && newSessionCwd) {
         const selectedModel = newSessionModel;
         const existingSid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
-        const sid = existingSid ?? await ensureNewSession();
+        const sid = existingSid ?? (subagentTarget ? await ensureNewSession(true) : await ensureNewSession());
 
         if (!sid) throw new Error("Unable to create a session for the prompt");
+        if (subagentTarget) {
+          if (!sessionHookMountedRef.current) throw new Error(t("subagents.chatOpenFailed"));
+          // Attach the persisted identity before receiving tool confirmation or
+          // reply events, including when a different window bound the chat first.
+          promoteNewSession();
+          if (openedSubagentSessionRef.current?.archivedAt) throw new Error(t("archive.readOnly"));
+        }
         sentSessionId = sid;
         if (selectedModel) {
           setPendingModel(selectedModel);
@@ -1512,6 +1660,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           }
         }
         await ensureEventsConnected(sid);
+        if (subagentTarget && !sessionHookMountedRef.current) throw new Error(t("subagents.chatOpenFailed"));
         if (replayClientId) recordingReplays.current.add(replayClientId, sid);
         promptRequestStarted = true;
         await sendAgentCommand(sid, {
@@ -1520,14 +1669,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           message: wireMessage,
           selectedPlugins: selectedPlugins.length ? selectedPlugins : undefined,
           clarificationEnabled,
+          ...delegationPayload,
           ...(replayClientId ? { recordingReplayClient: replayClientId } : {}),
           ...(options?.executePlan ? {} : piImages?.length ? { images: piImages } : {}),
         });
         automation.accepted(sid);
-        promoteNewSession(1, wireMessage, "", true);
+        if (!subagentTarget) promoteNewSession(1, wireMessage, "", true);
       } else if (session) {
         sentSessionId = session.id;
         await ensureEventsConnected(session.id);
+        if (subagentTarget && !sessionHookMountedRef.current) throw new Error(t("subagents.chatOpenFailed"));
         if (replayClientId) recordingReplays.current.add(replayClientId, session.id);
         promptRequestStarted = true;
         await sendAgentCommand(session.id, {
@@ -1536,53 +1687,65 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           message: wireMessage,
           selectedPlugins: selectedPlugins.length ? selectedPlugins : undefined,
           clarificationEnabled,
+          ...delegationPayload,
           ...(replayClientId ? { recordingReplayClient: replayClientId } : {}),
           ...(options?.executePlan ? {} : piImages?.length ? { images: piImages } : {}),
         });
       } else {
         throw new Error("No active session for the prompt");
       }
+      finishSubmission();
       forgetClarificationSubmission(resolveComposerDraftKey(composerDraftKey));
       if (isSlashCommandPrompt && sentSessionId) {
         void waitForPromptSettlement(sentSessionId, promptRunId);
       }
+      return true;
     } catch (e) {
+      finishSubmission();
       console.error("Failed to send message:", e);
-      const definitivelyRejected = !promptRequestStarted || isPromptRejectedError(e);
+      const needsChatRefresh = Boolean(subagentTarget && sentSessionId && (!promptRequestStarted
+        || (e instanceof AgentCommandError && (e.status === 404 || e.code === "session_archived"))));
+      const definitivelyRejected = !promptRequestStarted || isPromptRejectedError(e) || needsChatRefresh;
       // A transport/proxy failure after dispatch is ambiguous: the server may
       // have accepted the prompt before the response was lost. Keep SSE alive
       // until server state confirms the run is idle.
       if (!definitivelyRejected && sentSessionId) {
         void waitForPromptSettlement(sentSessionId, promptRunId);
-        return;
+        return true;
       }
       if (replayClientId) recordingReplays.current.remove(replayClientId);
       if (isNew && newSessionDraftKey) onNewSessionFirstMessage?.(newSessionDraftKey, null);
       rememberClarificationSubmission(resolveComposerDraftKey(composerDraftKey), message, clarificationEnabled);
       rpcPromptPendingRef.current = false;
+      if (optimisticDelegationIds.size > 0) {
+        setSubagentDelegations(current => current.filter(item => !optimisticDelegationIds.has(item.id)));
+      }
       updateLiveMessages((prev) => {
         const optimisticIndex = prev.lastIndexOf(userMsg);
         return optimisticIndex === -1
           ? prev
           : [...prev.slice(0, optimisticIndex), ...prev.slice(optimisticIndex + 1)];
       });
-      addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
+      if (!subagentTarget || sessionHookMountedRef.current) addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
       restoreSubmission(message, images, references, composerDraftKey, selectedPlugins);
+      if (subagentTarget && !sessionHookMountedRef.current) return false;
+      if (needsChatRefresh || (subagentTarget && e instanceof Error && e.message === t("subagents.chatDirectoryUnavailable"))) onSubagentSessionInvalidated?.();
       optimisticUserMessageKeyRef.current = null;
       // Rejection only describes this submission. Another tab or an event we
       // missed may still have a real run active for the same session, so keep
       // its SSE connection until server state says the wrapper is idle.
       if (sentSessionId) {
         void reconcileAgentState(sentSessionId);
-        return;
+        return false;
       }
       agentRunningRef.current = false;
       closeEvents();
       setAgentRunning(false);
       setAgentPhase(null);
       dispatch({ type: "end" });
+      return false;
     }
-  }, [dispatch, resolveComposerDraftKey, clarification, isNew, newSessionCwd, newSessionDraftKey, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, onNewSessionFirstMessage, waitForPromptSettlement, addNotice, cancelEventStreamGrace, closeEvents, composerDraftKey, reconcileAgentState, recordingReplayHandler, restoreSubmission, planMode, updateLiveMessages, automation.submission, automation.accepted]);
+  }, [dispatch, resolveComposerDraftKey, clarification, isNew, newSessionCwd, newSessionDraftKey, newSessionModel, session, isSubagentChat, ensureNewSession, ensureEventsConnected, promoteNewSession, onNewSessionFirstMessage, waitForPromptSettlement, addNotice, cancelEventStreamGrace, closeEvents, composerDraftKey, reconcileAgentState, recordingReplayHandler, restoreSubmission, planMode, updateLiveMessages, automation.submission, automation.accepted, subagentTarget, onSubagentSessionInvalidated, t]);
 
   const executeBash = useCallback(async (command: string, excludeFromContext: boolean) => {
     if (agentRunningRef.current || bashRunningRef.current) return;
@@ -1777,6 +1940,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (!match) return { handled: false };
 
     const [, commandName, rawArgs = ""] = match;
+    if (isSubagentChat && ["automation", "自动化", "reload"].includes(commandName)) return { handled: false };
     const args = rawArgs.trim();
     if (["automation", "自动化"].includes(commandName)) {
       try { await automation.enable(); return { handled: true, ...(args ? { submission: args } : {}) }; }
@@ -1816,6 +1980,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         case "reload": {
           if (!sid) return complete({ handled: true, error: "No active session to reload" });
           await sendAgentCommand(sid, { type: "reload" });
+          window.dispatchEvent(new Event(COMMAND_DIRECTORY_CHANGED_EVENT));
           await Promise.all([
             loadSession(sid, false, true),
             loadTools(sid),
@@ -1864,7 +2029,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (sessionIdRef.current === sid) setIsCompacting(false);
       }
     }
-  }, [addNotice, ensureNewSession, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onSessionStatsPanelOpen, automation.enable]);
+  }, [addNotice, ensureNewSession, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onSessionStatsPanelOpen, automation.enable, isSubagentChat]);
 
   // Let AgentSession.prompt decide atomically whether to queue against the
   // current run or start a new turn if it settled while the request was in
@@ -2169,7 +2334,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     sessionHookMountedRef.current = true;
     if (session) {
       if (newSessionPromotedRef.current && sessionIdRef.current === session.id) return;
-      if (sessionIdRef.current !== session.id) { textReveals.clear(); setWaitingForUser(false); closeEvents(); promptRunIdRef.current++; agentRunningRef.current = false; sdkAgentActiveRef.current = false; rpcPromptPendingRef.current = false; setAgentRunning(false); setData(null); setMessages([]); setEntryIds([]); setCurrentModelOverride(null); }
+      if (sessionIdRef.current !== session.id) { textReveals.clear(); setWaitingForUser(false); setSubagentAck(null); setSubagentDelegations([]); closeEvents(); promptRunIdRef.current++; agentRunningRef.current = false; sdkAgentActiveRef.current = false; rpcPromptPendingRef.current = false; setAgentRunning(false); setData(null); setMessages([]); setEntryIds([]); setCurrentModelOverride(null); }
       resetHistory();
       sessionIdRef.current = session.id;
       loadSession(session.id, true, true).then((agentState) => {
@@ -2217,7 +2382,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       sessionHookMountedRef.current = false;
       invalidateHistory();
       if (historyRetryTimerRef.current !== null) clearTimeout(historyRetryTimerRef.current);
-      const abandonedDraftKey = isNew ? newSessionDraftKey : null;
+      const abandonedDraftKey = isNew && !subagentTarget ? newSessionDraftKey : null;
       if (abandonedDraftKey) {
         queueMicrotask(() => {
           if (!sessionHookMountedRef.current && !newSessionPromotedRef.current) {
@@ -2264,16 +2429,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // Load model list
   const previousModelsRefreshKey = useRef(modelsRefreshKey);
   useEffect(() => {
+    if (!canLoadModelCatalog) return;
     const controller = new AbortController();
     const force = previousModelsRefreshKey.current !== modelsRefreshKey;
     previousModelsRefreshKey.current = modelsRefreshKey;
     void loadModels(controller.signal, force).catch(() => {});
     return () => controller.abort();
-  }, [loadModels, modelsRefreshKey]);
+  }, [canLoadModelCatalog, loadModels, modelsRefreshKey]);
 
   // Background catalog updates invalidate the server cache. Refresh visible
   // selectors without remounting the conversation or changing its active model.
   useEffect(() => {
+    if (!canLoadModelCatalog) return;
     const controller = new AbortController();
     const refresh = () => {
       if (document.visibilityState === "visible") void loadModels(controller.signal).catch(() => {});
@@ -2290,7 +2457,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       window.removeEventListener("eureka-models-updated", refreshAfterCatalogUpdate);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [loadModels]);
+  }, [canLoadModelCatalog, loadModels]);
 
 
 
@@ -2340,6 +2507,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection: isNew && newSessionModel === null,
     agentPhase: waitingForUser ? { kind: "waiting_user" } as AgentPhase : agentPhase,
+    subagentAck,
+    subagentDelegations,
     isNew,
     // Refs
     sessionIdRef, messagesEndRef, scrollContainerRef, messageContentRef,

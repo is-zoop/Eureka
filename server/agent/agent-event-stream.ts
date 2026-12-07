@@ -7,6 +7,7 @@ import {
 export interface AgentEventStreamSession {
   readonly isStreaming: boolean;
   readonly streamingMessage: unknown;
+  readonly subagentDelegationSnapshot?: unknown;
   onEvent(listener: (event: AgentEventLike) => void): () => void;
 }
 
@@ -92,6 +93,7 @@ export function createAgentEventStream(
             type: "connected",
             sessionId,
             isStreaming: session.isStreaming,
+            subagentDelegation: session.subagentDelegationSnapshot,
           });
           for (const event of bufferedEvents) forwardEvent(event, snapshot);
           if (snapshot !== undefined && snapshot !== null) {

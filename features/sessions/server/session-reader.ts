@@ -12,17 +12,23 @@ import { normalizeToolCalls } from "../../chat/shared/normalize";
 import { sessionPathKey } from "./session-path";
 import { getThinkingPreview } from "../../chat/shared/thinking-preview";
 import { resolveProject, type ProjectInfo } from "./worktree";
+import { readSubagentChat } from "../../subagents/shared/subagent";
+import { subagentWorkspacePath } from "../../subagents/server/subagent-workspace";
 
 export { getAgentDir };
 
 export async function attachSessionProjectInfo(sessions: SessionInfo[]): Promise<SessionInfo[]> {
-  const uniqueCwds = [...new Set(sessions.map((s) => s.cwd).filter(Boolean))];
+  const uniqueCwds = [...new Set(sessions.filter(session => !session.subagent).map(session => session.cwd).filter(Boolean))];
   const projectByCwd = new Map<string, ProjectInfo>();
   await Promise.all(uniqueCwds.map(async (cwd) => {
     projectByCwd.set(cwd, await resolveProject(cwd));
   }));
 
   return sessions.map((session) => {
+    if (session.subagent) {
+      const cwd = subagentWorkspacePath(getAgentDir());
+      return { ...session, cwd, projectRoot: cwd, worktreeBranch: undefined };
+    }
     const project = session.cwd ? projectByCwd.get(session.cwd) : undefined;
     return {
       ...session,
@@ -50,11 +56,14 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
 
   const sessions = piSessions.map((s) => {
     cacheSessionPath(s.id, s.path);
+    let subagent: SessionInfo["subagent"];
+    try { subagent = readSubagentChat(readSessionHeader(s.path)); } catch { /* The session may have moved since the scan. */ }
     return {
       path: s.path,
       id: s.id,
       cwd: s.cwd,
       name: s.name,
+      ...(subagent ? { subagent } : {}),
       created: s.created instanceof Date ? s.created.toISOString() : String(s.created),
       modified: s.modified instanceof Date ? s.modified.toISOString() : String(s.modified),
       messageCount: s.messageCount,

@@ -8,6 +8,7 @@ import { OrganizationCapabilityIcon } from "./OrganizationCapabilityIcon";
 import { MarketSkillSearch } from "./MarketSkillSearch";
 import { ProjectTrustNotice } from "../../workspace/ui/ProjectTrustNotice";
 import { MarketSkillManagement } from "./MarketInstalledCapability";
+import { LocalSkillDetails } from "./LocalSkillDetails";
 
 
 import { useState, useEffect, useCallback, useRef } from "react";
@@ -741,6 +742,8 @@ export function SkillsConfig({
   onInstalledChange,
   onTrustProject,
   view,
+  localManagement = false,
+  active = true,
   revision = 0,
 }: {
   cwd: string;
@@ -749,6 +752,8 @@ export function SkillsConfig({
   onClose: () => void;
   embedded?: boolean;
   view?: "installed" | "market";
+  localManagement?: boolean;
+  active?: boolean;
   revision?: number;
   selection?: { filePath: string; requestId: number };
   onInstalledChange?: () => void;
@@ -908,7 +913,7 @@ export function SkillsConfig({
   }, [cwd, loadSkills, onInstalledChange]);
 
   const uninstallSkill = useCallback(async (skill: Skill) => {
-    if (!skill.install || skill.managedPlugin || skill.organizationCapability || uninstallingSkill) return;
+    if (!skill.install || skill.managedPlugin || skill.organizationCapability || uninstallingSkill) return false;
     setUninstallingSkill(skill.filePath);
     setUninstallError(null);
     setUninstallMessage(null);
@@ -925,8 +930,10 @@ export function SkillsConfig({
       await loadSkills();
       onInstalledChange?.();
       setUninstallMessage(t("extensions.marketSkillUninstalled", { name: skill.name }));
+      return true;
     } catch (error) {
       setUninstallError(error instanceof Error ? error.message : String(error));
+      return false;
     } finally {
       setUninstallingSkill(null);
     }
@@ -1332,7 +1339,7 @@ export function SkillsConfig({
           </div>
 
           {/* Right: detail or add panel */}
-          <div style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: embedded && view ? 24 : 20, background: "var(--chat-bg)" }}>
+          <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: localManagement ? "flex" : undefined, flexDirection: "column", overflowY: localManagement ? "hidden" : "auto", padding: embedded && view ? 24 : 20, background: "var(--chat-bg)" }}>
             <NotificationNotice message={uninstallError} type="error" />
             <NotificationNotice message={uninstallMessage} type="success" />
             {view && error ? <NotificationNotice message={error} type="error" action={embedded && view === "market" ? { label: t("context.retry"), onClick: () => void loadSkills() } : undefined} /> : null}
@@ -1365,7 +1372,13 @@ export function SkillsConfig({
                   onInstalledChange?.();
                 }}
               />
-            ) : loading && !selectedSkill ? null : selectedSkill ? (
+            ) : loading && !selectedSkill ? null : selectedSkill && localManagement ? (
+              <LocalSkillDetails key={selectedSkill.filePath} skill={selectedSkill} cwd={cwd} active={active}
+                busy={toggling.has(selectedSkill.filePath) || uninstallingSkill === selectedSkill.filePath}
+                saveError={saveError} uninstallError={uninstallError}
+                onToggle={() => void toggle(selectedSkill)} onSaved={() => { if (onInstalledChange) onInstalledChange(); else void loadSkills(); }}
+                onUninstall={selectedSkill.install && !selectedSkill.managedPlugin && !selectedSkill.organizationCapability ? () => uninstallSkill(selectedSkill) : undefined} />
+            ) : selectedSkill ? (
               <SkillDetail
                 compact={embedded && view === "installed"}
                 key={selectedSkill.filePath}

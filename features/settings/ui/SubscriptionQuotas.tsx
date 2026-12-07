@@ -6,7 +6,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { invalidateSubscriptionQuotaPreview, useSubscriptionQuotaPreview, type useSubscriptionQuotas } from "@/features/settings/client/useSubscriptionQuotas";
 import { subscriptionUsagePages, type SubscriptionAccount, type SubscriptionResetCredit, type SubscriptionResetResult } from "@/features/settings/shared/subscription-quotas";
 import { cn } from "@/lib/utils";
-import { ProviderIcon } from "./ProviderIcon";
+import { ProviderIcon } from "@/components/ProviderIcon";
 import { formatDate, QuotaWindow } from "./SubscriptionQuotaWindow";
 import { SettingsCard, SettingsSection } from "../../../components/SettingsLayout";
 import { Button } from "../../../components/ui/button";

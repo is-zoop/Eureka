@@ -6,9 +6,10 @@ import { LabelTooltip } from "./LabelTooltip";
 import { NavigationAutomationIcon } from "./NavigationAutomationIcon";
 import { NavigationHomeIcon } from "./NavigationHomeIcon";
 import { NavigationExtensionsIcon } from "./NavigationExtensionsIcon";
+import { NavigationSubagentsIcon } from "./NavigationSubagentsIcon";
 import styles from "./AppNavigation.module.css";
 
-export type AppView = "chat" | "extensions" | "automation";
+export type AppView = "chat" | "extensions" | "automation" | "subagents";
 
 export function AppNavigation({ view, onNavigate, extensionsEnabled, mobile = false, children }: {
   view: AppView;
@@ -19,14 +20,15 @@ export function AppNavigation({ view, onNavigate, extensionsEnabled, mobile = fa
 }) {
   const { t } = useI18n();
   const items = [
-    { id: "chat" as const, label: t("sidebar.home"), disabled: false },
-    { id: "extensions" as const, label: t("sidebar.extensionsCenter"), disabled: !extensionsEnabled },
-    { id: "automation" as const, label: t("automation.navigation"), disabled: false },
+    { id: "chat" as const, label: t("sidebar.home"), disabled: false, icon: <NavigationHomeIcon selected={view === "chat"} className={styles.icon} /> },
+    { id: "extensions" as const, label: t("sidebar.extensionsCenter"), disabled: !extensionsEnabled, icon: <NavigationExtensionsIcon selected={view === "extensions"} className={styles.icon} /> },
+    { id: "automation" as const, label: t("automation.navigation"), disabled: false, icon: <NavigationAutomationIcon selected={view === "automation"} className={styles.icon} /> },
+    { id: "subagents" as const, label: t("subagents.navigation"), disabled: false, icon: <NavigationSubagentsIcon selected={view === "subagents"} className={styles.icon} /> },
   ];
   return (
     <nav className={mobile ? styles.drawer : styles.rail} aria-label={t("sidebar.navigation")} data-app-navigation>
       <div className={styles.items}>
-        {items.map(({ id, label, disabled }) => (
+        {items.map(({ id, label, disabled, icon }) => (
           <LabelTooltip key={id} content={disabled ? t("workspace.selectProject") : label} side={mobile ? "bottom" : "right"}>
             <button
               type="button"
@@ -36,7 +38,7 @@ export function AppNavigation({ view, onNavigate, extensionsEnabled, mobile = fa
               aria-disabled={disabled || undefined}
               onClick={() => { if (!disabled) onNavigate(id); }}
             >
-              {id === "chat" ? <NavigationHomeIcon selected={view === "chat"} className={styles.icon} /> : id === "extensions" ? <NavigationExtensionsIcon selected={view === "extensions"} className={styles.icon} /> : <NavigationAutomationIcon selected={view === "automation"} className={styles.icon} />}
+              {icon}
               {mobile && <span>{label}</span>}
             </button>
           </LabelTooltip>

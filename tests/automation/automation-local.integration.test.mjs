@@ -21,6 +21,8 @@ const {cacheSessionPath,invalidateSessionPathCache}=await jiti.import("../../fea
 const tasksRoute=await jiti.import("../../app/api/automation/tasks/route.ts");
 const authorRoute=await jiti.import("../../app/api/automation/authoring/route.ts");
 const publicationRoute=await jiti.import("../../app/api/automation/apps/[id]/publication/route.ts");
+const previewRoute=await jiti.import("../../app/api/automation/apps/[id]/preview/route.ts");
+const appsRoute=await jiti.import("../../app/api/automation/apps/route.ts");
 const iconRoute=await jiti.import("../../app/api/automation/apps/[id]/icon/route.ts");
 const {automationAppAccess}=await jiti.import("../../features/automation/runtime/automation-app-server.ts");
 const {hazeAutomationAccess,DraftIdentityError}=await jiti.import("../../features/automation/runtime/automation-access.ts");
@@ -89,6 +91,84 @@ test("cloud publication still requires Haze authentication",async()=>fixture(asy
  await assert.rejects(hazeAutomationAccess(),error=>error instanceof DraftIdentityError);
  const response=await publicationRoute.GET(request,{params:Promise.resolve({id:pkg.manifest.automation.id})});assert.equal(response.status,401,await response.clone().text());
 }));
+test("local plugin preview and uninstall work without cloud login and preserve user data", async () => fixture(async ({ local, store }) => {
+ const install = await store.install(simplePackage(), 0);
+ const edited = await store.edit(install.id, install.revision, { displayName: "Edited plugin", description: "Public preview description", categoryId: null, tags: ["Reports"] }, []);
+ const id = install.id;
+ const identity = { ownerKey: local.ownerKey, runtimeId: local.runtimeId };
+ const params = { params: Promise.resolve({ id }) };
+ const root = "http://localhost/api/automation/apps";
+ const headers = { host: "localhost" };
+ const readPreview = (query) => previewRoute.GET(new Request(`${root}/${id}/preview?${new URLSearchParams(query)}`, { headers }), params);
+ const response = await readPreview(identity);
+ assert.equal(response.status, 200, await response.clone().text());
+ const data = await response.json();
+ assert.equal(data.install.revision, edited.revision);
+ assert.equal(data.publication.name, "Edited plugin");
+ assert.equal(data.publication.description, "Public preview description");
+ assert.deepEqual(data.publication.tags, ["Reports"]);
+ assert.equal(data.publication.fromDraft, false);
+ assert.equal(data.publication.readme, (await store.detail(id)).readme);
+ assert.equal(data.publication.quickStart, "");
+ assert.equal(data.dataDirectory, undefined);
+ assert.equal((await readPreview({ ...identity, runtimeId: "stale" })).status, 409);
+ const userData = join(store.dataDirectory(id), "fixture.txt");
+ await mkdir(dirname(userData), { recursive: true });
+ await writeFile(userData, "keep this");
+ const remove = await appsRoute.POST(new Request(root, {
+   method: "POST", headers: { ...headers, "content-type": "application/json" },
+   body: JSON.stringify({ ...identity, action: "uninstall", id, revision: edited.revision }),
+ }));
+ assert.equal(remove.status, 200, await remove.clone().text());
+ assert.equal((await remove.json()).dataRetained, true);
+ assert.equal(await readFile(userData, "utf8"), "keep this");
+ assert.equal((await readPreview(identity)).status, 404);
+}));
+test("local plugin preview shows the signed-in owner's saved publication documents", async () => fixture(async ({ root, base, local, store }) => {
+ const issuer = "https://haze.example";
+ const subject = "preview-test-user";
+ const secret = "test-preview-cookie-secret-at-least-32";
+ Object.assign(process.env, {
+   EUREKA_AUTH_HAZE_ISSUER: issuer, EUREKA_AUTH_CLIENT_ID: "test-client",
+   EUREKA_AUTH_REDIRECT_URI: "http://localhost/callback", EUREKA_AUTH_SESSION_SECRET: secret,
+ });
+ const cookieStub = join(root, "preview-cookie.cjs");
+ await writeFile(cookieStub, "exports.cookies = async () => ({ get: name => name === 'eureka_marketplace_session' ? { value: globalThis.__automationPreviewCookie } : undefined });");
+ const reader = createJiti(import.meta.url, { tsconfigPaths: true, moduleCache: false, alias: {
+   "server-only": resolve("node_modules/next/dist/compiled/server-only/empty.js"), "next/headers": cookieStub,
+ } });
+ const { seal } = await reader.import("../../lib/auth/crypto.ts");
+ const { writeRuntimeHazeSession } = await reader.import("../../lib/auth/runtime-session.ts");
+ const { automationOwnerKey } = await reader.import("../../features/automation/runtime/automation-owner.ts");
+ const { PublicationStore } = await reader.import("../../features/automation/publication/automation-publication-store.ts");
+ const { GET } = await reader.import("../../app/api/automation/apps/[id]/preview/route.ts");
+ const { id } = await store.install(simplePackage(), 0);
+ const draftStore = new PublicationStore(base, automationOwnerKey(issuer, subject), id, issuer, subject, () => {});
+ const draft = { name: "Pending publication name", description: "Public description", code: "example", tags: ["Reports"], categoryId: null,
+   quickStart: "# Saved quick start", readme: "# Saved public documentation", changelog: "First release" };
+ await draftStore.locked(() => draftStore.write({ schemaVersion: 1, issuer, subject, appId: id, draft }));
+ const original = await readFile(draftStore.file, "utf8");
+ const getPreview = async (account) => {
+   const login = await writeRuntimeHazeSession({ providerId: "haze-oidc", refreshToken: "test-refresh", expiresAt: 0,
+     principal: { subject: account, name: "Tester", permissions: [] } });
+   globalThis.__automationPreviewCookie = seal(login, secret);
+   const query = new URLSearchParams({ ownerKey: local.ownerKey, runtimeId: local.runtimeId });
+   const response = await GET(new Request(`http://localhost/api/automation/apps/${id}/preview?${query}`, { headers: { host: "localhost" } }), { params: Promise.resolve({ id }) });
+   assert.equal(response.status, 200, await response.clone().text());
+   return (await response.json()).publication;
+ };
+ try {
+   const own = await getPreview(subject);
+   assert.equal(own.fromDraft, true);
+   assert.equal(own.name, draft.name);
+   assert.equal(own.quickStart, draft.quickStart);
+   assert.equal(own.readme, draft.readme);
+   const other = await getPreview("another-user");
+   assert.equal(other.fromDraft, false);
+   assert.equal(other.quickStart, "");
+   assert.equal(await readFile(draftStore.file, "utf8"), original);
+ } finally { delete globalThis.__automationPreviewCookie; }
+}));
 test("legacy namespace discovery rejects junctions outside local data",async()=>fixture(async({root,base})=>{
  const outside=join(root,"outside");await mkdir(outside);const owner="c".repeat(64);await symlink(outside,join(base,"app-data",owner),process.platform==="win32"?"junction":"dir");assert.throws(()=>assertLocalAutomationNamespace(owner,base),/不存在/);
 }));
@@ -103,9 +183,19 @@ test("guest composer receives the saved local application icon and can load it",
  const { automationIcon } = await getApp();
  assert.deepEqual(automationIcon, { presentation: { icon: saved.presentation.icon }, identity: { ownerKey: local.ownerKey, runtimeId: local.runtimeId } });
  const query = new URLSearchParams({ ...automationIcon.identity, v: automationIcon.presentation.icon.digest });
- const response = await iconRoute.GET(new Request(`http://localhost/api/automation/apps/${install.id}/icon?${query}`, { headers: { host: "localhost" } }), { params: Promise.resolve({ id: install.id }) });
+ const getIcon = () => iconRoute.GET(new Request(`http://localhost/api/automation/apps/${install.id}/icon?${query}`, { headers: { host: "localhost" } }), { params: Promise.resolve({ id: install.id }) });
+ const response = await getIcon();
  assert.equal(response.status, 200);
+ assert.equal(response.headers.get("cache-control"), "private, max-age=300, immutable");
  assert.equal(Buffer.from(await response.arrayBuffer()).toString("base64"), icon.data);
+ query.set("v", "0".repeat(64));
+ const staleVersion = await getIcon();
+ assert.equal(staleVersion.status, 200);
+ assert.match(staleVersion.headers.get("cache-control"), /no-store/);
+ query.set("runtimeId", "wrong-workspace");
+ const wrongWorkspace = await getIcon();
+ assert.equal(wrongWorkspace.status, 409);
+ assert.match(wrongWorkspace.headers.get("cache-control"), /no-store/);
  await store.edit(install.id, saved.revision, { ...edits, icon: null }, []);
  assert.equal((await getApp()).automationIcon, undefined);
 }));

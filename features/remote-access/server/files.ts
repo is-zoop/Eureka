@@ -1,3 +1,4 @@
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { constants } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -5,16 +6,26 @@ import { join, parse } from "node:path";
 import { isPathWithinRoots } from "../../../lib/path-security";
 import { samePath } from "../../../lib/paths";
 import { getImageMime, IMAGE_PREVIEW_MAX_BYTES, TEXT_PREVIEW_MAX_BYTES } from "../../files/shared/file-types";
+import { SUBAGENT_KNOWLEDGE_DIRECTORY } from "../../subagents/shared/subagent-knowledge";
 import type { RemoteFileEntry } from "../shared/types";
 import { RemoteAccessError } from "./store";
 
-const privateNames = new Set([".git", ".pi", ".codex", ".ssh", ".aws", ".gnupg", ".netrc", ".npmrc", ".pypirc", ".git-credentials", "node_modules"]);
+const privateNames = new Set([".git", ".pi", ".codex", ".ssh", ".aws", ".gnupg", ".netrc", ".npmrc", ".pypirc", ".git-credentials", "node_modules", SUBAGENT_KNOWLEDGE_DIRECTORY]);
 
 function allowedName(name: string) {
   const lower = name.toLowerCase();
   return name.length > 0 && name !== "." && name !== ".." && !/[\\/:\x00-\x1f]/.test(name)
     && (process.platform !== "win32" || !/[. ]$/.test(name))
     && !privateNames.has(lower) && !/^\.env(?:$|\.)/.test(lower) && !/\.(?:pem|key|p12|pfx)$/.test(lower);
+}
+
+async function privateRuntimeRoots() {
+  const agentDir = getAgentDir();
+  // Raw session transcripts may contain private knowledge excerpts, including
+  // when the user has configured the agent directory outside the usual .pi.
+  const paths = [join(agentDir, SUBAGENT_KNOWLEDGE_DIRECTORY), join(agentDir, "sessions")];
+  const resolved = await Promise.all(paths.map(path => realpath(path).catch(() => path)));
+  return new Set([...paths, ...resolved]);
 }
 
 async function projectPath(root: string, relativePath: string) {
@@ -33,6 +44,7 @@ async function projectPath(root: string, relativePath: string) {
     }
     const resolved = await realpath(current);
     if (!isPathWithinRoots(resolved, roots) || !samePath(current, resolved)) throw new Error();
+    if (isPathWithinRoots(resolved, await privateRuntimeRoots())) throw new Error();
     return resolved;
   } catch {
     throw new RemoteAccessError(404, "file_missing");
@@ -43,9 +55,11 @@ export async function listProjectFiles(root: string, relativePath: string) {
   const target = await projectPath(root, relativePath);
   const entries: RemoteFileEntry[] = [];
   try {
+    const hiddenRoots = await privateRuntimeRoots();
     const directory = await opendir(target);
     for await (const entry of directory) {
       if (!allowedName(entry.name) || (!entry.isDirectory() && !entry.isFile())) continue;
+      if (isPathWithinRoots(join(target, entry.name), hiddenRoots)) continue;
       entries.push({ name: entry.name, directory: entry.isDirectory() });
     }
     if (!samePath(target, await projectPath(root, relativePath))) throw new Error();

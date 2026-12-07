@@ -17,5 +17,5 @@ const HOME_FILLED: IconData = [
 ];
 
 export function NavigationHomeIcon({ selected, className }: { selected: boolean; className?: string }) {
-  return <MorphIcon icon={selected ? HOME_FILLED : HOME_OUTLINE} size={20} strokeWidth={2} spring="snappy" className={className} aria-hidden="true" />;
+  return <MorphIcon icon={selected ? HOME_FILLED : HOME_OUTLINE} size={20} strokeWidth={1.75} spring="snappy" className={className} aria-hidden="true" />;
 }

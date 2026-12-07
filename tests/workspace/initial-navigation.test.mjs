@@ -44,3 +44,14 @@ test("preserves a URL-encoded Windows path", async () => {
     { requestedCwd: "C:\\Projects\\pi-web", sessionId: null },
   );
 });
+
+test("restores a subagent workspace without losing the main session selection", async () => {
+  const { getInitialNavigation } = await loadSubject();
+  const subagentId = "d3db9684-67fd-407f-ae81-56d032892ab6";
+  assert.deepEqual(getInitialNavigation(new URLSearchParams({ subagent: subagentId, session: "saved-session" })), {
+    requestedCwd: null,
+    sessionId: "saved-session",
+    subagentId,
+  });
+  assert.equal(getInitialNavigation(new URLSearchParams({ subagent: "invalid" })).subagentId, undefined);
+});

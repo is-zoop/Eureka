@@ -22,7 +22,7 @@ function SelectContent({ className, children, side = "bottom", align = "start", 
   return <SelectPrimitive.Portal>
     <SelectPrimitive.Positioner side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} alignItemWithTrigger={false} style={{ zIndex: 1400 }}>
       <SelectPrimitive.Popup data-slot="select-content" className={cn(
-        "min-w-[var(--anchor-width)] max-w-[var(--available-width)] overflow-hidden rounded-[var(--radius-popover)] border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text)] shadow-[var(--shadow-soft)] outline-none",
+        "min-w-[var(--anchor-width)] max-w-[var(--available-width)] origin-[var(--transform-origin)] overflow-hidden rounded-[var(--radius-popover)] border border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text)] shadow-[var(--shadow-overlay)] outline-none transition-[opacity,transform] duration-150 ease-out data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 motion-reduce:transition-none",
         className,
       )} {...props}><SelectPrimitive.List className="max-h-[min(320px,var(--available-height))] overflow-y-auto overscroll-contain p-1 outline-none">{children}</SelectPrimitive.List></SelectPrimitive.Popup>
     </SelectPrimitive.Positioner>

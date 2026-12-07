@@ -12,6 +12,10 @@ export class CommandRequestCache<T> {
 
   peek(key: string): T | undefined { return this.entries.get(key)?.value; }
   isFresh(key: string): boolean { return (this.entries.get(key)?.expiresAt ?? 0) > Date.now(); }
+  expire(key: string) {
+    const existing = this.entries.get(key);
+    if (existing) this.entries.set(key, { value: existing.value, expiresAt: 0 });
+  }
   invalidate() { this.generation++; this.entries.clear(); }
 
   load(key: string, loader: () => Promise<T>, force = false): Promise<T> {

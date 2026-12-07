@@ -12,6 +12,7 @@ import { splitPluginSelection } from "../../extensions/shared/plugin-selection";
 import { readSessionArchives } from "../../sessions/server/session-archives";
 import { invalidateSessionListCache, readSessionHeader, resolveSessionPath } from "../../sessions/server/session-reader";
 import { getSessionDisplayTitle } from "../../sessions/shared/session-display-title";
+import { readSubagentChat } from "../../subagents/shared/subagent";
 import type { RemoteMessage, RemoteModel, RemoteSessionDetails, RemoteSessionInfo, RemoteWorkspaceOptions } from "../shared/types";
 import { isRemoteThinkingLevel } from "../shared/types";
 import { withRemoteAction } from "./action-scope";
@@ -58,10 +59,13 @@ export async function openRemoteSession(id: string) {
   if (!/^[A-Za-z0-9_-]{1,96}$/.test(id)) throw new RemoteAccessError(404, "session_missing");
   const filePath = peekRpcSession(id)?.sessionFile || await resolveSessionPath(id);
   const live = peekRpcSession(id);
-  const cwd = live?.cwd ?? (filePath ? readSessionHeader(filePath)?.cwd : undefined);
+  const header = live?.inner.sessionManager.getHeader() ?? (filePath ? readSessionHeader(filePath) : null);
+  const cwd = live?.cwd ?? header?.cwd;
+  if (readSubagentChat(header)) throw new RemoteAccessError(404, "session_missing");
   if (!cwd || creationOwnerFromCwd(cwd) || (!live && !filePath)) throw new RemoteAccessError(404, "session_missing");
   const manager = live?.inner.sessionManager ?? SessionManager.open(filePath!);
-  if (manager.getSessionId() !== id || creationBinding(manager.getEntries()) || activeAutomationTask(manager)) {
+  if (manager.getSessionId() !== id || readSubagentChat(manager.getHeader())
+    || creationBinding(manager.getEntries()) || activeAutomationTask(manager)) {
     throw new RemoteAccessError(404, "session_missing");
   }
   return { live, manager, filePath, cwd };

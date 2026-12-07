@@ -1,5 +1,7 @@
 # Haze SDK validation integration
 
+SDK 1.4 adds optional runtime `ctx.progress(message, { current?, total? }?)` and `limits.progressEvents` (200 per run) to power live step summaries in Eureka's Focus Stage UI. No manifest/workflow schema fields change (`schemaVersion: 1`), so all existing installed and published applications remain fully compatible.
+
 SDK 1.3 adds `ctx.artifacts.fromFile` and shared artifact limits (1 GiB per file, 64 artifacts per run). Business AI preferences and local schedules are private host settings, not published application declaration fields. Deploy the matching generated contract and manifest; these host settings require no cloud-user binding or scheduler service.
 
 `automation-sdk-contract.json` is exported from Eureka's canonical contract. Do not edit the exported copy. Run `node scripts/export-automation-sdk-contract.mjs` after changing the source; `--check` detects stale exports. `manifest.json` pins the SDK version and SHA256.

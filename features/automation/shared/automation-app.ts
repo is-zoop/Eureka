@@ -75,6 +75,10 @@ export interface AutomationAppInstall {
 export interface AutomationAppSummary extends AutomationAppInstall { error?: string; description?: string; capabilities?: AppCapability[] }
 export interface AutomationAppData { id: string; displayName: string; installed: boolean }
 export interface AutomationAppIndex { ownerKey: string; runtimeId: string; apps: AutomationAppSummary[]; data: AutomationAppData[] }
+export function isLocalAutomationApp(app: Pick<AutomationAppInstall, "managedPlugin">): boolean {
+  return !app.managedPlugin;
+}
+
 export interface AutomationAppDetail {
   install: AutomationAppInstall;
   manifest: AutomationAppManifest;

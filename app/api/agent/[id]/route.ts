@@ -8,6 +8,7 @@ import { NextResponse } from "next/server";
 import { resolveSessionPath } from "@/features/sessions/server/session-reader";
 import { readSessionArchives } from "@/features/sessions/server/session-archives";
 import { peekRpcSession } from "@/server/agent/rpc-session-registry";
+import { withSubagentIdentity } from "@/features/subagents/server/subagent-capability-identity";
 
 // POST /api/agent/[id] - Send a command to an existing session
 export async function POST(
@@ -33,10 +34,13 @@ export async function POST(
     if (archived) return archived;
 
     const { startRpcSession, getRpcSession, sendSessionToolCommand, readSessionCommands, appendSessionRecording } = await import("@/server/agent/rpc-manager");
+    const hasDelegation = body.delegateSubagentId !== undefined || body.delegateSubagentIds !== undefined;
     // Fast path: already-running session
     const existing = getRpcSession(id);
     if (existing?.isAlive()) {
-      const result = await existing.send(body);
+      const result = existing.isSubagentSession || hasDelegation
+        ? await withSubagentIdentity(await readAuthSession(), () => existing.send(body))
+        : await existing.send(body);
       promptAccepted = isPromptCommand;
       return NextResponse.json({ success: true, data: result });
     }
@@ -70,7 +74,9 @@ export async function POST(
     const { session } = await startRpcSession(id, filePath, undefined);
     const archivedAfterStartup = archiveRejection();
     if (archivedAfterStartup) return archivedAfterStartup;
-    const result = await session.send(body);
+    const result = session.isSubagentSession || hasDelegation
+      ? await withSubagentIdentity(await readAuthSession(), () => session.send(body))
+      : await session.send(body);
     promptAccepted = isPromptCommand;
 
     return NextResponse.json({ success: true, data: result });

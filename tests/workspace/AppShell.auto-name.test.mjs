@@ -33,8 +33,13 @@ test("首条消息发出时标题栏先显示本地临时标题", () => {
   assert.match(source, /if \(!mobile && \(!showChat \|\| sessionTitle === null\)\) return null/);
 });
 
+test("新任务发送前隐藏整条标题栏，并保留侧栏入口", () => {
+  assert.match(source, /mainView === "chat" && sessionTitle !== null && \(\s*<div ref=\{topBarRef\}/);
+  assert.match(source, /mainView === "chat" && sessionTitle === null && sidebarOpenButton && \(/);
+});
+
 test("新任务确认后在后台自动命名，加载会话记录时保留已返回的标题", () => {
-  assert.match(agent, /automation\.accepted\(sid\);\s*promoteNewSession\(1, wireMessage, "", true\)/);
+  assert.match(agent, /automation\.accepted\(sid\);\s*if \(!subagentTarget\) promoteNewSession\(1, wireMessage, "", true\)/);
   assert.match(source, /if \(generateTitle\) void handleAutoName\(session\.id, \{ initial: true \}\)/);
   assert.match(source, /name: full\.name \?\? prev\.name/);
   assert.match(naming, /onTitle\(sessionId, body\.title\.trim\(\)\);\s*if \(initial\) return;/);

@@ -1,32 +1,55 @@
 "use client";
 
-import type { ComponentPropsWithoutRef, CSSProperties, ReactNode } from "react";
+import { type ComponentPropsWithoutRef, type ReactNode, useLayoutEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 
 // All settings pages share these dimensions. Keep page-specific layout inside
 // the content area; change settings typography and geometry here, not per page.
-const settingsTokens = {
-  "--radius-card": "9px",
-  "--radius-control": "6px",
-} as CSSProperties;
-
-export function SettingsLayout({ title, description, actions, children }: {
-  title: string;
-  description: string;
+export function SettingsLayout({ title, description, actions, navigation, footer, scrollKey, scrollInChildren = false, children }: {
+  title?: string;
+  description?: string;
   actions?: ReactNode;
+  navigation?: ReactNode;
+  footer?: ReactNode;
+  scrollKey?: string;
+  scrollInChildren?: boolean;
   children: ReactNode;
 }) {
-  return <div data-slot="settings-layout" className="@container/settings h-full min-h-0 w-full overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] bg-[var(--chat-bg)] text-[var(--text)]" style={settingsTokens}>
-    <div data-slot="settings-content" className="mx-auto w-full max-w-[896px] px-[32px] py-[48px] @max-[640px]/settings:px-[20px] @max-[640px]/settings:py-[32px]">
-      <header className="mb-[36px] flex items-center justify-between gap-[20px] @max-[460px]/settings:flex-wrap">
+  const hasFooter = Boolean(footer);
+  const content = <div className={cn("flex flex-col gap-[28px]", scrollInChildren && "min-h-0 flex-1")}>{children}</div>;
+  return <div data-slot="settings-layout" className={cn("@container/settings h-full min-h-0 w-full overflow-x-hidden bg-[var(--chat-bg)] text-[var(--text)]", hasFooter ? "overflow-y-hidden" : "overflow-y-auto [scrollbar-gutter:stable]")}>
+    <div data-slot="settings-content" className={cn("mx-auto w-full max-w-[896px] px-[32px] @max-[640px]/settings:px-[20px]", title ? "py-[48px] @max-[640px]/settings:py-[32px]" : "py-[20px]", hasFooter && "flex h-full min-h-0 flex-col")}>
+      {title && <header className="mb-[36px] flex shrink-0 items-center justify-between gap-[20px] @max-[460px]/settings:flex-wrap">
         <div className="min-w-0">
           <h1 className="m-0 text-[24px] font-semibold leading-[30px] tracking-[-0.02em]">{title}</h1>
-          <p className="mb-0 mt-[8px] text-[13px] leading-[20px] text-[var(--text-muted)]">{description}</p>
+          {description && <p className="mb-0 mt-[8px] text-[13px] leading-[20px] text-[var(--text-muted)]">{description}</p>}
         </div>
         {actions && <div className="flex shrink-0 items-center gap-2 @max-[460px]/settings:ml-auto">{actions}</div>}
-      </header>
-      <div className="flex flex-col gap-[28px]">{children}</div>
+      </header>}
+      {navigation && <div data-slot="settings-navigation" className="shrink-0 pb-4">{navigation}</div>}
+      {hasFooter ? <>
+        <SettingsCard className="flex min-h-0 flex-1 flex-col">
+          <SettingsScroll enabled={!scrollInChildren} scrollKey={scrollKey} className="p-4 sm:p-5">{content}</SettingsScroll>
+        </SettingsCard>
+        <footer data-slot="settings-footer" className="shrink-0 pt-3">{footer}</footer>
+      </> : content}
     </div>
+  </div>;
+}
+
+export function SettingsScroll({ scrollKey, enabled = true, className, children }: {
+  scrollKey?: string;
+  enabled?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (ref.current) ref.current.scrollTop = 0;
+  }, [enabled, scrollKey]);
+  return <div ref={ref} data-slot={enabled ? "settings-scroll" : undefined}
+    className={cn("min-h-0 flex-1", enabled ? "overflow-x-hidden overflow-y-auto overscroll-y-contain [scrollbar-gutter:stable]" : "flex flex-col", className)}>
+    {children}
   </div>;
 }
 

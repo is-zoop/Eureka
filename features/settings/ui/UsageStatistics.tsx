@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { ChevronDownIcon, ChevronRightIcon, RefreshCwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -15,11 +16,13 @@ type UsageView = "time" | "projects" | "models";
 const ranges: UsageRange[] = ["7d", "30d", "90d", "12m", "all"];
 
 function ChevronIcon({ expanded }: { expanded: boolean }) {
-  return <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={expanded ? "m6 9 6 6 6-6" : "m9 18 6-6-6-6"} /></svg>;
+  return expanded
+    ? <ChevronDownIcon size={15} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+    : <ChevronRightIcon size={15} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />;
 }
 
 function RefreshIcon({ spinning }: { spinning: boolean }) {
-  return <svg className={`mr-1.5 h-3.5 w-3.5 ${spinning ? "animate-spin" : ""}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-15.5-6.2L3 8" /><path d="M3 3v5h5" /><path d="M3 12a9 9 0 0 0 15.5 6.2L21 16" /><path d="M21 21v-5h-5" /></svg>;
+  return <RefreshCwIcon size={14} strokeWidth={1.75} className={`mr-1.5 shrink-0 ${spinning ? "animate-spin" : ""}`} aria-hidden="true" />;
 }
 
 function formatTokens(value: number, locale: string): string {

@@ -321,6 +321,7 @@ export interface SessionArchive {
 
 export interface SessionInfo {
   archivedAt?: string;
+  subagent?: { id: string; name: string };
   path: string;
   id: string;
   cwd: string;

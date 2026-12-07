@@ -10,6 +10,7 @@ import type {
   ToolInfo as SdkToolInfo,
 } from "@earendil-works/pi-coding-agent";
 import type { Agent, AgentMessage as PiAgentMessage } from "@earendil-works/pi-agent-core";
+import type { Api, Model } from "@earendil-works/pi-ai";
 
 export interface ContextUsage {
   percent: number | null;
@@ -130,7 +131,7 @@ export interface AgentSessionLike {
   readonly isCompacting: boolean;
   readonly autoCompactionEnabled: boolean;
   readonly autoRetryEnabled: boolean;
-  readonly model: ModelLike | undefined;
+  readonly model: (ModelLike & Partial<Pick<Model<Api>, "api" | "promptCache">>) | undefined;
   readonly modelRuntime: ModelRuntime;
   readonly systemPrompt?: string;
   readonly sessionManager: SessionManager;

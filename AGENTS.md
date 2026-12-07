@@ -230,7 +230,47 @@ Location: `~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<uuid>.jsonl`
 
 ---
 
-## CSS Variables (`app/globals.css`)
+## Frontend UI & Motion Guidelines
+
+Eureka targets a clean, minimalist monochrome desktop-agent aesthetic. All new and modified UI must follow these conventions:
+
+### Color System & Surfaces (`app/globals.css`, `desktop/ui/titlebar.css`)
+- Preserve the crisp neutral monochrome palette: bright off-white sidebar (`#fafafa`) + pure white canvas (`#ffffff`) + sharp ink (`#111113`) in light mode, and deep obsidian surfaces (`#111112` canvas, `#161618` sidebar, `#1b1b1e` panels, `#f4f4f6` text) in dark mode. Do not introduce colored theme washes, muddy warm-gray surfaces (`#f6f6f6` / `#e9e9e5` / `#f3f3f0`), or blue-tinted dark tool backgrounds (`#1f2937`).
+- Always consume semantic CSS tokens instead of hardcoded hex values or JS `onMouseEnter`/`onMouseLeave` style mutations:
+  ```
+  --bg --bg-panel --bg-subtle --bg-hover --bg-selected --border
+  --text --text-muted --text-dim --text-placeholder
+  --sidebar-bg --chat-bg --input-bg --user-bg --tool-bg
+  --accent --shimmer-base --shimmer-highlight
+  --radius-sm --radius-control --radius-popover --radius-card
+  --shadow-soft --shadow-overlay --shadow-floating
+  --font-ui --font-mono
+  ```
+- Keep hover (`--bg-hover`) and selected (`--bg-selected`) states distinct, and keep `desktop/ui/titlebar.css` synced with `--sidebar-bg` and `--text`.
+- For tables with sticky columns (e.g. `ExtensionsCenter` `CapabilityTable`), mirror row hover on sticky cells (`group` on `<tr>`, `group-hover:bg-[var(--bg-hover)]` on sticky `<td>`) so hover highlights never break across columns.
+- Selected option cards in Settings (Appearance, Font Size) use quiet neutral contrast (`border-[var(--border)] bg-[var(--bg)] dark:bg-[var(--bg-hover)]`) rather than heavy dark borders or fills.
+
+### Borders, Radii, Elevation & Layout Stability
+- Use translucent hairline borders (`--border`: `rgba(0,0,0,0.08)` light / `rgba(255,255,255,0.08)` dark), the 3-tier concentric radius scale (`6px` / `8px` / `10px` / `12px`), and the 3-tier shadows (`--shadow-soft`, `--shadow-overlay`, `--shadow-floating`) with subtle dark-mode top rim highlights.
+- Do not add heavy focus borders/rings to the chat composer container, and keep structured picker triggers (such as the sidebar project selector) framed with `var(--bg-panel)` and `1px solid var(--border)`.
+- **Zero layout shift**: never toggle `font-weight` (e.g. `font-normal` ↔ `font-medium`/`font-semibold`) between active and inactive states on horizontal tabs (`TabBar`) or segmented controls.
+
+### Typography, Icons & Desktop Clarity
+- UI fonts use `Inter` + `Noto Sans SC` (`lib/app-fonts.ts`, `app/globals.css`, `desktop/ui/titlebar.css`), and code uses `JetBrains Mono` (`--font-mono`). Do not prioritize `Microsoft YaHei`, do not set `font-synthesis: none` or `text-rendering: optimizeLegibility`, and never load external CDN fonts (blocked by Tauri CSP).
+- Keep the three message font-size tiers at `13px / 14px / 16px` (`small` default). Sync user bubbles to `--message-font-size` / `--message-line-height` and inline code to `--message-code-font-size`. Markdown tables use transparent bold headers, `7px 12px` cell padding, and `line-height: 1.45`.
+- Prefer `lucide-react` icons at `strokeWidth={1.75}` for UI chrome (e.g. `MessageCircleMoreIcon` for session titles).
+- Apply `tabular-nums` (`font-variant-numeric: tabular-nums`) to live counters, token/TPS metrics, durations, timestamps, code gutters, and numeric table columns.
+- Keep Windows `PerMonitorV2` high-DPI awareness declared in `desktop/src-tauri/app.manifest`.
+
+### Overlays, Controls & Micro-Interactions
+- Reuse shared UI primitives (`components/ui/{button,input,textarea,dialog,alert-dialog,popover,dropdown-menu,select,tooltip}`) for dialogs and panels instead of hand-rolling legacy modals.
+- Animate Base UI popovers, menus, tooltips, and dialogs with native `data-[starting-style]` / `data-[ending-style]` transitions (150ms opacity + `scale(0.97→1)`, `backdrop-blur-[2px]` on modal backdrops) — never dead `animate-in` or `data-closed:hidden` classes.
+- Keep motion restrained, GPU-only (`transform`, `opacity`, clipped-text `background-position`), and paired with `@media (prefers-reduced-motion: reduce)` / `motion-reduce:` fallbacks:
+  - Segmented sidebar switchers animate a sliding indicator pill (`transform: translateX(...)`, 200ms).
+  - Scroll-driven floating controls (`JumpToLatestButton`) stay mounted once ready and toggle visibility via `data-visible` (150ms fade + float) rather than hard mount/unmount.
+  - Global toasts (`.notification-card`) and Settings overlay/section reveals animate cleanly on entry (140–180ms) without leaving `forwards` `transform` containing blocks on full-viewport overlays.
+  - Buttons (`components/ui/button.tsx`, excluding `variant="link"`) and left navigation rail items (`AppNavigation.module.css`) provide subtle 100–150ms tactile press feedback (`active:scale-[0.97]` / `0.94` icon / `0.93` rail).
+  - Active agent working labels (`AgentActivityStatus`, running `task-phase` headings, running `.tool-activity` labels/previews/filenames) use the seamless `2.8s` shimmer (`background-size: 300% 100%`, `background-repeat: no-repeat`, `100% → 0%`, `--shimmer-base` / `--shimmer-highlight`, `-webkit-text-fill-color: transparent` with `color` fallback so ellipsis stays visible); disable shimmer immediately once completed or waiting for user input.
 
 ### Settings page layout
 
@@ -239,10 +279,3 @@ All settings pages must use `components/SettingsLayout.tsx` (`SettingsLayout`,
 heading styles, spacing and radii in that template; do not create page-specific
 copies. See `docs/settings-layout.md`. Settings content has one scroll container,
 owned by `SettingsLayout`; preserve this in the desktop overlay as well.
-
-```
---bg --bg-panel --bg-hover --bg-selected --border
---text --text-muted --text-dim
---accent --user-bg --tool-bg
---font-mono
-```

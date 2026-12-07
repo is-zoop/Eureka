@@ -271,3 +271,25 @@ test("real worker persists and reads multi-megabyte step and final results witho
   files.set("workflow.json",Buffer.from(JSON.stringify({schemaVersion:1,nodes:[{id:"query",label:"大响应",kind:"script"}],edges:[]})));
   files.set("scripts/main.mjs",Buffer.from('export default async ctx=>ctx.step("query",null,async()=>Array.from({length:100},(_,i)=>({itemId:String(i).padStart(8,"0"),detail:"计划详情".repeat(2500)})));'));
 }));
+
+test("SDK 1.4 ctx.progress attaches live progress events to active steps and caps high-frequency updates gracefully", async () => fixture(async ({ auth, install, values }) => {
+  const id = randomUUID();
+  await startAppRun(auth, install.id, install.revision, id, values, 0);
+  const run = await until(() => getAppRun(auth, install.id, id), r => ["completed", "failed"].includes(r.status));
+  assert.equal(run.status, "completed", run.error);
+  const progressEvents = run.events.filter(e => e.kind === "progress");
+  assert.equal(progressEvents.length, 200);
+  assert.equal(progressEvents[0].nodeId, "read");
+  assert.equal(progressEvents[0].execution, 1);
+  assert.equal(progressEvents[0].message, "批次 1");
+  assert.deepEqual(progressEvents[0].progress, { current: 1, total: 205 });
+  assert.equal(run.events.filter(e => e.kind === "node" && e.nodeId === "read" && e.status === "completed").length, 1);
+  assert.deepEqual(await appRunValue(auth, install.id, id, run.resultRef), { rejectedBadTotal: true });
+}, files => {
+  files.set("scripts/main.mjs", Buffer.from(`export default async ctx => ctx.step("read", null, async () => {
+    for (let i = 1; i <= 205; i++) await ctx.progress("批次 " + i, { current: i, total: 205 });
+    let rejectedBadTotal = false;
+    try { await ctx.progress("bad", { current: 1, total: 0 }); } catch { rejectedBadTotal = true; }
+    return { rejectedBadTotal };
+  });`));
+}));

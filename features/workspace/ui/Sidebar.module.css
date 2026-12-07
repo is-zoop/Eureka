@@ -6,6 +6,64 @@
   line-height: 20px;
 }
 
+.agentTitle {
+  min-height: 26px;
+  margin-inline-start: -6px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background-color: transparent;
+  background-image: linear-gradient(
+    112deg,
+    #0f172a 0%,
+    #0f172a 38%,
+    #64748b 49%,
+    #94a3b8 52%,
+    #0f172a 62%,
+    #1e293b 100%
+  );
+  background-size: 260% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.9));
+  font-family: -apple-system, BlinkMacSystemFont, var(--font-ui-latin, "Inter"), "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 22px;
+  letter-spacing: -0.035em;
+  text-align: start;
+  cursor: pointer;
+  transition: background-position 750ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:global(html.dark) .agentTitle {
+  background-image: linear-gradient(
+    112deg,
+    #b8bec8 0%,
+    #cfd4dc 38%,
+    #ffffff 50%,
+    #cfd4dc 62%,
+    #9aa1ad 100%
+  );
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.55));
+}
+
+.agentTitle:hover,
+.agentTitle:focus-visible {
+  background-position: 0% 0;
+}
+
+.agentTitle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.agentTitle[data-show-version] {
+  font-variant-numeric: tabular-nums;
+}
+
 .sectionLabel {
   color: var(--text);
   font-size: 12px;
@@ -19,17 +77,57 @@
 }
 
 .panelTabList {
+  position: relative;
   display: flex;
   width: 100%;
   height: 38px;
-  background: color-mix(in srgb, var(--text) 6%, var(--sidebar-bg));
+  gap: 0;
+  padding: 4px;
+  background: color-mix(in srgb, var(--text) 4.5%, var(--sidebar-bg));
+}
+
+.panelTabIndicator {
+  position: absolute;
+  z-index: 0;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 4px);
+  border-radius: calc(var(--radius-control) - 2px);
+  background: var(--bg-panel);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.07), 0 1px 1px rgba(15, 23, 42, 0.03), inset 0 0 0 1px rgba(15, 23, 42, 0.05);
+  transform: translateX(0%);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.panelTabList[data-active-panel="files"] .panelTabIndicator {
+  transform: translateX(100%);
+}
+
+:global(html.dark) .panelTabList {
+  background: rgba(0, 0, 0, 0.38);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+:global(html.dark) .panelTabIndicator {
+  background: var(--bg-selected);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.075), inset 0 0 0 1px rgba(255, 255, 255, 0.065);
 }
 
 .panelTab {
+  position: relative;
+  z-index: 1;
   flex: 1;
   height: 30px;
   gap: 7px;
   font-size: 13px;
+  font-weight: 500;
+}
+
+.panelTab[data-state="active"] {
+  background: transparent;
+  box-shadow: none;
   font-weight: 600;
 }
 
@@ -65,7 +163,7 @@
 }
 
 .projectTrigger:hover {
-  border-color: color-mix(in srgb, var(--text-muted) 35%, var(--border)) !important;
+  border-color: color-mix(in srgb, var(--text-muted) 30%, var(--border)) !important;
 }
 
 .projectTrigger:focus-visible,
@@ -84,18 +182,145 @@
 
 .sessionRow:hover,
 .sessionRow:focus-within {
-  background: color-mix(in srgb, var(--text) 4%, var(--sidebar-bg));
+  background: color-mix(in srgb, var(--text) 3.8%, var(--sidebar-bg));
 }
 
 .sessionRow[data-selected="true"] {
-  border-color: color-mix(in srgb, var(--text) 8%, transparent);
-  background: color-mix(in srgb, var(--text) 7%, var(--sidebar-bg));
+  border-color: var(--border);
+  background: var(--bg-panel);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.045), 0 1px 1px rgba(15, 23, 42, 0.02);
+}
+
+:global(html.dark) .sessionRow[data-selected="true"] {
+  border-color: rgba(255, 255, 255, 0.085);
+  background: var(--bg-selected);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.055);
 }
 
 .sessionTitle {
-  color: var(--text-muted);
-  font-weight: 450;
+  color: color-mix(in srgb, var(--text) 68%, var(--text-muted));
+  font-weight: 400;
   transition: color 120ms ease;
+}
+
+.sessionTitleText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: clip;
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
+}
+
+.sessionRowActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding-left: 18px;
+  border-radius: 0 7px 7px 0;
+  background: linear-gradient(to right, transparent, var(--sidebar-bg) 34%);
+  transition: opacity 120ms ease;
+}
+
+.sessionRow:hover .sessionRowActions,
+.sessionRow:focus-within .sessionRowActions {
+  background: linear-gradient(to right, transparent, color-mix(in srgb, var(--text) 3.8%, var(--sidebar-bg)) 34%);
+}
+
+.sessionRow[data-selected="true"] .sessionRowActions {
+  background: linear-gradient(to right, transparent, var(--bg-panel) 34%);
+}
+
+:global(html.dark) .sessionRow[data-selected="true"] .sessionRowActions {
+  background: linear-gradient(to right, transparent, var(--bg-selected) 34%);
+}
+
+.sessionGroupHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 12px 14px 4px;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 0.01em;
+}
+
+.sessionGroupHeaderFirst {
+  padding-top: 4px;
+}
+
+.sessionGroupLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sessionGroupToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: -4px;
+  padding: 2px 5px 2px 3px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.sessionGroupToggle:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 3.8%, var(--sidebar-bg));
+}
+
+.sessionGroupToggle:focus-visible,
+.sessionGroupAction:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.sessionGroupChevron {
+  flex-shrink: 0;
+  transition: transform 150ms ease;
+}
+
+.sessionGroupChevron[data-open="true"] {
+  transform: rotate(90deg);
+}
+
+.sessionGroupAction {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease, opacity 120ms ease;
+}
+
+.sessionGroupAction:hover:not(:disabled) {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 3.8%, var(--sidebar-bg));
+}
+
+.sessionGroupAction:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .sessionTitle,
@@ -109,6 +334,10 @@
 .sessionRow:focus-within .sessionTitle,
 .sessionRow[data-selected="true"] .sessionTitle {
   color: var(--text);
+}
+
+.sessionRow[data-selected="true"] .sessionTitle {
+  font-weight: 500;
 }
 
 .sessionTime {
@@ -133,9 +362,10 @@
 .treeList { padding: 8px 12px 12px; }
 .treeNode { min-width: 0; }
 .treeRow { display: flex; align-items: center; min-height: 28px; border-radius: 8px; transition: background-color 100ms ease; }
-.treeRow:hover { background: color-mix(in srgb, var(--text) 4%, var(--sidebar-bg)); }
-.treeRow[data-selected="true"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent); background: color-mix(in srgb, var(--text) 7%, var(--sidebar-bg)); }
-.treeRow:active { background: color-mix(in srgb, var(--text) 10%, var(--sidebar-bg)); }
+.treeRow:hover { background: color-mix(in srgb, var(--text) 3.8%, var(--sidebar-bg)); }
+.treeRow[data-selected="true"] { background: var(--bg-panel); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.045), inset 0 0 0 1px var(--border); }
+:global(html.dark) .treeRow[data-selected="true"] { background: var(--bg-selected); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.055), inset 0 0 0 1px rgba(255, 255, 255, 0.085); }
+.treeRow:active { background: color-mix(in srgb, var(--text) 8%, var(--sidebar-bg)); }
 .treeRow:focus-within { outline: none; }
 .treeRow:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 .treeButton { flex: 1; justify-content: flex-start; width: 100%; min-width: 0; height: 28px; gap: 6px; padding: 4px 8px; border-radius: inherit; color: var(--text); font: 400 13px/20px var(--font-ui); text-align: left; user-select: none; cursor: pointer; }
@@ -148,13 +378,13 @@
 .treeContent { height: var(--collapsible-panel-height); overflow: hidden; transition: height 180ms ease, opacity 150ms ease; }
 .treeContent[data-starting-style], .treeContent[data-ending-style] { height: 0; opacity: 0; }
 .treeActions { display: flex; flex-shrink: 0; align-items: center; gap: 4px; padding-right: 8px; }
-.treeAction { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; gap: 4px; height: 20px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-panel); color: var(--text-muted); font-size: 11px; font-weight: 600; text-decoration: none; white-space: nowrap; cursor: pointer; }
+.treeAction { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; gap: 4px; height: 20px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-panel); color: var(--text-muted); font-size: 11px; font-weight: 500; text-decoration: none; white-space: nowrap; cursor: pointer; }
 .treeAction:hover { background: var(--bg-selected); }
 .treeMention { padding-inline: 8px; color: var(--accent); }
 .treeEmpty { display: flex; align-items: center; height: 28px; padding-left: 8px; color: var(--text-muted); font-size: 12px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .treeRow, .treeChevron, .treeContent { transition: none; }
+  .agentTitle, .panelTabIndicator, .treeRow, .treeChevron, .treeContent { transition: none; }
 }
 
 .accountFooter {
