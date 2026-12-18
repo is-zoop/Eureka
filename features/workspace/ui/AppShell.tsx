@@ -180,10 +180,11 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   const navigationHistoryRef = useRef(new NavigationHistory<AppHistoryLocation>(appHistoryKey));
   const restoringHistoryKeyRef = useRef<string | null>(null);
   const replaceHistoryEntryRef = useRef(false);
-  const [projectTrust, setProjectTrust] = useState<ProjectTrustStatus | null>(null);
-  const [projectTrustDialogOpen, setProjectTrustDialogOpen] = useState(false);
+  const [projectTrustResult, setProjectTrustResult] = useState<{ cwd: string; status: ProjectTrustStatus } | null>(null);
+  const [projectTrustDialogCwd, setProjectTrustDialogCwd] = useState<string | null>(null);
   const [projectTrustBusy, setProjectTrustBusy] = useState(false);
   const [projectTrustError, setProjectTrustError] = useState<string | null>(null);
+  const projectTrustControllerRef = useRef<AbortController | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [automationBrowserId, setAutomationBrowserId] = useState<string | null>(null);
   const [automationBrowserOpen, setAutomationBrowserOpen] = useState(false);
@@ -1225,6 +1226,25 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   const titleSource = selectedSession ?? (pendingSessionTitle?.draftKey === newSessionDraftKey ? pendingSessionTitle : null);
   const sessionTitle = titleSource ? getSessionDisplayTitle(titleSource, translate("sidebar.new")) : null;
   const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
+  const projectTrust = projectTrustResult?.cwd === projectTrustCwd ? projectTrustResult.status : null;
+  const projectRestricted = projectTrust?.requiresTrust === true && !projectTrust.trusted;
+  const projectTrustDialogOpen = projectTrustCwd !== null && projectTrustDialogCwd === projectTrustCwd;
+  const openProjectTrustDialog = useCallback(() => {
+    setProjectTrustError(null);
+    setProjectTrustDialogCwd(projectTrustCwd);
+  }, [projectTrustCwd]);
+
+  const showProjectTrustWarning = mainView === "chat" && showChat && projectRestricted;
+  const restrictedModeLabel = translate("trust.resourcesNotLoaded");
+  useLayoutEffect(() => {
+    if (!showProjectTrustWarning) return;
+    const id = notify({
+      type: "warning",
+      message: restrictedModeLabel,
+      action: { label: restrictedModeLabel, onClick: openProjectTrustDialog },
+    });
+    return () => dismiss(id);
+  }, [showProjectTrustWarning, restrictedModeLabel, openProjectTrustDialog]);
 
   useEffect(() => {
     let alive = true;
@@ -1414,29 +1434,34 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   }, []);
 
   useEffect(() => {
-    setProjectTrust(null);
-    setProjectTrustDialogOpen(false);
+    setProjectTrustResult(null);
+    setProjectTrustDialogCwd(null);
+    setProjectTrustBusy(false);
     setProjectTrustError(null);
     if (!projectTrustCwd) return;
 
     const controller = new AbortController();
+    projectTrustControllerRef.current = controller;
     fetch(`/api/project-trust?cwd=${encodeURIComponent(projectTrustCwd)}`, {
       signal: controller.signal,
     })
       .then(async (response) => {
         const data = await response.json() as ProjectTrustStatus & { error?: string };
         if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-        setProjectTrust(data);
+        if (!controller.signal.aborted) setProjectTrustResult({ cwd: projectTrustCwd, status: data });
       })
       .catch((error) => {
-        if (error instanceof DOMException && error.name === "AbortError") return;
-        console.error("Failed to load project trust:", error);
+        if (!controller.signal.aborted) console.error("Failed to load project trust:", error);
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      projectTrustControllerRef.current = null;
+    };
   }, [projectTrustCwd]);
 
   const handleTrustProject = useCallback(async () => {
-    if (!projectTrustCwd || projectTrustBusy) return;
+    const signal = projectTrustControllerRef.current?.signal;
+    if (!projectTrustCwd || !projectTrustDialogOpen || projectTrustBusy || !signal) return;
     setProjectTrustBusy(true);
     setProjectTrustError(null);
     try {
@@ -1444,20 +1469,22 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cwd: projectTrustCwd }),
+        signal,
       });
       const data = await response.json() as ProjectTrustStatus & { error?: string };
+      if (signal.aborted) return;
       if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-      setProjectTrust(data);
-      setProjectTrustDialogOpen(false);
+      setProjectTrustResult({ cwd: projectTrustCwd, status: data });
+      setProjectTrustDialogCwd(null);
       setInstalledCapabilitiesRevision((revision) => revision + 1);
       setModelsRefreshKey((key) => key + 1);
       setSessionKey((key) => key + 1);
     } catch (error) {
-      setProjectTrustError(error instanceof Error ? error.message : String(error));
+      if (!signal.aborted) setProjectTrustError(error instanceof Error ? error.message : String(error));
     } finally {
-      setProjectTrustBusy(false);
+      if (!signal.aborted) setProjectTrustBusy(false);
     }
-  }, [projectTrustBusy, projectTrustCwd]);
+  }, [projectTrustBusy, projectTrustCwd, projectTrustDialogOpen]);
 
   const contentTabs = [
     ...fileTabs,
@@ -1654,11 +1681,6 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
       </svg>
     </button></LabelTooltip>
   );
-
-  const renderProjectTrustWarning = () => {
-    if (!showChat || !projectTrust?.requiresTrust || projectTrust.trusted) return null;
-    return <NotificationNotice type="warning" message={translate("trust.resourcesNotLoaded")} eventKey={`project-trust:${projectTrustCwd}`} action={{ label: translate("trust.resourcesNotLoaded"), onClick: () => { setProjectTrustError(null); setProjectTrustDialogOpen(true); } }} />;
-  };
 
   const renderChatToolbarActions = (mobile: boolean) => {
     if (!mobile && (!showChat || sessionTitle === null)) return null;
@@ -2070,7 +2092,6 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
 
       {/* Center: chat */}
       <div data-notification-boundary="10" className="eureka-main-column" style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, background: "var(--chat-bg)" }}>
-        {mainView === "chat" && renderProjectTrustWarning()}
         {mainView === "chat" && sessionTitle !== null && (
         <div ref={topBarRef} style={{ flexShrink: 0, background: "var(--chat-bg)" }}>
         <div style={{ display: "flex", alignItems: "center", position: "relative", background: "var(--chat-bg)", borderBottom: "1px solid var(--border)", height: `calc(${isMobile ? 48 : 38}px + env(safe-area-inset-top))`, paddingTop: "env(safe-area-inset-top)" }}>
@@ -2203,8 +2224,8 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
               )}
               {activeTopPanel === "system" && (
                 <div className="eureka-top-panel-card">
-                  {projectTrust?.requiresTrust && !projectTrust.trusted && (
-                    <button type="button" onClick={() => { setProjectTrustError(null); setProjectTrustDialogOpen(true); }} className="m-3 rounded-[var(--radius-control)] border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text)] transition-colors hover:bg-[var(--bg-hover)]">
+                  {projectRestricted && (
+                    <button type="button" onClick={openProjectTrustDialog} className="m-3 rounded-[var(--radius-control)] border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text)] transition-colors hover:bg-[var(--bg-hover)]">
                       {translate("trust.dialogTitle")}
                     </button>
                   )}
@@ -2362,7 +2383,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
                 sessionId={selectedSession?.id ?? null}
                 onInstalledChange={refreshInstalledCapabilities}
                 onReloaded={() => { refreshInstalledCapabilities(); setSessionKey((key) => key + 1); }}
-                onTrustProject={() => { setProjectTrustError(null); setProjectTrustDialogOpen(true); }}
+                onTrustProject={openProjectTrustDialog}
                 onShowSidebar={!sidebarOpen ? handleSidebarToggle : undefined}
                 onOpenExtensionDetails={handleOpenExtensionDetails}
                 onCloseExtensionDetails={() => setExtensionPanelOpen(false)}
@@ -2561,7 +2582,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
         busy={projectTrustBusy}
         error={projectTrustError}
         onCancel={() => {
-          if (!projectTrustBusy) setProjectTrustDialogOpen(false);
+          if (!projectTrustBusy) setProjectTrustDialogCwd(null);
         }}
         onConfirm={() => void handleTrustProject()}
       />
