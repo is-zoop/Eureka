@@ -7,7 +7,7 @@ const runningEventsSource = await readFile(new URL("./running/events/route.ts", 
 const agentEventStreamSource = await readFile(new URL("../../../server/agent/agent-event-stream.ts", import.meta.url), "utf8");
 
 test("agent SSE starts sessions asynchronously and disables response buffering", () => {
-  assert.match(agentEventsSource, /createAgentEventStream\(req, id, sessionPromise\)/);
+  assert.match(agentEventsSource, /createAgentEventStream\(req, id, sessionPromise\.then\(/);
   assert.match(agentEventsSource, /sessionPromise = startRpcSession\([\s\S]*?\.then\(\(result\) => result\.session\)/);
   assert.doesNotMatch(agentEventsSource, /await startRpcSession\(/);
   assert.match(agentEventsSource, /if \(req\.signal\.aborted\) return new Response\(null, \{ status: 204 \}\)/);

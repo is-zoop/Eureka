@@ -1,6 +1,6 @@
-import type { OrganizationCapabilityRef } from "@/features/extensions/shared/organization-capability";
-import { commandTools, type CommandEnvironment } from "@/features/settings/shared/command-environment";
-import { getToolNamesForPreset, TOOL_PRESET_VALUES, type ToolPreset } from "@/features/chat/shared/tool-presets";
+import { getToolNamesForPreset, TOOL_PRESET_VALUES, type ToolPreset } from "../../chat/shared/tool-presets";
+import type { OrganizationCapabilityRef } from "../../extensions/shared/organization-capability";
+import { commandTools, type CommandEnvironment } from "../../settings/shared/command-environment";
 
 export type SubagentCapabilityKind = "plugin" | "skill" | "script" | "mcp";
 export type ScriptRuntime = "node" | "python" | "powershell" | "bash";

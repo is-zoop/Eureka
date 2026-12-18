@@ -28,7 +28,7 @@ test("recordings open as their own tabs in the right file panel", () => {
   assert.match(fileViewer, /recordingFileUrl\(recording\)/);
   assert.match(fileViewer, /JSON\.stringify\(JSON\.parse\(json\), null, 2\), language: "json"/);
   assert.doesNotMatch(fileViewer, /chat\.recordingDownload/);
-  assert.match(source, /const homeNativeBrowser = mainView === "chat" && automationBrowserOpen &&/);
+  assert.match(source, /const homeNativeBrowser = automationBrowserOpen && \(\s*mainView === "chat"\s*\? \(chatNativeBrowser/);
 });
 
 test("the active viewer restores tab state and saves it with a revision", () => {
