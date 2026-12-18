@@ -1,5 +1,6 @@
 "use client";
 
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 import { LabelTooltip } from "@/features/workspace/ui/LabelTooltip";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { CheckIcon, ChevronDownIcon, GitBranchIcon, LoaderCircleIcon, XIcon } from "lucide-react";
@@ -78,7 +79,7 @@ export function GitPanel({ cwd, refreshKey, onChanged, onOpenFile }: Props) {
   useEffect(() => {
     mountedRef.current = true;
     setShowHistory(false);
-    try { setMessage(localStorage.getItem(draftKey) || ""); } catch { /* Storage is optional. */ }
+    try { setMessage(browserPreferenceStorage.getItem(draftKey) || ""); } catch { /* Storage is optional. */ }
     return () => { mountedRef.current = false; };
   }, [draftKey]);
 
@@ -100,8 +101,8 @@ export function GitPanel({ cwd, refreshKey, onChanged, onOpenFile }: Props) {
   const saveMessage = (value: string) => {
     setMessage(value);
     try {
-      if (value) localStorage.setItem(draftKey, value);
-      else localStorage.removeItem(draftKey);
+      if (value) browserPreferenceStorage.setItem(draftKey, value);
+      else browserPreferenceStorage.removeItem(draftKey);
     } catch { /* Storage is optional. */ }
   };
 
@@ -129,7 +130,7 @@ export function GitPanel({ cwd, refreshKey, onChanged, onOpenFile }: Props) {
       if (action === "commit") {
         committed = true;
         // Also clear the saved draft if the user switched panels while Git was running.
-        try { localStorage.removeItem(draftKey); } catch { /* Storage is optional. */ }
+        try { browserPreferenceStorage.removeItem(draftKey); } catch { /* Storage is optional. */ }
       }
       if (mountedRef.current) {
         if (action === "commit") {

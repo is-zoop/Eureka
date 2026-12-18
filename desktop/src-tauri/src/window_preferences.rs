@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
+use crate::desktop_pet_preferences::PetPreferences;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WindowPreferences {
@@ -8,6 +10,8 @@ pub struct WindowPreferences {
     pub height: f64,
     pub maximized: bool,
     pub theme: String,
+    pub pet_visible: bool,
+    pub pet: PetPreferences,
 }
 
 impl Default for WindowPreferences {
@@ -17,6 +21,8 @@ impl Default for WindowPreferences {
             height: 960.0,
             maximized: false,
             theme: "auto".into(),
+            pet_visible: false,
+            pet: PetPreferences::default(),
         }
     }
 }
@@ -41,6 +47,7 @@ impl WindowPreferences {
         if !matches!(self.theme.as_str(), "auto" | "light" | "dark") {
             self.theme = "auto".into();
         }
+        self.pet.validate_saved();
         self
     }
 
@@ -107,5 +114,31 @@ mod tests {
         assert_eq!((restored.width, restored.height), (1200.0, 800.0));
         assert!(restored.maximized);
         assert_eq!(restored.theme, "auto");
+        assert!(!restored.pet_visible);
+        let enabled = WindowPreferences {
+            pet_visible: true,
+            ..restored
+        };
+        let reopened: WindowPreferences =
+            serde_json::from_slice(&serde_json::to_vec(&enabled).unwrap()).unwrap();
+        assert!(reopened.pet_visible);
+    }
+
+    #[test]
+    fn restores_the_selected_pet_skin_from_the_saved_window_state() {
+        use crate::desktop_pet_preferences::{PetChange, SkinChoice};
+
+        let saved_path =
+            std::env::temp_dir().join(format!("eureka-window-{}.json", uuid::Uuid::new_v4()));
+        let mut preferences = WindowPreferences::default();
+        preferences
+            .pet
+            .apply(PetChange::Skin(SkinChoice::Tuxedo), false)
+            .unwrap();
+        preferences.write(&saved_path).unwrap();
+        let restarted = WindowPreferences::read(&saved_path);
+        fs::remove_file(saved_path).unwrap();
+
+        assert_eq!(restarted.pet.skin, SkinChoice::Tuxedo);
     }
 }

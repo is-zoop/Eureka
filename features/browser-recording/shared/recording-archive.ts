@@ -27,12 +27,47 @@ export type RecordedExchange = {
 };
 
 export type RecordingBrowserTask =
+  | { browserAction: "visual"; browserId: string; args: import("../../workspace/shared/browser-visual").VisualAction }
+  | { browserAction: "read"; browserId: string }
+  | { browserAction: "open"; browserId: string; page: string }
+  | { browserAction: "cookies"; browserId: string; page: string }
+  | { browserAction: "login_saved"; browserId: string; page?: string; username?: string; submit?: boolean }
   | { browserAction: "start"; browserId: string; page: string; ticket: string; payload: string }
   | { browserAction: "finish"; browserId: string; page: string }
   | { browserAction: "page"; browserId: string; page: string; steps: RecordedStep[]; inputs: ReplayInput[]; capture?: { ticket: string; payload: string } }
   | { browserAction: "login"; browserId: string; page: string };
 
 export type RecordingBrowserTaskResult = { ok: true; stepCount?: number } | { error: string };
+export type BrowserCookiesTaskResult =
+  | { ok: true; url: string; cookies: Record<string, string>; cookieHeader: string; count: number }
+  | { error: string };
+export type BrowserLoginStatus = "logged_in" | "verification_required" | "pending_verification" | "login_failed" | "filled_only";
+
+export type BrowserLoginTaskResult =
+  | {
+    ok: true;
+    status: "filled";
+    loginStatus: BrowserLoginStatus;
+    filled: true;
+    filledUsername: boolean;
+    submitted: boolean;
+    navigated: boolean;
+    username: string;
+    domain: string;
+    url: string;
+    frameUrl?: string;
+    verificationHint?: string;
+    loginError?: string;
+  }
+  | {
+    ok?: false;
+    status?: "not_found" | "multiple_accounts" | "no_login_form";
+    domain?: string;
+    username?: string;
+    usernames?: string[];
+    url?: string;
+    error: string;
+  };
 
 export type ArchiveValue = string | number | boolean | null | ArchiveValue[] | { [key: string]: ArchiveValue };
 export type ArchivePath = (string | number)[];

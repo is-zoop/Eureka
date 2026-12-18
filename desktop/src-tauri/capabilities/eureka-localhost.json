@@ -1,11 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "eureka-localhost",
-  "description": "Allow the bundled Eureka localhost frontend to synchronize the native window theme.",
+  "description": "Eureka content permissions, applied to the verified service origin at startup.",
   "webviews": ["eureka-content"],
-  "remote": {
-    "urls": ["http://127.0.0.1:8080/*"]
-  },
   "permissions": [
     "allow-desktop-updater",
     "allow-desktop-remote-access",
@@ -13,6 +10,8 @@
     "allow-set-desktop-theme",
     "allow-set-desktop-navigation-state",
     "allow-desktop-menu-content",
+    "allow-desktop-pet-visibility",
+    "allow-desktop-pet-activity",
     "allow-desktop-completion-content",
     "allow-desktop-clipboard-files",
     "allow-desktop-select-attachments",

@@ -1,5 +1,5 @@
 .systemFonts {
   --font-ui-latin: "Segoe UI", "Inter";
-  --font-ui-sc: "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC";
-  --font-jetbrains-mono: Consolas, "Cascadia Mono", monospace;
+  --font-ui-sc: "Noto Sans SC";
+  --font-jetbrains-mono: Consolas, "Cascadia Mono";
 }

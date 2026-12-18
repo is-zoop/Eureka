@@ -33,7 +33,7 @@ worktree 切换器决定 Eureka 接下来使用哪个 checkout。
 Eureka 会把 checkout 放在：
 
 ```text
-<repo>-worktrees/<branch>
+<repo>-worktrees/<sanitized-branch>
 ```
 
 例如 main checkout 是：
@@ -71,6 +71,8 @@ Eureka 按 project root 分组会话，所以 main checkout 和 linked worktree 
 - 在某个 worktree 创建的会话，会继续使用那个 worktree path。
 - 在 main checkout 创建的会话，会继续使用 main checkout。
 - 如果某个 worktree 已被删除，它的历史会话仍会显示在项目下，方便你找回上下文。
+
+分支名中的斜杠保留在 Git 中，创建目录时才转换为适合文件系统的名称。Windows 下的路径比较、服务端选中状态和文件授权规则见[路径与文件访问](worktrees.md#path-identity-and-file-access)。
 
 ## 常见问题
 

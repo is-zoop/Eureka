@@ -11,6 +11,7 @@ import { pluginStorageRoot, readHazeRegistry } from "@/server/extensions/haze-re
 import { annotateSkillsWithInstallInfo } from "@/server/extensions/skill-lock";
 import { loadGlobalModels } from "@/server/models/available-models";
 import { matchesSubagentModel, type SubagentDefinition, type SubagentInput, type SubagentSkillOption, type SubagentSkillOrigin } from "../shared/subagent";
+import { subagentToolPermissions } from "../shared/subagent-capabilities";
 
 export async function discoverSubagentSkills(agentDir: string) {
   const settingsManager = SettingsManager.create(agentDir, agentDir, { projectTrusted: false });
@@ -111,6 +112,7 @@ export async function saveSubagent(agentDir: string, input: SubagentInput, previ
     ? await (await import("./subagent-capability-service")).validateSubagentCapabilities(agentDir, { capabilities, skills }, previous)
     : capabilities ?? previous?.capabilities;
   return writeSubagent(agentDir, { ...fields, model, skills, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+    ...(!previous && !fields.toolPermissions ? { toolPermissions: subagentToolPermissions() } : {}),
     ...(connectorIds !== undefined || !previous ? { connectorIds: connectorIds ?? [] } : {}),
     ...(approved ? { capabilities: approved } : {}) }, previous, avatar);
 }

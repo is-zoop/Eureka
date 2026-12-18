@@ -1,4 +1,5 @@
 "use client";
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 import { AutomationSchedules } from "./AutomationSchedules";
 import { AutomationBusinessAi } from "./AutomationBusinessAi";
 import { useI18n } from "@/hooks/useI18n";
@@ -49,7 +50,11 @@ interface ApplicationProps { detail: AutomationAppDetail; index: AutomationAppIn
 export const AutomationApplication = forwardRef<AutomationApplicationHandle, ApplicationProps>(function AutomationApplication(props, ref) {
   const options = appActions(props.detail);
   const preferenceKey=`eureka:app-function:${props.index.ownerKey}:${props.detail.install.id}`;
-  const [selected, setSelected] = useState(()=>{if(props.providedActionId)return props.providedActionId;try{return sessionStorage.getItem(preferenceKey)??options[0]?.id??"";}catch{return options[0]?.id??"";}});
+  const [selected, setSelected] = useState(() => {
+    if (props.providedActionId) return props.providedActionId;
+    try { return browserPreferenceStorage.getItem(preferenceKey) ?? sessionStorage.getItem(preferenceKey) ?? options[0]?.id ?? ""; }
+    catch { return options[0]?.id ?? ""; }
+  });
   useEffect(() => {
     if (props.providedActionId && options.some(action => action.id === props.providedActionId)) setSelected(props.providedActionId);
   }, [props.providedActionId, props.providedRunId]);
@@ -60,7 +65,10 @@ export const AutomationApplication = forwardRef<AutomationApplicationHandle, App
   const id = options.some(action => action.id === selected) ? selected : options[0].id;
   const detail = appActionDetail(props.detail, id);
   const providedRunId = props.providedRunIds?.[id] ?? ((!props.providedActionId || props.providedActionId === id) ? props.providedRunId : undefined);
-  return <AutomationActionApplication {...props} ref={ref} key={`${props.detail.install.id}:${id}:${props.detail.install.revision}`} detail={detail} providedRunId={providedRunId} actionOptions={options} onActionSelect={value=>{setSelected(value);try{sessionStorage.setItem(preferenceKey,value);}catch{}}} />;
+  return <AutomationActionApplication {...props} ref={ref} key={`${props.detail.install.id}:${id}:${props.detail.install.revision}`} detail={detail} providedRunId={providedRunId} actionOptions={options} onActionSelect={value => {
+    setSelected(value);
+    try { browserPreferenceStorage.setItem(preferenceKey, value); } catch { /* The action remains selected on this page. */ }
+  }} />;
 });
 const AutomationActionApplication = forwardRef<AutomationApplicationHandle, ApplicationProps & {actionOptions:{id:string;label:string;description?:string}[];onActionSelect:(id:string)=>void}>(function AutomationActionApplication({ detail, index, active,taskId,authoringPreview=false,providedRunId,onRunningChange,onRunChange,actionOptions,onActionSelect }, ref) {
   const { t, locale } = useI18n();
@@ -96,7 +104,7 @@ const AutomationActionApplication = forwardRef<AutomationApplicationHandle, Appl
   const formLayout=formPreferences.layout??detail.ui.layout;
   const orderedFields=appFormFields(detail.ui,formLayout);
   function updateFormPreferences(next:AppFormPreferences){
-    try{localStorage.setItem(formKey,JSON.stringify(next));setFormPreferences(next);}catch{setError(t("automationUi.formPreferenceFailed"));}
+    try{browserPreferenceStorage.setItem(formKey,JSON.stringify(next));setFormPreferences(next);}catch{setError(t("automationUi.formPreferenceFailed"));}
   }
   function updateLayout(patch:Partial<NonNullable<typeof formLayout>>){
     const columns=patch.columns??formLayout?.columns??2;
@@ -142,7 +150,7 @@ const AutomationActionApplication = forwardRef<AutomationApplicationHandle, Appl
       const configuration = configurationResult.value, runs = runsResult.value;
       const preferences:AppFormPreferences={};
       try{
-        const raw=JSON.parse(localStorage.getItem(formKey)??"{}");
+        const raw=JSON.parse(browserPreferenceStorage.getItem(formKey)??"{}");
         if(raw.layout){
           const ids=detail.ui.fields.map(field=>field.id);
           const layout={...raw.layout,order:Array.isArray(raw.layout.order)?raw.layout.order.filter((id:string)=>ids.includes(id)):undefined,spans:Object.fromEntries(Object.entries(raw.layout.spans??{}).filter(([id])=>ids.includes(id)))};

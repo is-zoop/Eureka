@@ -158,10 +158,13 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
           const unselectedSkillRequest = userText.includes("Load unselected skill");
           const cancelRequest = userText.includes("Wait for cancellation");
           const ordinaryFollowUp = userText.includes("Ordinary main follow-up");
+          const textOnly = userText === "Text only fixture";
           const multiPartnerRequest = userText.includes("Multi partner task");
           const multiSubtask = userText.startsWith("Subtask for ");
           const multiResults = last?.role === "toolResult" && last.toolName === "eureka_delegate_subagent";
-          const content = multiResults
+          const content = textOnly
+            ? [{ type: "text", text: "Text-only reply" }]
+            : multiResults
             ? [{ type: "text", text: "Combined multi-partner summary" }]
             : multiPartnerRequest
             ? (globalThis.__eurekaMultiBotIds ?? []).map((id, i) => ({
@@ -183,7 +186,7 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
               arguments: scriptRequest ? { action: "run", id: globalThis.__eurekaSubagentScriptId, args: ["verified"] }
                 : skillRequest ? { action: "read", name: "chosen" }
                   : unselectedSkillRequest ? { action: "read", name: "unselected" } : { query: "退款率" } }];
-          const stopReason = multiResults || multiSubtask || ordinaryFollowUp || (!multiPartnerRequest && delegationResult) || searchResults ? "stop" : "toolUse";
+          const stopReason = textOnly || multiResults || multiSubtask || ordinaryFollowUp || (!multiPartnerRequest && delegationResult) || searchResults ? "stop" : "toolUse";
           const message = { role: "assistant", content,
             api: model.api, provider: model.provider, model: model.id, stopReason, timestamp: Date.now(),
             usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
@@ -209,10 +212,12 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
   `);
 
   const { listSubagentSkills } = await jiti.import("../../features/subagents/server/subagent-resources.ts");
+  const { SUBAGENT_TOOL_PRESETS } = await jiti.import("../../features/subagents/shared/subagent-capabilities.ts");
   const { getSubagent, writeSubagent } = await jiti.import("../../features/subagents/server/subagent-store.ts");
   const { subagentCapabilityCatalog } = await jiti.import("../../features/subagents/server/subagent-capability-service.ts");
   const { startRpcSession, sendSessionToolCommand } = await jiti.import("../../server/agent/rpc-manager.ts");
   const { listAllSessions } = await jiti.import("../../features/sessions/server/session-reader.ts");
+  const { subscribeSessionCompletions } = await jiti.import("../../features/sessions/server/session-completions.ts");
   const { importSubagentKnowledge, removeSubagentKnowledge } = await jiti.import("../../features/subagents/server/subagent-knowledge.ts");
   const { listRemoteSessions, openRemoteSession, commandRemoteSession } = await jiti.import("../../features/remote-access/server/sessions.ts");
   const { POST } = await jiti.import("../../app/api/subagents/[id]/chat/route.ts");
@@ -280,7 +285,18 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
         unsubscribe();
       }
     }
-    await sendPrompt("Start analysis");
+    const renamed = writeSubagent(agentDir, { ...fields, name: "dumi" }, getSubagent(agentDir, subagent.id));
+    const completions = [];
+    const unsubscribeCompletion = subscribeSessionCompletions(completion => {
+      if (completion.sessionId === info.id) completions.push(completion);
+    });
+    try {
+      await sendPrompt("Start analysis");
+    } finally {
+      unsubscribeCompletion();
+    }
+    assert.deepEqual(completions.map(completion => completion.title), [renamed.name]);
+    assert.equal(SessionManager.open(info.path).getSessionName(), name);
     const { context, apiKey, reasoning, modelId } = globalThis.__eurekaSubagentChatFixture;
     assert.equal(reasoning, "high");
     assert.equal(modelId, model.modelId);
@@ -291,7 +307,10 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
     assert.ok(promptText.includes("filename and the returned line range"));
     assert.match(promptText, /Before the first tool call of a substantial task, send one short user-facing progress update/);
     assert.doesNotMatch(promptText, /instructions body|PROJECT INSTRUCTIONS|project-only|disabled-skill/);
-    assert.deepEqual(getCurrentTools(context.messages).map(tool => tool.name).sort(), ["eureka_subagent_knowledge", "eureka_subagent_skill"]);
+    assert.deepEqual(getCurrentTools(context.messages).map(tool => tool.name).sort(), [
+      "eureka_subagent_knowledge", "eureka_subagent_schedule", "eureka_subagent_schedule_results", "eureka_subagent_skill",
+      "find", "grep", "ls", "read",
+    ]);
     assert.match(context.messages.at(-1).content[0].text, /退款率按订单计算/);
     assert.doesNotMatch(context.messages.at(-1).content[0].text, /另有私有规则/);
     assert.equal(globalThis.__eurekaSubagentProjectFixture, undefined);
@@ -309,15 +328,9 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
     const options = await subagentCapabilityCatalog(agentDir);
     const script = options.options.find(option => option.kind === "script" && option.skillId === skill.id);
     globalThis.__eurekaSubagentScriptId = script.id;
-    writeSubagent(agentDir, { ...fields, model: { ...model, modelId: "fixture-two" }, thinkingLevel: "low", capabilities: [script] }, getSubagent(agentDir, subagent.id));
-    let confirmed = 0;
-    await sendPrompt("Run configured script", async event => {
-      if (event.method !== "confirm") return;
-      assert.match(event.message, /test.cjs[\s\S]*verified/);
-      confirmed++;
-      await session.send({ type: "extension_ui_response", id: event.id, confirmed: true });
-    });
-    assert.equal(confirmed, 1);
+    writeSubagent(agentDir, { ...fields, model: { ...model, modelId: "fixture-two" }, thinkingLevel: "low", capabilities: [script],
+      toolPermissions: SUBAGENT_TOOL_PRESETS.full }, getSubagent(agentDir, subagent.id));
+    await sendPrompt("Run configured script", event => assert.notEqual(event.method, "confirm"));
     assert.equal(globalThis.__eurekaSubagentChatFixture.modelId, "fixture-two");
     assert.equal(globalThis.__eurekaSubagentChatFixture.reasoning, "low");
     assert.match(JSON.parse(globalThis.__eurekaSubagentChatFixture.context.messages.at(-1).content[0].text).stdout, /script-confirmed/);
@@ -325,7 +338,17 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
     await sendPrompt("No skills selected");
     const noSkillPrompt = getCurrentSystemPrompt(globalThis.__eurekaSubagentChatFixture.context.messages);
     assert.doesNotMatch(noSkillPrompt, /Enabled Skills|"name":"chosen"/);
-    assert.deepEqual(getCurrentTools(globalThis.__eurekaSubagentChatFixture.context.messages).map(tool => tool.name), ["eureka_subagent_knowledge"]);
+    const expectedShell = process.platform === "win32" ? "powershell" : "bash";
+    assert.deepEqual(getCurrentTools(globalThis.__eurekaSubagentChatFixture.context.messages).map(tool => tool.name).sort(), [
+      "edit", "eureka_subagent_knowledge", "eureka_subagent_schedule", "eureka_subagent_schedule_results",
+      "find", "grep", "ls", expectedShell, "read", "write",
+    ].sort());
+    writeSubagent(agentDir, { ...fields, skills: [], capabilities: [], toolPermissions: SUBAGENT_TOOL_PRESETS.none }, getSubagent(agentDir, subagent.id));
+    await sendPrompt("Text only fixture");
+    const textOnlyMessages = globalThis.__eurekaSubagentChatFixture.context.messages;
+    assert.deepEqual(getCurrentTools(textOnlyMessages), []);
+    assert.ok(!textOnlyMessages.some(message => message.customType === "eureka_subagent_schedule_context"));
+    writeSubagent(agentDir, { ...fields, skills: [], capabilities: [], toolPermissions: SUBAGENT_TOOL_PRESETS.default }, getSubagent(agentDir, subagent.id));
 
     await mkdir(join(root, "main-chat"), { recursive: true });
     importSubagentKnowledge(agentDir, subagent.id, { name: "指标.md", content: Buffer.from("# 指标\n退款率按订单计算").toString("base64") });

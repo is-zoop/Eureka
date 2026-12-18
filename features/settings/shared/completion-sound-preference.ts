@@ -1,3 +1,4 @@
+import { browserPreferenceStorage } from "../client/browser-preference-storage";
 // Keep the existing key so moving the control preserves the user's choice.
 const KEY = "pi-sound-enabled";
 const EVENT = "eureka-completion-sound-changed";
@@ -5,7 +6,7 @@ const EVENT = "eureka-completion-sound-changed";
 export function getCompletionSoundPreference(): boolean {
   try {
     if (typeof window === "undefined") return true;
-    const stored = window.localStorage.getItem(KEY);
+    const stored = browserPreferenceStorage.getItem(KEY);
     return stored === null || stored === "true";
   } catch {
     return true;
@@ -15,7 +16,7 @@ export function getCompletionSoundPreference(): boolean {
 export function setCompletionSoundPreference(enabled: boolean): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(KEY, String(enabled));
+    browserPreferenceStorage.setItem(KEY, String(enabled));
     window.dispatchEvent(new Event(EVENT));
   } catch {
     // Storage may be unavailable in restricted browser contexts.

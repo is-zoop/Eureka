@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTheme } from "@/features/workspace/client/useTheme";
+import { getPageThemePreference } from "@/features/settings/shared/theme-preference";
 import { NAVIGATION_STATE_EVENT, type NavigationAvailability } from "@/features/workspace/shared/navigation-history";
 
 function isTauriDesktop(): boolean {
@@ -65,7 +66,7 @@ export function DesktopNativeBridge() {
     if (!isTauriDesktop()) return;
     // Pass the preference so the native host and its local caption can
     // follow future Windows theme changes when set to auto.
-    void invoke("set_desktop_theme", { preference })
+    void invoke("set_desktop_theme", { preference: getPageThemePreference() })
       .catch((error) => {
         console.error("Failed to synchronize Eureka native titlebar theme:", error);
       });

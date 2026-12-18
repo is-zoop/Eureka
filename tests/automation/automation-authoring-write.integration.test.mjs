@@ -312,6 +312,25 @@ test("save then edit then save increments the version and retains immutable hist
 });
 
 
+test("visual exploration is task-bound and asks before input",async()=>{
+  const f=await fixture();
+  const run = (args,approved) => tools.get("eureka_app_visual").execute("visual",args,undefined,()=>{},{
+    sessionManager:f.manager,ui:{confirm:async()=>approved},
+  });
+  await assert.rejects(run({action:"observe"}),/连接/);
+  const actions=[];
+  f.access.actor.browser={options:{taskId:f.task.id},close(){},authorVisual:async args=>{
+    actions.push(args.action);
+    if(args.action==="click")return {dispatched:true};
+    return {id:"test",title:"test",url:"https://example.test/",text:"",capturedAt:1,
+      elements:[],limitations:[],viewport:{width:500,height:300,scrollX:0,scrollY:0}};
+  }};
+  const click=async()=>({action:"click",x:50,y:20,snapshot:JSON.parse((await run({action:"observe"})).content[0].text).snapshot});
+  await assert.rejects(run(await click(),false),/未确认/);
+  await run(await click(),true);
+  assert.deepEqual(actions,["observe","observe","click"]);
+});
+
 test("large read-only exploration is stored privately, paged, deduplicated and task-scoped",async()=>{
   const f=await fixture(),rows=Array.from({length:100},(_,i)=>({id:String(i),payload:"业务数据".repeat(1000)}));
   f.access.actor.browser={options:{detail:{manifest:{automation:{browser:{sites:[{operations:[]}]}}}}},call:async()=>({rows}),close(){}};

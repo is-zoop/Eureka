@@ -15,7 +15,7 @@ export function CommandEnvironmentSettings() {
     return () => abort.abort();
   }, []);
   return <SettingsRow label={t("settings.commandEnvironment")} description={t(error ? "settings.commandEnvironmentError" : "settings.commandEnvironmentHint")}>
-    <SettingsSelect label={t("settings.commandEnvironment")} value={view?.environment ?? "bash"} disabled={!view || busy} options={[{ value: "bash", label: "Bash" }, ...(view?.powershellAvailable ? [{ value: "powershell", label: "PowerShell" }] : [])]} onValueChange={async value => {
+    <SettingsSelect label={t("settings.commandEnvironment")} value={view?.environment ?? "—"} disabled={!view || busy} options={[...(view?.powershellAvailable ? [{ value: "powershell", label: "PowerShell" }] : []), { value: "bash", label: "Bash" }]} onValueChange={async value => {
       if (busy) return; setBusy(true); setError(false);
       try { const response = await fetch("/api/settings/command-environment", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ environment: value }), signal: AbortSignal.timeout(15000) }); if (!response.ok) throw new Error(); setView(await response.json()); }
       catch { setError(true); } finally { setBusy(false); }

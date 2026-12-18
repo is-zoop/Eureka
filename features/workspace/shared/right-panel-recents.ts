@@ -1,3 +1,4 @@
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 export type RecentPage = { url: string; title: string };
 export type RecentFile = { path: string; label: string };
 type Recents = { pages: RecentPage[]; files: RecentFile[] };
@@ -41,7 +42,7 @@ export function recentsKey(cwd: string | null, identity: string | null): string 
 export function readRightPanelRecents(key: string | null): Recents {
   if (!key) return EMPTY;
   try {
-    const value = JSON.parse(localStorage.getItem(key) ?? "null");
+    const value = JSON.parse(browserPreferenceStorage.getItem(key) ?? "null");
     const pages = Array.isArray(value?.pages) ? value.pages.slice(0, RECENT_PAGE_LIMIT).flatMap((item: Partial<RecentPage> | null) => {
       if (typeof item?.url !== "string" || typeof item.title !== "string") return [];
       return recentPage(item.url, item.title) ?? [];
@@ -56,7 +57,7 @@ export function readRightPanelRecents(key: string | null): Recents {
 
 function updateRecents(key: string | null, update: (recents: Recents) => Recents) {
   if (!key) return;
-  try { localStorage.setItem(key, JSON.stringify(update(readRightPanelRecents(key)))); } catch { /* Storage may be unavailable. */ }
+  try { browserPreferenceStorage.setItem(key, JSON.stringify(update(readRightPanelRecents(key)))); } catch { /* Storage may be unavailable. */ }
 }
 
 export function rememberPage(key: string | null, page: RecentPage) {

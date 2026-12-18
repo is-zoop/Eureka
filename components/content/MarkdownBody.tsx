@@ -1,10 +1,10 @@
 "use client";
 
-import { createContext, memo, useContext, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { createContext, isValidElement, memo, useContext, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
 import type { Root, RootContent } from "hast";
 import { resolveLocalFileHref } from "@/features/files/shared/file-links";
-import { encodeFilePathForApi } from "@/features/files/shared/file-paths";
+import { encodeFilePathForApi, getFileName } from "@/features/files/shared/file-paths";
 import { markdownRehypePlugins, markdownRemarkPlugins, markdownSafeRehypePlugins, normalizeDisplayMath, remarkDeferIncompleteTable } from "@/components/content/markdown";
 import { MermaidBlock, CodeBlock } from "./MermaidBlock";
 import { rehypeStreamReveal, streamRevealParts } from "@/features/chat/shared/stream-reveal";
@@ -12,6 +12,9 @@ import { useTextReveal } from "@/features/chat/client/useTextReveal";
 import { saveFileAs } from "@/features/files/shared/save-file";
 import { notify } from "@/features/workspace/shared/notification-store";
 import { FileContextMenu } from "@/features/files/ui/FileContextMenu";
+import { FolderIcon, getFileIcon } from "@/features/files/ui/FileIcons";
+import { InlineUrlChip } from "./InlineUrlChip";
+import { isBareHttpUrlLink } from "./url-chip";
 
 interface MarkdownBodyProps {
   children: string;
@@ -30,6 +33,10 @@ interface MarkdownBodyProps {
 
 const InsideMarkdownLink = createContext(false);
 const LOCAL_FILE_MARKER = "#eureka-local-file=";
+const INLINE_FILE_EXTENSIONS =
+  "cjs|cpp|css|csv|docx?|gif|hpp|html?|java|jpe?g|jsonl?|jsx?|kt|md|mjs|pdf|png|pptx?|py|rs|scss|sh|sql|svelte|svg|swift|toml|tsv|tsx?|txt|vue|webp|xlsx?|xml|ya?ml|zip";
+const INLINE_FILE_NAME_RE = new RegExp(`^[\\w-][\\w .-]*\\.(?:${INLINE_FILE_EXTENSIONS})(?::\\d+(?::\\d+)?)?$`, "i");
+const FILE_LINK_ICON_SIZE = "1.05em";
 const streamingTableRemarkPlugins: Options["remarkPlugins"] = [
   ...(markdownRemarkPlugins ?? []), remarkDeferIncompleteTable,
 ];
@@ -50,17 +57,67 @@ function preserveLocalFileLinks(cwd?: string) {
   };
 }
 
+function hasImageDescendant(node: RootContent | undefined): boolean {
+  if (!node || node.type !== "element") return false;
+  if (node.tagName === "img" || node.tagName === "picture") return true;
+  return node.children.some(hasImageDescendant);
+}
+
+function isDirectoryHref(href: string | undefined, markedPath: string | undefined): boolean {
+  const raw = markedPath ? (() => {
+    try {
+      return decodeURIComponent(markedPath);
+    } catch {
+      return markedPath;
+    }
+  })() : (href ?? "");
+  const clean = raw.split("#", 1)[0].split("?", 1)[0].trim();
+  return /[\\/]$/.test(clean);
+}
+
+function renderFileLinkContent(icon: ReactNode, label: ReactNode): ReactNode {
+  return (
+    <>
+      <span aria-hidden="true" className="markdown-file-link-icon">{icon}</span>
+      {"\u2060"}
+      <span className="markdown-file-link-label">{label}</span>
+    </>
+  );
+}
+
 function InlineFilePath({ path, sessionId, onOpen, children }: { path: string; sessionId?: string; onOpen: () => void; children: ReactNode }) {
   if (useContext(InsideMarkdownLink)) return children;
-  return <FileContextMenu target={{ path, sessionId }} onPreview={onOpen}>
-    <button type="button" className="inline cursor-pointer border-0 bg-transparent p-0 text-[inherit] underline decoration-dotted" onClick={onOpen}>{children}</button>
-  </FileContextMenu>;
+  return (
+    <FileContextMenu target={{ path, sessionId }} onPreview={onOpen}>
+      <button type="button" className="markdown-file-link" title={path} onClick={onOpen}>
+        {renderFileLinkContent(getFileIcon(getFileName(path), FILE_LINK_ICON_SIZE), children)}
+      </button>
+    </FileContextMenu>
+  );
 }
 
 function StreamTextBatch({ children, bornAt, delay, as: Tag = "span" }: { children: ReactNode; bornAt: number; delay: number; as?: "span" | "tr" }) {
   // Keep an existing animation's clock stable; remounts catch up instead of replaying.
   const [initialDelay] = useState(() => delay - Math.max(0, Date.now() - bornAt));
   return <Tag className="stream-reveal-batch" style={{ animationDelay: `${initialDelay}ms` }}>{children}</Tag>;
+}
+
+function extractPlainLinkText(node: ReactNode): string | null {
+  if (typeof node === "string") return node;
+  if (typeof node === "number") return String(node);
+  if (Array.isArray(node)) {
+    let text = "";
+    for (const child of node) {
+      const part = extractPlainLinkText(child);
+      if (part === null) return null;
+      text += part;
+    }
+    return text;
+  }
+  if (isValidElement<{ children?: ReactNode }>(node) && node.type === StreamTextBatch) {
+    return extractPlainLinkText(node.props.children);
+  }
+  return null;
 }
 
 export function RevealedPlainText({ children, revealKey }: { children: string; revealKey?: string }) {
@@ -111,17 +168,19 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
         </code>
       );
       const hasDirectory = /^(?:[a-z]:[\\/]|[/\\]|[^\s/\\]+[/\\])/i.test(raw) && /\.[\w-]+(?::\d+(?::\d+)?)?$/.test(raw);
-      const hasFileName = /^[\w-][\w .-]*\.(?:csv|docx?|jpe?g|jsonl?|md|pdf|png|pptx?|tsv|txt|xlsx?|zip)$/i.test(raw);
+      const hasFileName = INLINE_FILE_NAME_RE.test(raw);
       const path = !remote && onOpenFile && (hasDirectory || hasFileName) ? resolveLocalFileHref(raw, cwd) : null;
       return path && onOpenFile ? <InlineFilePath path={path} sessionId={sessionId} onOpen={() => onOpenFile(path)}>{code}</InlineFilePath> : code;
     },
     pre({ children }) {
       return <>{children}</>;
     },
-    a({ href, children, ...props }) {
-      // `node` is react-markdown metadata, not a DOM attribute.
-      delete props.node;
+    a({ node, href, children, ...props }) {
+      const hasImage = hasImageDescendant(node);
+      const plainText = extractPlainLinkText(children);
+      const isBareUrl = isBareHttpUrlLink(href, plainText);
       if (remote) {
+        if (isBareUrl && href) return <InlineUrlChip href={href} />;
         return href && /^https?:\/\//i.test(href)
           ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
           : <>{children}</>;
@@ -132,20 +191,24 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
         const query = new URLSearchParams(href.split("?", 2)[1]);
         if (query.get("mode") === "artifact") {
           const name = query.get("filename") ?? "artifact";
-          return <a href={href} {...props} onClick={event => {
+          const artifactClassName = hasImage
+            ? props.className
+            : ["markdown-file-link", props.className].filter(Boolean).join(" ");
+          return <a href={href} {...props} className={artifactClassName} onClick={event => {
             event.preventDefault();
             void saveFileAs(name, async () => {
               const response = await fetch(artifactHref, { cache: "no-store", signal: AbortSignal.timeout(30000) });
               if (!response.ok) { const data = await response.json(); throw new Error(data.error ?? "下载未完成。"); }
               return response.blob();
             }).catch(cause => notify({ id: `automation-download:${href}`, type: "error", message: cause instanceof Error ? cause.message : "下载未完成。" }));
-          }}>{label}</a>;
+          }}>{hasImage ? label : renderFileLinkContent(getFileIcon(name, FILE_LINK_ICON_SIZE), label)}</a>;
         }
       }
       const markedPath = href?.startsWith(LOCAL_FILE_MARKER) ? href.slice(LOCAL_FILE_MARKER.length) : undefined;
       const filePath = onOpenFile ? resolveLocalFileHref(markedPath ?? href, cwd) : null;
       const openFile = onOpenFile;
       if (!filePath || !openFile) {
+        if (isBareUrl && href) return <InlineUrlChip href={href} />;
         return (
           <a href={href} {...props} target="_blank" rel="noopener noreferrer">
             {label}
@@ -164,10 +227,24 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
       const fileQuery = new URLSearchParams({ type: "download" });
       if (sessionId) fileQuery.set("sessionId", sessionId);
       const safeHref = markedPath ? `/api/files/${encodeFilePathForApi(filePath)}?${fileQuery}` : href;
+      const fileLinkClassName = hasImage
+        ? props.className
+        : ["markdown-file-link", props.className].filter(Boolean).join(" ");
+      const icon = isDirectoryHref(href, markedPath)
+        ? <FolderIcon size={FILE_LINK_ICON_SIZE} />
+        : getFileIcon(getFileName(filePath), FILE_LINK_ICON_SIZE);
 
       return (
         <FileContextMenu target={{ path: filePath, sessionId }} onPreview={() => openFile(filePath)}>
-          <a href={safeHref} {...props} onClick={handleClick}>{label}</a>
+          <a
+            href={safeHref}
+            {...props}
+            className={fileLinkClassName}
+            title={props.title ?? filePath}
+            onClick={handleClick}
+          >
+            {hasImage ? label : renderFileLinkContent(icon, label)}
+          </a>
         </FileContextMenu>
       );
     },

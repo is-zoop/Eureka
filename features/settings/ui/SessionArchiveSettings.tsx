@@ -103,15 +103,25 @@ export function SessionArchiveSettings({ onRestoreArchive, onSessionDeleted }: S
   const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
 
   return (
-    <SettingsLayout title={t("archive.settings")} description={t("archive.settingsDescription")}>
-      <SettingsSection title={t("archive.list")} meta={loading || loadFailed ? undefined : visibleSessions.length}>
-        <SettingsCard className="divide-y divide-[var(--border)] px-4">
-          <SettingsRow label={t("archive.projectFilter")} description={t("archive.projectFilterDescription")}>
-            <SettingsSelect label={t("archive.projectFilter")} value={project} onValueChange={setProject} closeOnSelect
-              options={[{ value: ALL_PROJECTS, label: t("archive.allProjects") }, ...projectOptions]}
-              disabled={loading || loadFailed || projects.size === 0} />
-          </SettingsRow>
-          {loading ? (
+    <SettingsLayout title={t("archive.settings")} description={t("archive.settingsDescription")} scrollInChildren>
+      <SettingsSection
+        title={t("archive.list")}
+        meta={loading || loadFailed ? undefined : visibleSessions.length}
+        className="flex min-h-0 flex-1 flex-col"
+        actions={
+          <SettingsSelect label={t("archive.projectFilter")} value={project} onValueChange={setProject} closeOnSelect
+            options={[{ value: ALL_PROJECTS, label: t("archive.allProjects") }, ...projectOptions]}
+            disabled={loading || loadFailed || projects.size === 0} />
+        }
+      >
+        <SettingsCard className="flex min-h-0 flex-1 flex-col">
+          <div
+            role="region"
+            aria-label={t("archive.list")}
+            tabIndex={visibleSessions.length > 0 ? 0 : undefined}
+            className="min-h-0 flex-1 divide-y divide-[var(--border)] overflow-x-hidden overflow-y-auto overscroll-contain px-4 [scrollbar-gutter:stable]"
+          >
+            {loading ? (
             <div role="status" aria-label={t("sidebar.loading")} className="py-4"><Skeleton className="h-4 w-36" /></div>
           ) : loadFailed ? (
             <SettingsRow label={t("archive.loadFailed")} description={t("archive.loadRetryDescription")}>
@@ -132,16 +142,17 @@ export function SessionArchiveSettings({ onRestoreArchive, onSessionDeleted }: S
               }
                 description={t("archive.rowDetails", { project: getFileName(path) || path, count: archive.turnCount, date })}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" size="sm" className="gap-1.5 bg-black text-white dark:bg-white dark:text-black" disabled={busy} onClick={() => void restore(session.id)}>
+                  <Button type="button" size="sm" className="gap-1.5" disabled={busy} onClick={() => void restore(session.id)}>
                     <ArchiveRestoreIcon size={14} aria-hidden="true" />{t(restoring === session.id ? "archive.restoring" : "archive.restore")}
                   </Button>
-                  <Button type="button" size="sm" variant="destructive" className="gap-1.5 text-red-700 dark:text-red-300" disabled={busy} onClick={() => setDeleteTarget(session)}>
+                  <Button type="button" size="sm" variant="destructive" className="gap-1.5" disabled={busy} onClick={() => setDeleteTarget(session)}>
                     <Trash2Icon size={14} aria-hidden="true" />{t("sidebar.delete")}
                   </Button>
                 </div>
               </SettingsRow>
             );
-          })}
+            })}
+          </div>
         </SettingsCard>
       </SettingsSection>
       {deleteTarget && <DeleteSessionDialog open title={getSessionDisplayTitle(deleteTarget, deleteTarget.id)} deleting={deleting}

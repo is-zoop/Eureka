@@ -1,4 +1,5 @@
 "use client";
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 import { useEffect, useState, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { Button } from "../../../components/ui/button";
@@ -17,7 +18,7 @@ export function PackageReleaseNotes({ identity, version, cwd, source, scope, ena
     return () => controller.abort();
   }, [tab, cwd, source, scope, enabled, version]);
   const key = `eureka-package-read:${identity}`;
-  useEffect(() => { setUnread(false); if (!version) return; try { const read = localStorage.getItem(key); if (read === null) localStorage.setItem(key, version); else setUnread(read !== version); } catch {} }, [key, version]);
+  useEffect(() => { setUnread(false); if (!version) return; try { const read = browserPreferenceStorage.getItem(key); if (read === null) browserPreferenceStorage.setItem(key, version); else setUnread(read !== version); } catch {} }, [key, version]);
   if (!enabled) return <details data-market-install-details className="mt-4 shrink-0 border-t border-[var(--border)] pt-3 text-xs"><summary>{t("extensions.marketInstallDetails")}</summary><SettingsCard className={panelClassName}>{children}</SettingsCard></details>;
   return <Tabs className="mt-4 shrink-0 border-t border-[var(--border)] pt-3" value={tab} onValueChange={setTab}>
     <TabsList className="h-8">
@@ -32,7 +33,7 @@ export function PackageReleaseNotes({ identity, version, cwd, source, scope, ena
         </p>
         {!error && Boolean(text?.trim()) && unread && <div className="mt-3 flex justify-end">
           <Button size="sm" variant="outline" onClick={() => {
-            try { if (version) localStorage.setItem(key, version); setUnread(false); } catch {}
+            try { if (version) browserPreferenceStorage.setItem(key, version); setUnread(false); } catch {}
           }}>{t("sdk.read")}</Button>
         </div>}
       </TabsContent>

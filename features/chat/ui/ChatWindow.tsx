@@ -34,6 +34,9 @@ import { TurnWrittenFiles } from "../../files/ui/TurnWrittenFiles";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { SubagentDelegationCard } from "@/features/subagents/ui/SubagentDelegationCard";
 import { subagentDelegationFromMessage } from "@/features/subagents/shared/subagent-delegation";
+import { useSubagentSchedules } from "@/features/subagents/client/subagent-schedules";
+import { readScheduleDraft } from "@/features/subagents/shared/subagent-schedule";
+import { scheduleRunAnchor, SubagentScheduledResultCard, SubagentScheduleDraftCard } from "@/features/subagents/ui/SubagentScheduleCards";
 import { ContextPopover } from "./ContextPopover";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
@@ -70,11 +73,13 @@ import type { NativeBrowserSpec } from "@/features/workspace/platform/native-bro
 interface Props {
   userName?: string | null;
   subagentTarget?: SubagentChat & { avatar?: SubagentAvatar; updatedAt?: string; description?: string };
+  onOpenSubagentSchedules?: () => void;
+  subagentScheduleRunTarget?: { id: string };
   onSubagentSessionInvalidated?: () => void;
   keyboardActive?: boolean;
   automationLaunch?: AutomationLaunchRequest | null;
   onAutomationLaunchHandled?: () => void;
-  browserRecording?: { openBrowser: (spec: NativeBrowserSpec, sessionId: string) => void; closeBrowser: (spec: NativeBrowserSpec) => void; visible: boolean; ready: boolean; readyBrowserId?: string };
+  browserRecording?: { readTarget?: NativeBrowserSpec; readSessionId?: string | null; openBrowser: (spec: NativeBrowserSpec, sessionId: string) => void; closeBrowser: (spec: NativeBrowserSpec) => void; visible: boolean; ready: boolean; opened?: boolean; error?: string; readyBrowserId?: string };
   automationCreation?:boolean;
   session: SessionInfo | null;
   sessionRunning?: boolean;
@@ -177,7 +182,7 @@ function withAssistantBlocks(
   return next;
 }
 
-export function ChatWindow({ userName, subagentTarget, onSubagentSessionInvalidated, keyboardActive = true, session, sessionRunning, newSessionCwd, newSessionDraftKey, automationLaunch, onAutomationLaunchHandled, browserRecording, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, enableSubagentDelegation, onSubagentChatLoaded, onNewSessionFirstMessage, modelsRefreshKey, commandDirectoryKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onOpenFile, onPreviewRecording, onTaskArtifactsChange, onOpenChanges, onOpenComposerReference, playDoneSound = () => {}, unlockAudio, onPlanStateChange, onOpenPlanReview, onContentLoadingChange, onToolPermissionsChange, onRestoreArchive, automationCreation=false }: Props) {
+export function ChatWindow({ userName, subagentTarget, onOpenSubagentSchedules, subagentScheduleRunTarget, onSubagentSessionInvalidated, keyboardActive = true, session, sessionRunning, newSessionCwd, newSessionDraftKey, automationLaunch, onAutomationLaunchHandled, browserRecording, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, enableSubagentDelegation, onSubagentChatLoaded, onNewSessionFirstMessage, modelsRefreshKey, commandDirectoryKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemPromptLoaderChange, onSessionStatsChange, onOpenFile, onPreviewRecording, onTaskArtifactsChange, onOpenChanges, onOpenComposerReference, playDoneSound = () => {}, unlockAudio, onPlanStateChange, onOpenPlanReview, onContentLoadingChange, onToolPermissionsChange, onRestoreArchive, automationCreation=false }: Props) {
   const { t, locale } = useI18n();
   const { isDark } = useTheme();
   const isMobile = useIsMobile();
@@ -233,6 +238,11 @@ export function ChatWindow({ userName, subagentTarget, onSubagentSessionInvalida
   const legacyCreationHistory = data?.sessionId === session?.id && data?.legacyAutomationCreation === true;
   const subagent = subagentTarget ?? session?.subagent ?? (data?.sessionId === session?.id ? data?.info?.subagent : undefined);
   const subagentSessionId = subagent ? session?.id : undefined;
+  const { view: scheduledTasks } = useSubagentSchedules(subagentSessionId ? subagent?.id : undefined, keyboardActive, subagentSessionId);
+  const scheduleRuns = useMemo(() => scheduledTasks.tasks
+    .filter(task => task.sessionId === subagentSessionId)
+    .flatMap(task => task.runs.filter(run => run.status !== "missed"))
+    .sort((a, b) => (a.finishedAt ?? a.at).localeCompare(b.finishedAt ?? b.at)), [scheduledTasks, subagentSessionId]);
   useEffect(() => {
     if (subagentSessionId) onSubagentChatLoaded?.(subagentSessionId);
   }, [onSubagentChatLoaded, subagentSessionId]);
@@ -289,7 +299,7 @@ export function ChatWindow({ userName, subagentTarget, onSubagentSessionInvalida
     sessionId: recordingSessionId,
     onError: message => addNotice({ type: "error", message }),
   });
-  recordingReplayHandler.current = browserRecording && !archived && !legacyCreationHistory && !subagent ? recording.dispatch : null;
+  recordingReplayHandler.current = browserRecording && !archived && !legacyCreationHistory ? recording.dispatch : null;
   const [restoringArchive, setRestoringArchive] = useState(false);
 
   async function restoreArchive() {
@@ -373,6 +383,21 @@ export function ChatWindow({ userName, subagentTarget, onSubagentSessionInvalida
   // Only render the last N messages initially. When the user scrolls to the
   // top, load another page while keeping the scroll position stable.
   const [visibleCount, setVisibleCount] = useState(VISIBLE_PAGE_SIZE);
+  const focusedScheduleRun = useRef<{ id: string } | undefined>(undefined);
+  useEffect(() => {
+    if (!keyboardActive || !subagentScheduleRunTarget || focusedScheduleRun.current === subagentScheduleRunTarget
+      || !scheduleRuns.some(run => run.id === subagentScheduleRunTarget.id)) return;
+    const node = document.getElementById(scheduleRunAnchor(subagentScheduleRunTarget.id));
+    if (!node) {
+      setVisibleCount(count => Math.max(count, messages.length * 2 + scheduleRuns.length));
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      focusedScheduleRun.current = subagentScheduleRunTarget;
+      node.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [keyboardActive, subagentScheduleRunTarget, scheduleRuns, visibleCount, messages.length]);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const prevScrollDistanceRef = useRef<number | null>(null);
   const revealEarlierHistory = useCallback(async () => {
@@ -622,6 +647,7 @@ export function ChatWindow({ userName, subagentTarget, onSubagentSessionInvalida
       commandPreloadActive={keyboardActive}
       onBuiltinCommand={handleBuiltinSlashCommand}
       subagentChat={Boolean(subagent)}
+      subagentName={subagent?.name}
       enableSubagentDelegation={enableSubagentDelegation && !subagent && !automationCreation && !legacyCreationHistory && toolPreset !== "none" && Boolean(chatCwd)}
       onAudioUnlock={unlockAudio}
       draftKey={session?.id ?? newSessionDraftKey ?? undefined}
@@ -772,6 +798,13 @@ export function ChatWindow({ userName, subagentTarget, onSubagentSessionInvalida
               const renderMessage = (idx: number, options: { attachRef?: boolean; keyPrefix?: string; messageOverride?: AgentMessage; showTimestamp?: boolean; writtenFiles?: WrittenFile[]; renderPlan?: boolean; isStreaming?: boolean; sourceBlockIndices?: number[]; replyAppendix?: ReactNode } = {}): ReactNode => {
                 if (continuationIndices.has(idx)) return null;
                 const msg = options.messageOverride ?? messages[idx];
+                const draft = subagent && subagentSessionId ? readScheduleDraft(msg) : undefined;
+                if (draft && subagent && subagentSessionId) {
+                  return <SubagentReply key={"schedule-draft-" + draft.id} id={subagent.id} avatar={subagentTarget?.avatar} running={false}>
+                    <SubagentScheduleDraftCard draft={draft} botId={subagent.id} sessionId={subagentSessionId}
+                      readOnly={archived || messageReadOnly[idx]} confirmed={Boolean(scheduledTasks.confirmedDrafts[draft.id])} onManage={onOpenSubagentSchedules} />
+                  </SubagentReply>;
+                }
                 const prevAssistantEntryId =
                   msg.role === "user" && idx > 0 && messages[idx - 1].role === "assistant"
                     ? entryIds[idx - 1]
@@ -895,6 +928,18 @@ export function ChatWindow({ userName, subagentTarget, onSubagentSessionInvalida
               };
 
               const rendered: ReactNode[] = [];
+              let nextScheduled = 0;
+              const appendScheduledBefore = (timestamp: number) => {
+                if (!subagent || !subagentSessionId) return;
+                while (nextScheduled < scheduleRuns.length) {
+                  const run = scheduleRuns[nextScheduled];
+                  if (Date.parse(run.finishedAt ?? run.at) > timestamp) break;
+                  nextScheduled++;
+                  rendered.push(<SubagentReply key={run.id} id={subagent.id} avatar={subagentTarget?.avatar} running={run.status === "running"}>
+                    <SubagentScheduledResultCard run={run} botId={subagent.id} sessionId={subagentSessionId} onManage={onOpenSubagentSchedules} />
+                  </SubagentReply>);
+                }
+              };
               if (subagentTarget && !historyHasMore && loadedGreetingForKey
                 && (loadedGreetingForKey.data || (loadedGreetingForKey.loading && messages.length === 0 && !agentRunning))) {
                 const idleEmptyChat = messages.length === 0 && !agentRunning && !archived && !streamState.isStreaming;
@@ -929,6 +974,7 @@ export function ChatWindow({ userName, subagentTarget, onSubagentSessionInvalida
               };
               for (let idx = 0; idx < messages.length;) {
                 const msg = messages[idx];
+                if (msg.timestamp) appendScheduledBefore(msg.timestamp);
                 const standaloneDelegation = subagentDelegationFromMessage(msg);
                 if (standaloneDelegation) {
                   rendered.push(<SubagentDelegationCard key={standaloneDelegation.id} delegation={standaloneDelegation} />);
@@ -1080,6 +1126,7 @@ export function ChatWindow({ userName, subagentTarget, onSubagentSessionInvalida
                 if (!turn.answerSource) rendered.push(...replayResults);
                 idx = endIdx;
               }
+              appendScheduledBefore(Infinity);
               const unrenderedLiveDelegations = liveDelegations.filter(card => !renderedLiveDelegationIds.has(card.id));
               if (unrenderedLiveDelegations.length > 0) {
                 const requestText = unrenderedLiveDelegations[0].request;

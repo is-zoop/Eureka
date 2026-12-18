@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { CircleHelpIcon } from "lucide-react";
 import { useI18n } from "@/hooks/useI18n";
 import { DEFAULT_PUBLICATION_AI_SETTINGS, parsePublicationAiSettings, PUBLICATION_AI_MAX_TIMEOUT_MS, PUBLICATION_AI_MAX_OUTPUT_TOKENS, type PublicationAiSettings } from "@/features/automation/publication/automation-publication-ai-settings";
 import { SettingsCard, SettingsRow, SettingsSection } from "../../../components/SettingsLayout";
 import { SettingsModelPicker, SettingsReasoningPicker, type ModelPickerCatalog } from "@/components/ModelPickers";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { LabelTooltip } from "@/features/workspace/ui/LabelTooltip";
 
 type View = { ownerKey: string; runtimeId: string; publicationAi: PublicationAiSettings };
 
@@ -47,7 +49,7 @@ export function AutomationPublicationAiSettings() {
   }
   return <SettingsSection title={t("automationSettings.aiTitle")} description={t("automationSettings.aiDescription")}>
     <SettingsCard className="divide-y divide-[var(--border)] px-4">
-      <SettingsRow label={t("automationSettings.aiModel")} description={t("automationSettings.aiModelDescription")} htmlFor="publication-ai-model">
+      <SettingsRow label={t("automationSettings.aiModel")} htmlFor="publication-ai-model">
         <div className="grid w-[360px] max-w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,0.55fr)] items-center gap-3">
           <SettingsModelPicker id="publication-ai-model" models={models?.modelList} value={draft.model}
             defaultLabel={t("automationSettings.aiDefaultModel")} disabled={!view || busy}
@@ -58,8 +60,28 @@ export function AutomationPublicationAiSettings() {
         </div>
       </SettingsRow>
       <div className="grid grid-cols-2 gap-4 py-[14px]">
-        <div className="flex min-w-0 flex-col gap-2"><label htmlFor="publication-ai-timeout" className="text-[13px] font-medium">{t("automationSettings.aiTimeout")}</label><Input id="publication-ai-timeout" type="number" min={10} max={PUBLICATION_AI_MAX_TIMEOUT_MS / 1000} step={1} value={draft.timeoutMs / 1000 || ""} disabled={!view || busy} onChange={event => change({ ...draft, timeoutMs: Number(event.target.value) * 1000 })}/><span className="text-[11px] text-[var(--text-muted)]">{t("automationSettings.aiTimeoutHint")}</span></div>
-        <div className="flex min-w-0 flex-col gap-2"><label htmlFor="publication-ai-tokens" className="text-[13px] font-medium">{t("automationSettings.aiTokens")}</label><Input id="publication-ai-tokens" type="number" min={256} max={PUBLICATION_AI_MAX_OUTPUT_TOKENS} step={1} value={draft.maxTokens || ""} disabled={!view || busy} onChange={event => change({ ...draft, maxTokens: Number(event.target.value) })}/><span className="text-[11px] text-[var(--text-muted)]">{t("automationSettings.aiTokensHint")}</span></div>
+        <div className="flex min-w-0 flex-col gap-2">
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="publication-ai-timeout" className="text-[13px] font-medium">{t("automationSettings.aiTimeout")}</label>
+            <LabelTooltip content={t("automationSettings.aiTimeoutHint")} contentClassName="break-normal leading-5">
+              <button type="button" aria-label={t("automationSettings.aiTimeoutHint")} className="inline-flex size-4 shrink-0 cursor-help items-center justify-center rounded-full text-[var(--text-dim)] hover:text-[var(--text)] focus-visible:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">
+                <CircleHelpIcon size={13} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+            </LabelTooltip>
+          </div>
+          <Input id="publication-ai-timeout" type="number" min={10} max={PUBLICATION_AI_MAX_TIMEOUT_MS / 1000} step={1} value={draft.timeoutMs / 1000 || ""} disabled={!view || busy} onChange={event => change({ ...draft, timeoutMs: Number(event.target.value) * 1000 })} />
+        </div>
+        <div className="flex min-w-0 flex-col gap-2">
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="publication-ai-tokens" className="text-[13px] font-medium">{t("automationSettings.aiTokens")}</label>
+            <LabelTooltip content={t("automationSettings.aiTokensHint")} contentClassName="break-normal leading-5">
+              <button type="button" aria-label={t("automationSettings.aiTokensHint")} className="inline-flex size-4 shrink-0 cursor-help items-center justify-center rounded-full text-[var(--text-dim)] hover:text-[var(--text)] focus-visible:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">
+                <CircleHelpIcon size={13} strokeWidth={1.6} aria-hidden="true" />
+              </button>
+            </LabelTooltip>
+          </div>
+          <Input id="publication-ai-tokens" type="number" min={256} max={PUBLICATION_AI_MAX_OUTPUT_TOKENS} step={1} value={draft.maxTokens || ""} disabled={!view || busy} onChange={event => change({ ...draft, maxTokens: Number(event.target.value) })} />
+        </div>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 py-[14px]">
         <span role="status" className="text-xs text-[var(--text-muted)]">{saved ? t("automationSettings.aiSaved") : null}</span>

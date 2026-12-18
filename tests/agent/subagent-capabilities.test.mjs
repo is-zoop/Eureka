@@ -24,6 +24,7 @@ const { writeHazeRegistry } = await jiti.import("../../server/extensions/haze-re
 const { parsePluginArchive } = await jiti.import("../../server/extensions/haze-plugin-package.ts");
 
 const fields = { name: "Fixture", description: "Fixture capabilities", systemPrompt: "Use granted tools", model: null, skills: [] };
+const toolPermissions = { knowledge: true, skills: true, mcpRead: true, mcpOther: true, scripts: false };
 const context = confirm => ({ hasUI: true, ui: { confirm }, sessionManager: {} });
 const invoke = (tool, params, confirm = () => { throw new Error("Unexpected confirmation"); }, signal) =>
   tool.execute("fixture-call", params, signal, () => {}, context(confirm));
@@ -31,7 +32,7 @@ const output = invocation => JSON.parse(invocation.content[0].text);
 const inputSchema = { type: "object", properties: { count: { type: "integer" } }, required: ["count"], additionalProperties: false };
 const tools = [{ name: "read", inputSchema, annotations: { readOnlyHint: true } }, { name: "write", inputSchema }, { name: "hidden", inputSchema }];
 
-test("subagents inherit enabled global HTTP and stdio connectors and retain Haze plugin approvals", { timeout: 90_000 }, async t => {
+test("subagent chat directly calls enabled connectors and individually granted plugin tools", { timeout: 90_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "eureka-subagent-capabilities-"));
   const state = { calls: [], redirect: false, privateResult: false, wait: null };
   const server = createServer(async (req, res) => {
@@ -108,12 +109,12 @@ test("subagents inherit enabled global HTTP and stdio connectors and retain Haze
   assert.equal(state.calls.length, 0);
   const [read, write] = discovered;
   const [stdioRead] = await discoverSubagentMcpTools(root, local);
-  const first = writeSubagent(root, { ...fields, capabilities: [] });
+  const first = writeSubagent(root, { ...fields, capabilities: [], connectorIds: [manual.id, local.id], toolPermissions });
   const second = writeSubagent(root, { ...fields, name: "Other", capabilities: [] });
   const [mcp] = createSubagentCapabilities(root, first.id).tools;
   const [other] = createSubagentCapabilities(root, second.id).tools;
   assert.deepEqual(output(await invoke(other, { action: "connectors" })).map(item => item.name).sort(), ["local", "manual"]);
-  assert.deepEqual(output(await invoke(other, { action: "tools", serverId: manual.id })).map(item => item.name), ["read", "write"]);
+  assert.deepEqual(output(await invoke(other, { action: "tools", serverId: manual.id })).map(item => item.name), ["read"]);
   const call = (item, args = { count: 1 }) => ({ action: "call", id: item.id, arguments: args, ...(item.pluginId ? {} : { serverId: item.serverId }) });
   await assert.rejects(invoke(mcp, call(read, { count: "1" })), /参数/);
   assert.equal(state.calls.length, 0);
@@ -122,6 +123,16 @@ test("subagents inherit enabled global HTTP and stdio connectors and retain Haze
   await invoke(mcp, call(write, { count: 2 }), async () => assert.fail("Inherited connectors should not request another confirmation"));
   assert.deepEqual(state.calls.at(-1).args, { count: 2 });
   assert.equal(state.calls.length, 2);
+  const [background] = createSubagentCapabilities(root, first.id, { assertCurrent: () => {} }).tools;
+  assert.deepEqual(output(await invoke(background, { action: "connectors" })).map(item => item.name).sort(), ["local", "manual"]);
+  writeSubagent(root, { ...fields, toolPermissions: { ...toolPermissions, mcpOther: false } }, getSubagent(root, first.id));
+  const beforeDenied = state.calls.length;
+  await assert.rejects(invoke(background, call(write)), /已关闭/);
+  await assert.rejects(invoke(mcp, call(write)), /已关闭/);
+  assert.equal(state.calls.length, beforeDenied);
+  assert.deepEqual(output(await invoke(background, call(read))).data, { ok: true });
+  assert.match(output(await invoke(background, call(stdioRead))).content[0], /stdio 1/);
+  writeSubagent(root, { ...fields, toolPermissions }, getSubagent(root, first.id));
 
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   state.entered = entered.resolve;
@@ -189,7 +200,7 @@ test("subagents inherit enabled global HTTP and stdio connectors and retain Haze
     const personalTools = output(await invoke(other, { action: "tools", serverId: personal.id }));
     await invoke(other, call({ id: personalTools[0].id, serverId: personal.id }));
     assert.equal(state.calls.at(-1).authorization, "Bearer test-personal");
-    const [readOrg, writeOrg] = await discoverSubagentMcpTools(root, source);
+    const [readOrg, writeOrg, ungrantedOrg] = await discoverSubagentMcpTools(root, source);
     await assert.rejects(catalog.validateSubagentCapabilities(root, { skills: [], capabilities: [readOrg] }));
     const saved = await catalog.validateSubagentCapabilities(root, { skills: [], capabilities: [pluginOption, skill, readOrg, writeOrg] });
     writeSubagent(root, { ...fields, capabilities: saved }, getSubagent(root, first.id));
@@ -198,22 +209,36 @@ test("subagents inherit enabled global HTTP and stdio connectors and retain Haze
     assert.doesNotMatch(JSON.stringify(answer), /token=secret/);
     assert.equal(state.calls.at(-1).authorization, "Bearer test-personal");
     const count = state.calls.length;
-    assert.equal(output(await invoke(mcp, call(writeOrg), async () => false)).cancelled, true);
+    await assert.rejects(invoke(mcp, call(ungrantedOrg)), /插件授权/);
+    await assert.rejects(invoke(mcp, call(writeOrg, { count: "3" })), /参数/);
     assert.equal(state.calls.length, count);
-    await invoke(mcp, call(writeOrg, { count: 3 }), async (_title, message) => {
-      assert.match(message, /Org[\s\S]*write[\s\S]*"count": 3/);
-      assert.equal(state.calls.length, count);
-      return true;
-    });
-    assert.deepEqual(state.calls.at(-1).args, { count: 3 });
+    await invoke(mcp, call(writeOrg, { count: 3 }));
+    assert.equal(state.calls.length, count + 1);
+    assert.deepEqual(state.calls.at(-1), { method: "write", args: { count: 3 }, authorization: "Bearer test-personal" });
     const [delegated] = createSubagentCapabilities(root, first.id, { assertCurrent: () => {} }).tools;
+    const [scheduled] = createSubagentCapabilities(root, first.id, { assertCurrent: () => {}, onAtlasCall: () => {} }).tools;
     const delegatedCalls = state.calls.length;
-    await assert.rejects(invoke(delegated, call(read)), /只读插件工具/);
-    await assert.rejects(invoke(delegated, call(writeOrg)), /只读派单/);
-    assert.equal(state.calls.length, delegatedCalls);
+    await assert.rejects(invoke(delegated, call(read)), /未启用/);
+    await invoke(delegated, call(writeOrg));
+    await invoke(scheduled, call(writeOrg));
     await invoke(delegated, call(readOrg));
-    assert.equal(state.calls.length, delegatedCalls + 1);
+    assert.equal(state.calls.length, delegatedCalls + 3);
     assert.equal(state.calls.at(-1).authorization, "Bearer test-personal");
+    const enteredWrite = Promise.withResolvers(), releaseWrite = Promise.withResolvers();
+    state.entered = enteredWrite.resolve;
+    state.wait = releaseWrite.promise;
+    const revokedWrite = assert.rejects(invoke(mcp, call(writeOrg)), /已关闭/);
+    try {
+      await enteredWrite.promise;
+      writeSubagent(root, { ...fields, capabilities: saved, toolPermissions: { ...toolPermissions, mcpOther: false } }, getSubagent(root, first.id));
+      await revokedWrite;
+      await assert.rejects(invoke(mcp, call(writeOrg)), /已关闭/);
+      assert.equal(state.calls.length, delegatedCalls + 4);
+    } finally {
+      releaseWrite.resolve();
+      state.wait = null;
+      state.entered = null;
+    }
     await writeRuntimeHazeSession(user("account-b"));
     await assert.rejects(invoke(mcp, call(readOrg)), /插件授权|账号/);
     await assert.rejects(invoke(mcp, { action: "list" }), /账号/);
@@ -222,7 +247,7 @@ test("subagents inherit enabled global HTTP and stdio connectors and retain Haze
   });
 });
 
-test("individual Skill script approval pins the file and arguments, and native runners bound output and time", { timeout: 60_000 }, async t => {
+test("the local script switch enables selected entries without confirmation and runners bound output and time", { timeout: 60_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "eureka-subagent-scripts-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = root;
@@ -256,27 +281,27 @@ test("individual Skill script approval pins the file and arguments, and native r
   const profile = writeSubagent(root, { ...fields, capabilities: grants });
   const runtimeTools = createSubagentCapabilities(root, profile.id);
   const [, runner, skillReader] = runtimeTools.tools;
+  const params = { action: "run", id: script.id, args: ["A & B", "--literal"], input: "example" };
+  await assert.rejects(invoke(runner, params), /已关闭/);
   let beforeTurn, active;
   runtimeTools.activate({ on: (_event, handler) => { beforeTurn = handler; }, setActiveTools: names => { active = names; } });
   assert.match((await beforeTurn()).systemPrompt, /Use a configured script/);
   await assert.rejects(invoke(skillReader, { action: "read", name: "example" }), /未启用/);
-  writeSubagent(root, { ...fields, skills: [{ id: skillOption.id, name: "example" }], capabilities: grants }, getSubagent(root, profile.id));
+  writeSubagent(root, { ...fields, skills: [{ id: skillOption.id, name: "example" }], capabilities: grants,
+    toolPermissions: { ...toolPermissions, scripts: true } }, getSubagent(root, profile.id));
   assert.match((await beforeTurn()).systemPrompt, /Enabled Skills/);
   assert.match(output(await invoke(skillReader, { action: "read", name: "example" })).instructions, /Use a configured script/);
   assert.ok(active.includes("eureka_subagent_script"));
-  const params = { action: "run", id: script.id, args: ["A & B", "--literal"], input: "example" };
-  assert.equal(output(await invoke(runner, params, async () => false)).cancelled, true);
-  const run = output(await invoke(runner, params, async (_title, message) => {
-    assert.match(message, /echo.cjs/);
-    assert.match(message, /A & B/);
-    assert.match(message, /example/);
-    return true;
-  }));
+  const run = output(await invoke(runner, params));
   assert.deepEqual(JSON.parse(run.stdout), params.args);
-  await assert.rejects(invoke(runner, params, async () => {
-    await writeFile(entry, "console.log('changed')");
-    return true;
-  }), /版本已变化/);
+  const [, backgroundScript] = createSubagentCapabilities(root, profile.id, { assertCurrent: () => {} }).tools;
+  assert.deepEqual(JSON.parse(output(await invoke(backgroundScript, params)).stdout), params.args);
+  writeSubagent(root, { ...fields, skills: [{ id: skillOption.id, name: "example" }], capabilities: grants,
+    toolPermissions: { ...toolPermissions, skills: false, scripts: true } }, getSubagent(root, profile.id));
+  assert.doesNotMatch((await beforeTurn()).systemPrompt, /Enabled Skills|Use a configured script/);
+  await assert.rejects(invoke(skillReader, { action: "read", name: "example" }), /已关闭技能/);
+  await writeFile(entry, "console.log('changed')");
+  await assert.rejects(invoke(runner, params), /版本已变化/);
 
   const fixtures = {
     node: ["sample.cjs", "console.log('hello node')"],

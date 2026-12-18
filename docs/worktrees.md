@@ -33,7 +33,7 @@ Choose `New worktree...` from the worktree menu and enter a branch name.
 Eureka creates the checkout at:
 
 ```text
-<repo>-worktrees/<branch>
+<repo>-worktrees/<sanitized-branch>
 ```
 
 For example, if the main checkout is:
@@ -71,6 +71,37 @@ Each session still remembers the working directory it was created with. That mea
 - A session started in a worktree continues to use that worktree path.
 - A session started in the main checkout continues to use the main checkout.
 - If a worktree has been removed, old sessions from it stay visible under the project so you can still find the history.
+
+## Path identity and file access
+
+`features/sessions/server/worktree.ts` resolves linked checkouts to the main
+`projectRoot` for session grouping. It can infer the root of a removed checkout
+from the worktree directory convention. Git can print forward slashes even on
+Windows. Convert Git paths with `toNativePath()` and compare using `samePath()`
+from `lib/paths.ts`. Preserve slashes in branch names. Only sanitize the
+directory component when creating the checkout.
+
+`GET /api/worktrees` returns a server-resolved `currentWorktreePath` for
+sidebar highlighting and removal fallback. A dirty removal returns HTTP 409
+with `dirty: true`. Only retry with `force` after confirmation.
+
+`features/files/server/file-access.ts` collects session working directories,
+project roots, the default `~/Eureka` workspace, legacy `~/pi-cwd-YYYYMMDD`
+directories and explicit `allowFileRoot()` registrations. Directory validation,
+default workspace creation and Git-verified worktree discovery register roots.
+`POST /api/default-cwd` creates or reuses `~/Eureka`.
+
+Keep the following checks together when changing file or worktree routes.
+
+- `isPathWithinRoots()` in `lib/path-security.ts` resolves lexical paths with
+  platform-specific case and separator rules. Slash normalization for Set keys
+  alone cannot establish containment.
+- `isExistingPathWithinRoots()` resolves real targets and roots to account for
+  symlinks and junctions. The worktree route checks both forms of the cwd.
+  For a missing watched file, the file route checks its existing parent.
+- The file viewer also considers registered plugin roots and can check a
+  specific session-referenced file for non-list operations. Do not turn this
+  exception into directory browsing or a worktree grant.
 
 ## Troubleshooting
 

@@ -127,6 +127,7 @@ interface Props {
   onBuiltinCommand?: (message: string) => Promise<BuiltinSlashCommandResult>;
   enableSubagentDelegation?: boolean;
   subagentChat?: boolean;
+  subagentName?: string;
   onAudioUnlock?: () => void;
   draftKey?: string;
   /** Session working directory — enables the @ file autocomplete menu */
@@ -444,7 +445,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   thinkingLevel, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
   retryInfo, queuedMessages, inputHistory = [], onRecallQueue,
   slashCommands, slashCommandsLoading, onLoadSlashCommands, commandDirectoryKey, commandPreloadActive = true,
-  onBuiltinCommand, enableSubagentDelegation, subagentChat,
+  onBuiltinCommand, enableSubagentDelegation, subagentChat, subagentName,
   onAudioUnlock,
   onPromptWithStreamingBehavior,
   draftKey,
@@ -487,7 +488,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   const nativeDropTarget = useRef<HTMLDivElement>(null);
   const [nativeFileDrag, setNativeFileDrag] = useState(false);
   const [selectedPlugins, setSelectedPlugins] = useState<SelectedPlugin[]>(() => draftKey ? getDraft(draftKey)?.selectedPlugins ?? [] : []);
-  const textareaMinHeight = (hasComposerCommand || selectedSubagents.length > 0 || selectedPlugins.length > 0) ? 30 : isMobile ? 52 : 56;
+  const textareaMinHeight = subagentChat ? 20 : hasComposerCommand || selectedSubagents.length > 0 || selectedPlugins.length > 0 ? 30 : isMobile ? 52 : 56;
   const selectedPluginsRef = useRef(selectedPlugins);
   const removedPluginSelectionsRef = useRef(new Map<string, Set<string>>());
   selectedPluginsRef.current = selectedPlugins;
@@ -1801,13 +1802,40 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
   const commandLabel = activeComposerCommand ? getSlashLabel(activeComposerCommand, t) : "";
   const hasSelectedCommands = Boolean(hasComposerCommand || selectedSubagents.length || selectedPlugins.length);
   const composerActionsInset = hasSelectedCommands ? 8 : 10;
-  const compactActionStyle: React.CSSProperties | undefined = hasSelectedCommands
+  const compactActionStyle: React.CSSProperties | undefined = hasSelectedCommands && !subagentChat
     ? { height: 28, padding: "0 10px", borderRadius: 7, fontSize: 12, lineHeight: "16px", boxShadow: "none" }
     : undefined;
   const commandChip = activeComposerCommand && <CommandChip
     command={activeComposerCommand} label={commandLabel}
     remove={{ label: t("chat.removeCommand", { name: commandLabel }), disabled: inputLocked, action: removeComposerCommand }}
   />;
+  const addMenuButton = (
+    <div ref={addMenuAnchorRef} className="shrink-0">
+      <Tooltip>
+        <TooltipTrigger render={<button
+          type="button"
+          className={`composer-add-button grid cursor-pointer place-items-center p-0 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)] ${
+            subagentChat ? "size-9 rounded-full border border-[var(--border)]" : "size-8 rounded-[var(--radius-control)] border-0"
+          } ${addMenuOpen ? "bg-[var(--bg-hover)]" : subagentChat ? "bg-[var(--bg-subtle)]" : "bg-transparent"} ${
+            attachedImages.length ? "text-[var(--accent)]" : "text-[var(--text-muted)]"
+          }`}
+          data-subagent={subagentChat || undefined}
+          onClick={() => {
+            setSlashMenuOpen(false);
+            if (addMenuOpen) setAddMenuQuery("");
+            setAddMenuOpen(!addMenuOpen);
+          }}
+          aria-label={t("chat.openAddMenu")}
+          aria-expanded={addMenuOpen}
+        >
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>} />
+        <TooltipContent>{t("chat.openAddMenu")}</TooltipContent>
+      </Tooltip>
+    </div>
+  );
 
   return (
     <div
@@ -2289,11 +2317,13 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
           )}
           <ComposerSurface
             ref={nativeDropTarget}
+            data-subagent-composer={subagentChat || undefined}
             data-native-file-drag={nativeFileDrag || undefined}
             className={planModeActive ? `plan-mode-composer${planModeGlowReady ? " plan-mode-composer-active" : ""}` : undefined}
             style={{
-              ...(hasSelectedCommands ? { borderRadius: 9, padding: "10px 12px 8px", gap: 7 } : {}),
-              border: `1px solid ${planModeActive && planModeGlowReady ? "color-mix(in srgb, #60a5fa 54%, var(--border))" : bashMode ? "var(--tool-bg)" : "color-mix(in srgb, var(--border) 70%, transparent)"}`,
+              ...(subagentChat ? { borderRadius: 25, padding: "7px 9px", gap: 6, background: "var(--bg-panel)" }
+                : hasSelectedCommands ? { borderRadius: 9, padding: "10px 12px 8px", gap: 7 } : {}),
+              border: `1px solid ${subagentChat ? "color-mix(in srgb, var(--text) 16%, var(--border))" : planModeActive && planModeGlowReady ? "color-mix(in srgb, #60a5fa 54%, var(--border))" : bashMode ? "var(--tool-bg)" : "color-mix(in srgb, var(--border) 70%, transparent)"}`,
               boxShadow: planModeActive && planModeGlowReady
                 ? "0 9px 24px rgba(37, 99, 235, 0.16), 0 0 0 1px rgba(96, 165, 250, 0.3), 0 0 16px rgba(59, 130, 246, 0.16)"
                 : hasSelectedCommands ? "0 2px 5px rgb(0 0 0 / 8%)" : "var(--shadow-soft)",
@@ -2384,7 +2414,9 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
           {/* The controls below intentionally overlap the composer. Keep their
               reserved space outside the textarea so content sizing can never
               consume it. */}
-          <div style={{ width: "100%", minWidth: 0, paddingBottom: hasSelectedCommands ? 32 : 42 }}>
+          <div className={subagentChat ? "flex w-full min-w-0 items-center gap-2.5" : "contents"}>
+          {subagentChat && addMenuButton}
+          <div style={subagentChat ? { flex: 1, minWidth: 0 } : { width: "100%", minWidth: 0, paddingBottom: hasSelectedCommands ? 32 : 42 }}>
           <div className="composer-command-editor" style={{ position: "relative", minWidth: 0 }}>
           <textarea
             ref={textareaRef}
@@ -2425,7 +2457,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
                 : isStreaming && (onSteer || onFollowUp)
                 ? t("chat.steerPlaceholder")
                 : isStreaming ? t("chat.agentPlaceholder")
-                : t("chat.messagePlaceholder")
+                : subagentName ? t("chat.subagentPlaceholder", { name: subagentName }) : t("chat.messagePlaceholder")
             }
             rows={1}
             style={{
@@ -2459,7 +2491,8 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
           </div>
           </div>
 
-          <div data-composer-actions style={{ position: "absolute", zIndex: 3, right: hasSelectedCommands ? 12 : 24, bottom: composerActionsInset, minHeight: 32, display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          <div data-composer-actions className="flex min-h-8 shrink-0 items-center gap-1.5"
+            style={subagentChat ? undefined : { position: "absolute", zIndex: 3, right: hasSelectedCommands ? 12 : 24, bottom: composerActionsInset }}>
           {contextControl}
           {isStreaming && canQueueStreamingMessage && planMode?.phase !== "executing" ? (
             <div style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>
@@ -2516,6 +2549,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
             </ComposerActionButton>
           )}
           </div>
+          </div>
           </ComposerSurface>
           <AlertDialog open={stopPlanConfirmOpen} onOpenChange={setStopPlanConfirmOpen}>
             <AlertDialogContent>
@@ -2545,7 +2579,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
         )}
 
         {/* Bottom bar: left | center (context) | right */}
-        <div style={{
+        {!subagentChat && <div style={{
           marginTop: isMobile ? 8 : -(32 + composerActionsInset),
           padding: isMobile ? undefined : `0 ${composerActionReservation}px 0 6px`,
           position: "relative",
@@ -2560,45 +2594,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
 
           {/* LEFT: attach + model selector (idle) or steer/followup toggle (streaming) */}
           <div style={{ flex: "0 0 auto", minWidth: 0, display: "flex", alignItems: "center", gap: 2 }}>
-            <div ref={addMenuAnchorRef} style={{ flexShrink: 0 }}>
-              <Tooltip>
-              <TooltipTrigger render={<button
-                type="button"
-                onClick={() => {
-                  setSlashMenuOpen(false);
-                  setAddMenuOpen((open) => {
-                    if (open) setAddMenuQuery("");
-                    return !open;
-                  });
-                }}
-                aria-label={t("chat.openAddMenu")}
-                aria-expanded={addMenuOpen}
-                style={{
-                  display: "flex", alignItems: "center", justifyContent: "center",
-                  width: 32, height: 32, padding: 0,
-                  background: addMenuOpen ? "var(--bg-hover)" : "none", border: "none",
-                  borderRadius: 9,
-                  color: attachedImages.length ? "var(--accent)" : "var(--text-muted)",
-                  cursor: "pointer",
-                  transition: "background 0.12s, color 0.12s",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = "var(--bg-hover)";
-                  e.currentTarget.style.color = attachedImages.length ? "var(--accent)" : "var(--text)";
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background = addMenuOpen ? "var(--bg-hover)" : "none";
-                  e.currentTarget.style.color = attachedImages.length ? "var(--accent)" : "var(--text-muted)";
-                }}
-              >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
-              </button>} />
-              <TooltipContent>{t("chat.openAddMenu")}</TooltipContent>
-              </Tooltip>
-
-            </div>
+            {addMenuButton}
             {/* Model selector: searchable provider groups. */}
             {(waitingForModels || modelOptions.length > 0 || currentName || modelError || isAutoModelSelection) && onModelChange && (
               <ModelPicker options={modelOptions} value={effectiveModel} label={currentName} open={modelDropdownOpen}
@@ -2763,7 +2759,7 @@ export const ChatInput = React.memo(forwardRef<ChatInputHandle, Props>(function 
             </div>
           </div>
 
-        </div>
+        </div>}
       </div>
     </div>
   );

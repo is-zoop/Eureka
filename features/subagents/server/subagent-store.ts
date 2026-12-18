@@ -4,15 +4,20 @@ import { join } from "node:path";
 import { writePrivateFileAtomicSync } from "../../../lib/atomic-file";
 import { isReasoningLevel } from "../../../lib/reasoning-levels";
 import { SUBAGENT_LIMITS, summarizeSubagent, type SubagentDefinition, type SubagentInput } from "../shared/subagent";
-import type { SubagentCapabilityGrant } from "../shared/subagent-capabilities";
+import { SUBAGENT_TOOL_PERMISSION_KEYS, type SubagentCapabilityGrant, type SubagentToolPermissions } from "../shared/subagent-capabilities";
 import { isSubagentAvatarPreset, type SubagentAvatar, type SubagentAvatarInput } from "../shared/subagent-avatar";
 import { decodeSubagentAvatar } from "./subagent-avatar";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const skillId = /^[a-f0-9]{64}$/;
+const subagentError = Symbol.for("eureka.subagent.error");
 
 export class SubagentError extends Error {
+  readonly [subagentError] = true;
   constructor(readonly code: string, readonly status: number) { super(code); }
+  static is(value: unknown): value is SubagentError {
+    return Boolean(value && typeof value === "object" && subagentError in value);
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -59,7 +64,7 @@ function summarizeAvatar(avatar: NonNullable<SubagentAvatarInput>): SubagentAvat
 
 export function parseSubagentInput(value: unknown): SubagentInput {
   if (!isRecord(value)) throw new SubagentError("invalidInput", 400);
-  const { name, description, systemPrompt, model, thinkingLevel, skillIds, connectorIds } = value;
+  const { name, description, systemPrompt, model, thinkingLevel, skillIds, connectorIds, toolPermissions } = value;
   if (!validText(name, SUBAGENT_LIMITS.name) || !validText(description, SUBAGENT_LIMITS.description)
     || !validText(systemPrompt, SUBAGENT_LIMITS.systemPrompt)) throw new SubagentError("invalidInput", 400);
   if (model !== null && (!isRecord(model) || !validText(model.provider, 256) || !validText(model.modelId, 512))) {
@@ -77,6 +82,11 @@ export function parseSubagentInput(value: unknown): SubagentInput {
     throw new SubagentError("invalidConnector", 400);
   }
   const avatar = parseAvatar(value.avatar);
+  if (toolPermissions !== undefined && (!isRecord(toolPermissions)
+    || Object.keys(toolPermissions).length !== SUBAGENT_TOOL_PERMISSION_KEYS.length
+    || SUBAGENT_TOOL_PERMISSION_KEYS.some(key => typeof toolPermissions[key] !== "boolean"))) {
+    throw new SubagentError("invalidInput", 400);
+  }
   return {
     name: name.trim(), description: description.trim(), systemPrompt,
     model: model === null ? null : { provider: model.provider as string, modelId: model.modelId as string },
@@ -84,6 +94,7 @@ export function parseSubagentInput(value: unknown): SubagentInput {
     skillIds: [...new Set(skillIds)],
     ...(connectorIds !== undefined ? { connectorIds: [...new Set(connectorIds)].sort() } : {}),
     ...(value.capabilities !== undefined ? { capabilities: parseCapabilities(value.capabilities) } : {}),
+    ...(toolPermissions !== undefined ? { toolPermissions: toolPermissions as SubagentToolPermissions } : {}),
     ...(avatar !== undefined ? { avatar } : {}),
   };
 }
@@ -114,11 +125,12 @@ function readSubagentFile(directory: string, id: string): { profile: SubagentDef
       }
       return { id: ref.id, name: ref.name };
     });
-    const { name, description, systemPrompt, model, thinkingLevel, connectorIds, capabilities, avatar } = parseSubagentInput({ ...value, skillIds: skills.map(skill => skill.id) });
+    const { name, description, systemPrompt, model, thinkingLevel, connectorIds, capabilities, toolPermissions, avatar } = parseSubagentInput({ ...value, skillIds: skills.map(skill => skill.id) });
     const profile: SubagentDefinition = {
       schemaVersion: 1, id, name, description, systemPrompt, model, skills, ...(capabilities ? { capabilities } : {}),
       ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       ...(connectorIds !== undefined ? { connectorIds } : {}),
+      ...(toolPermissions ? { toolPermissions } : {}),
       ...(avatar ? { avatar: summarizeAvatar(avatar) } : {}), createdAt: value.createdAt, updatedAt: value.updatedAt,
     };
     return { profile, avatar: avatar ?? undefined };
@@ -155,7 +167,7 @@ export function getSubagentAvatar(agentDir: string, id: string, revision: string
   return Buffer.from(avatar.data, "base64");
 }
 
-type SavedFields = Pick<SubagentDefinition, "name" | "description" | "systemPrompt" | "model" | "thinkingLevel" | "skills" | "connectorIds" | "capabilities">;
+type SavedFields = Pick<SubagentDefinition, "name" | "description" | "systemPrompt" | "model" | "thinkingLevel" | "skills" | "connectorIds" | "capabilities" | "toolPermissions">;
 
 export function writeSubagent(agentDir: string, fields: SavedFields, previous?: SubagentDefinition, avatar?: SubagentAvatarInput) {
   const directory = join(agentDir, "eureka-subagents");
@@ -169,11 +181,13 @@ export function writeSubagent(agentDir: string, fields: SavedFields, previous?: 
   const storedAvatar = avatar === undefined ? record?.avatar : avatar;
   const thinkingLevel = fields.thinkingLevel === undefined ? record?.profile.thinkingLevel : fields.thinkingLevel;
   const connectorIds = fields.connectorIds ?? record?.profile.connectorIds;
+  const toolPermissions = fields.toolPermissions ?? record?.profile.toolPermissions;
   const subagent: SubagentDefinition = {
     ...fields, schemaVersion: 1, id: previous?.id ?? randomUUID(),
     createdAt: previous?.createdAt ?? updatedAt, updatedAt,
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     ...(connectorIds !== undefined ? { connectorIds } : {}),
+    ...(toolPermissions ? { toolPermissions } : {}),
     ...(storedAvatar ? { avatar: summarizeAvatar(storedAvatar) } : {}),
   };
   // Keep the image and its profile in the same atomic write.

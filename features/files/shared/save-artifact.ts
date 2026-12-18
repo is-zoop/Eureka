@@ -19,14 +19,32 @@ export async function saveArtifactAs(name: string, endpoint: string, isCurrent: 
       throw new Error(typeof error === "string" ? error : "文件产物保存失败。");
     }
   }
+  return saveStreamAs(name, endpoint, isCurrent, "文件产物读取失败，请刷新运行记录后重试。");
+}
+
+export async function saveStreamAs(name: string, endpoint: string, isCurrent: () => boolean, readError: string) {
+  if (!isCurrent()) return false;
   const picker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<{ createWritable: () => Promise<{ write: (bytes: Uint8Array) => Promise<void>; close: () => Promise<void>; abort: () => Promise<void> }> }> }).showSaveFilePicker;
   if (!picker) throw new Error("当前浏览器不支持选择保存路径，请使用 Eureka 桌面程序。");
   try {
     const handle = await picker.call(window, { suggestedName: name }); if (!isCurrent()) return false;
-    const response = await fetch(endpoint, { cache: "no-store" }); if (!response.ok || !response.body) throw new Error("文件产物读取失败，请刷新运行记录后重试。");
-    const reader = response.body.getReader(), writer = await handle.createWritable();
-    try { for (;;) { if (!isCurrent()) throw new DOMException("已取消", "AbortError"); const { value, done } = await reader.read(); if (done) break; await writer.write(value); } await writer.close(); return true; }
-    catch (error) { await reader.cancel().catch(() => {}); await writer.abort().catch(() => {}); throw error; }
-    finally { reader.releaseLock(); }
+    const response = await fetch(endpoint, { cache: "no-store" }); if (!response.ok || !response.body) throw new Error(readError);
+    const reader = response.body.getReader();
+    let writer;
+    try {
+      writer = await handle.createWritable();
+      for (;;) {
+        if (!isCurrent()) throw new DOMException("已取消", "AbortError");
+        const { value, done } = await reader.read();
+        if (done) break;
+        await writer.write(value);
+      }
+      await writer.close();
+      return true;
+    } catch (error) {
+      await reader.cancel().catch(() => {});
+      await writer?.abort().catch(() => {});
+      throw error;
+    } finally { reader.releaseLock(); }
   } catch (error) { if (error instanceof Error && error.name === "AbortError") return false; throw error; }
 }

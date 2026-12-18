@@ -63,12 +63,18 @@ function phoneRequest(route, { token, name = DEVICE_COOKIE, body, headers = {} }
   });
 }
 
-test("remote pairing and live session access stay separate from existing web access", async () => {
+test("remote pairing and live session access remain available with the local desktop gate enabled", async (t) => {
+  const previous = process.env.EUREKA_DESKTOP_ACCESS_TOKEN;
+  process.env.EUREKA_DESKTOP_ACCESS_TOKEN = "b".repeat(64);
+  t.after(() => {
+    if (previous === undefined) delete process.env.EUREKA_DESKTOP_ACCESS_TOKEN;
+    else process.env.EUREKA_DESKTOP_ACCESS_TOKEN = previous;
+  });
   const setup = { action: "configure", origin };
   assert.equal((await desktop.POST(desktopRequest(setup, "wrong"))).status, 403);
   assert.equal(proxy(phoneRequest("/remote")).status, 403);
   const ordinary = new NextRequest("http://127.0.0.1:8080/login", { headers: { host: "127.0.0.1:8080" } });
-  assert.equal(proxy(ordinary).headers.get("x-middleware-next"), "1");
+  assert.equal(proxy(ordinary).status, 403);
   assert.equal((await desktop.POST(desktopRequest(setup))).status, 200);
   assert.equal(proxy(phoneRequest("/")).headers.get("location"), origin + "/remote");
   assert.equal(proxy(phoneRequest("/login")).headers.get("location"), origin + "/remote");
@@ -84,7 +90,8 @@ test("remote pairing and live session access stay separate from existing web acc
   }
   const imageRoute = "/api/files/project/secret.png";
   assert.equal(unstable_doesMiddlewareMatch({ config: proxyConfig, url: imageRoute, headers: { host: new URL(origin).host } }), true);
-  assert.equal(unstable_doesMiddlewareMatch({ config: proxyConfig, url: imageRoute, headers: { host: "127.0.0.1:8080" } }), false);
+  assert.equal(unstable_doesMiddlewareMatch({ config: proxyConfig, url: imageRoute, headers: { host: "127.0.0.1:8080" } }), true);
+  assert.equal(proxy(new NextRequest(`http://127.0.0.1:8080${imageRoute}`, { headers: { host: "127.0.0.1:8080" } })).status, 403);
   assert.equal((await sessions.GET(phoneRequest("/api/remote-access/sessions"))).status, 401);
 
   const started = await desktop.POST(desktopRequest({ action: "start" })).then(response => response.json());
@@ -281,7 +288,7 @@ test("remote pairing and live session access stay separate from existing web acc
   assert.equal((await events.GET(phoneRequest(`${route}/events`, options), context)).status, 401);
   assert.equal((await account.GET(phoneRequest(accountRoute, options))).status, 401);
   assert.equal((await files.GET(phoneRequest(filesRoute, options), projectContext)).status, 401);
-  assert.equal(proxy(ordinary).headers.get("x-middleware-next"), "1");
+  assert.equal(proxy(ordinary).status, 403);
 });
 
 test("remote command choices exclude enterprise skills and extension command collisions", () => {

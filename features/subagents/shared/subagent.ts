@@ -1,6 +1,6 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { OrganizationCapabilityRef } from "@/features/extensions/shared/organization-capability";
-import type { SubagentCapabilityGrant } from "./subagent-capabilities";
+import type { SubagentCapabilityGrant, SubagentToolPermissions } from "./subagent-capabilities";
 import type { SubagentAvatar, SubagentAvatarInput } from "./subagent-avatar";
 
 export const SUBAGENT_LIMITS = { name: 80, description: 400, systemPrompt: 32_000, skills: 100, connectors: 512 } as const;
@@ -35,6 +35,7 @@ export interface SubagentDefinition {
   /** Missing in legacy profiles that inherit all enabled global connectors. */
   connectorIds?: string[];
   capabilities?: SubagentCapabilityGrant[];
+  toolPermissions?: SubagentToolPermissions;
   avatar?: SubagentAvatar;
   createdAt: string;
   updatedAt: string;
@@ -49,6 +50,7 @@ export interface SubagentInput {
   skillIds: string[];
   connectorIds?: string[];
   capabilities?: SubagentCapabilityGrant[];
+  toolPermissions?: SubagentToolPermissions;
   avatar?: SubagentAvatarInput;
 }
 

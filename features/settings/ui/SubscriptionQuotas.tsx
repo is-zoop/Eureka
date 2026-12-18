@@ -1,14 +1,14 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { ArrowUpRightIcon, ChevronDownIcon, TicketIcon } from "lucide-react";
+import { ArrowUpRightIcon, ChevronDownIcon, RefreshCwIcon, TicketIcon } from "lucide-react";
 import { useI18n } from "@/hooks/useI18n";
-import { invalidateSubscriptionQuotaPreview, useSubscriptionQuotaPreview, type useSubscriptionQuotas } from "@/features/settings/client/useSubscriptionQuotas";
+import { invalidateSubscriptionQuotaPreview, useSubscriptionQuotaPreview, useSubscriptionQuotas } from "@/features/settings/client/useSubscriptionQuotas";
 import { subscriptionUsagePages, type SubscriptionAccount, type SubscriptionResetCredit, type SubscriptionResetResult } from "@/features/settings/shared/subscription-quotas";
 import { cn } from "@/lib/utils";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { formatDate, QuotaWindow } from "./SubscriptionQuotaWindow";
-import { SettingsCard, SettingsSection } from "../../../components/SettingsLayout";
+import { SettingsCard, SettingsLayout, SettingsSection } from "../../../components/SettingsLayout";
 import { Button } from "../../../components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../../components/ui/collapsible";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../components/ui/dialog";
@@ -180,10 +180,30 @@ export function SubscriptionQuotaSettings({ state }: { state: QuotaState }) {
           {selection.credit.expiresAt && <div className="text-xs text-[var(--text-muted)]">{t("subscriptions.ticketExpiry", { date: formatDate(selection.credit.expiresAt, locale) })}</div>}
         </DialogBody>}
         <DialogFooter>
-          <button ref={cancelRef} type="button" className="h-8 rounded-[var(--radius-control)] border border-[var(--border)] px-3 text-xs hover:bg-[var(--bg-hover)]" disabled={pending} onClick={() => setSelection(null)}>{t("chat.cancel")}</button>
+          <Button ref={cancelRef} type="button" variant="outline" size="sm" disabled={pending} onClick={() => setSelection(null)}>{t("chat.cancel")}</Button>
           <Button size="sm" type="button" disabled={pending || !selection?.credit.quote} onClick={() => void confirm()}>{t(pending ? "subscriptions.submitting" : "subscriptions.confirmAction")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   </SettingsSection>;
+}
+
+export function SubscriptionQuotasPage() {
+  const { t } = useI18n();
+  const quotas = useSubscriptionQuotas(true);
+  const loading = quotas.status === "loading";
+  return (
+    <SettingsLayout
+      title={t("subscriptions.title")}
+      description={t("subscriptions.description")}
+      actions={
+        <Button variant="outline" size="sm" onClick={() => void quotas.refresh()} disabled={loading}>
+          <RefreshCwIcon size={14} strokeWidth={1.75} className={`mr-1.5 shrink-0 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
+          {t("usage.refresh")}
+        </Button>
+      }
+    >
+      <SubscriptionQuotaSettings state={quotas} />
+    </SettingsLayout>
+  );
 }

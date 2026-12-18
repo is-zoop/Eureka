@@ -63,6 +63,12 @@
 }
 .icon { flex-shrink: 0; }
 .icon :is(path, rect, circle) { vector-effect: non-scaling-stroke; }
+.automationIdle { overflow: visible; }
+.automationIdle path {
+  stroke: currentColor;
+  stroke-width: 0.5px;
+  stroke-linejoin: round;
+}
 
 .partnerIcon {
   display: inline-flex;

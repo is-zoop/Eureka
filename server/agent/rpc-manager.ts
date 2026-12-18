@@ -1,3 +1,4 @@
+import { BROWSER_OPEN_TOOLS, EUREKA_BROWSER_OPEN_EXTENSION } from "./browser-open-extension";
 import { EUREKA_IMAGE_GENERATION_EXTENSION, IMAGE_GENERATION_TOOL } from "./image-generation-extension";
 import { notifyRunningChange } from "./rpc-session-registry";
 import { appendBrowserRecordingTranscript, appendDormantRecordingTranscript, BROWSER_RECORDING_MESSAGE, parseBrowserRecordingTranscript, recordingApiSource, savedRecordingEntries } from "../../features/browser-recording/shared/recording-transcript";
@@ -5,7 +6,7 @@ import { readSessionArchives } from "../../features/sessions/server/session-arch
 import { recordingReferences, saveRecording } from "../../features/browser-recording/server/recording-store";
 import { CREATE_RECORDING_SKILL, EUREKA_BROWSER_RECORDING_EXTENSION, RECORDING_SCOPED_TOOLS } from "../../features/browser-recording/server/recording-extension";
 import { SAVE_ARCHIVE_SKILL } from "../../features/browser-recording/server/recording-archive-tools";
-import { bindRecordingReplayClient, parseRecordingBrowserTaskReply, parseReplayClientReply } from "../../features/browser-recording/server/recording-replay-client";
+import { bindRecordingReplayClient, parseBrowserReadReply, parseBrowserCookiesTaskReply, parseBrowserLoginTaskReply, parseRecordingBrowserTaskReply, parseReplayClientReply } from "../../features/browser-recording/server/recording-replay-client";
 import { RECORDING_REPLAY_CLIENT_PATTERN, replayFailure, replayFailureStageLabels, type RecordingReplayReply } from "../../features/browser-recording/shared/recording-replay-bridge";
 import { buildSessionCompletion, hasSessionCompletionListeners, publishSessionCompletion } from "../../features/sessions/server/session-completions";
 import { creationOwnerFromCwd } from "../../features/automation/authoring/automation-creation-auth";
@@ -40,12 +41,14 @@ import { getProviderEnvValue } from "@earendil-works/pi-ai/utils/provider-env";
 import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, initTheme, SessionManager, SettingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { subagentChatCommand } from "@/features/subagents/server/subagent-chat";
 import { extractRecentSubagentContext, generateSubagentAck, SUBAGENT_ACK_DEFER_MS, type SubagentAckTurn } from "@/features/subagents/server/subagent-ack";
-import { createSubagentCapabilities, SUBAGENT_MCP_TOOL, SUBAGENT_SCRIPT_TOOL, SUBAGENT_SKILL_TOOL } from "@/features/subagents/server/subagent-capability-runtime";
+import { createSubagentCapabilities } from "@/features/subagents/server/subagent-capability-runtime";
 import { subagentRequestIdentityKey } from "@/features/subagents/server/subagent-capability-identity";
 import { createSubagentKnowledgeTool, SUBAGENT_KNOWLEDGE_TOOL } from "@/features/subagents/server/subagent-knowledge-tool";
 import { createSubagentDelegation } from "@/features/subagents/server/subagent-delegation";
 import { MAX_DELEGATED_SUBAGENTS, SUBAGENT_DELEGATE_TOOL } from "@/features/subagents/shared/subagent-delegation";
-import { createSubagentSessionServices } from "@/features/subagents/server/subagent-session-services";
+import { createSubagentSessionServices, SUBAGENT_CHAT_ALLOWED_TOOLS } from "@/features/subagents/server/subagent-session-services";
+import { installSubagentScheduleChat } from "@/features/subagents/server/subagent-schedule-extension";
+import { SUBAGENT_SCHEDULE_RESULT_TOOL, SUBAGENT_SCHEDULE_TOOL } from "@/features/subagents/shared/subagent-schedule";
 import { getSubagent } from "@/features/subagents/server/subagent-store";
 import { selectSubagentModel } from "@/features/subagents/server/subagent-model";
 import { readSubagentChat, type SubagentChat } from "@/features/subagents/shared/subagent";
@@ -522,7 +525,7 @@ function withExtensionTools(session: AgentSessionLike, toolNames: string[]): str
   const extensionToolNames = session
     .getAllTools()
     .map((t) => t.name)
-    .filter((name) => !codingToolNames.has(name) && name !== PLAN_MODE_QUESTION_TOOL && name !== PLAN_MODE_COMPLETE_TOOL && name !== AUTOMATION_CHAT_TOOL && name !== IMAGE_GENERATION_TOOL && name !== SUBAGENT_DELEGATE_TOOL && !RECORDING_SCOPED_TOOLS.includes(name));
+    .filter((name) => !codingToolNames.has(name) && name !== PLAN_MODE_QUESTION_TOOL && name !== PLAN_MODE_COMPLETE_TOOL && name !== AUTOMATION_CHAT_TOOL && name !== IMAGE_GENERATION_TOOL && !BROWSER_OPEN_TOOLS.includes(name) && name !== SUBAGENT_DELEGATE_TOOL && !RECORDING_SCOPED_TOOLS.includes(name));
 
   return [...new Set([...toolNames, ...extensionToolNames])];
 }
@@ -677,7 +680,12 @@ export class AgentSessionWrapper {
             const branch = manager.getBranch();
             const offset = previousLeaf === null ? 0 : branch.findIndex((entry) => entry.id === previousLeaf) + 1;
             if (previousLeaf === null || offset > 0) {
-              const completion = buildSessionCompletion(branch, offset, manager.getSessionName());
+              let name = manager.getSessionName();
+              if (this.subagentChat) {
+                try { name = getSubagent(getAgentDir(), this.subagentChat.id).name; }
+                catch { /* Retain the session title if the partner profile cannot be read. */ }
+              }
+              const completion = buildSessionCompletion(branch, offset, name);
               if (completion) publishSessionCompletion({ sessionId: this.sessionId, ...completion });
             }
           } catch (error) {
@@ -748,7 +756,7 @@ export class AgentSessionWrapper {
     this.applyForcedEmptySystemPrompt();
   }
 
-  private async continueClarification(id: string, retry: boolean): Promise<void> {
+  private async continueClarification(id: string, retry: boolean, recordingReplayClient?: string): Promise<void> {
     const group = this.clarification.group(id);
     if (group.status !== "answered") throw new Error("请先提交本组问题的回答");
     if (group.continuation === "running" || group.continuation === "completed") return;
@@ -761,7 +769,11 @@ export class AgentSessionWrapper {
       const skills = this.inner.resourceLoader.getSkills().skills;
       await prepareComposerSelection(this.cwd, this.sessionId, group.task.plugins, skills, "");
       if (this.forceEmptySystemPrompt || !taskAllowsClarification(this.cwd, this.sessionId, group.task)) throw new Error("当前权限或插件状态不允许继续，请重新授权后重试；回答已保留");
-      await this.send({ type: "prompt", message: clarificationContinuationText(group) }, group);
+      await this.send({
+        type: "prompt",
+        message: clarificationContinuationText(group),
+        ...(recordingReplayClient ? { recordingReplayClient } : {}),
+      }, group);
     } catch (error) {
       this.clarification.finish(id, error instanceof Error ? error.message : String(error));
       throw error;
@@ -927,6 +939,7 @@ export class AgentSessionWrapper {
       }
       this.extensionsBound = true;
       this.applyForcedEmptySystemPrompt();
+      if (this.subagentChat) this.inner.setActiveToolsByName([SUBAGENT_KNOWLEDGE_TOOL]);
       // Extensions may register or re-enable tools during session_start. Reapply
       // the native plan-mode allow-list afterwards so an extension cannot bypass it.
       this.applyPlanModeRuntime();
@@ -1272,7 +1285,7 @@ export class AgentSessionWrapper {
           }
           const task = continuation?.task.automationTask ? { ...continuation.task, automationTask, owner } : continuation?.task ?? { id: randomUUID(), plugins: automationTask ? [] : selectedPlugins, clarificationEnabled: command.clarificationEnabled === true || Boolean(automationTask), automationTask, ...(owner ? { owner } : {}) };
           this.clarification.task = task;
-          this.clarification.allowed = !this.forceEmptySystemPrompt && this.inner.getActiveToolNames().some((name) => name !== PLAN_MODE_QUESTION_TOOL) && !this.planModeState.planModeActive && !isPlanExecution && taskAllowsClarification(this.cwd, this.sessionId, task);
+          this.clarification.allowed = !this.forceEmptySystemPrompt && (Boolean(this.subagentChat) || this.inner.getActiveToolNames().some((name) => name !== PLAN_MODE_QUESTION_TOOL)) && !this.planModeState.planModeActive && !isPlanExecution && taskAllowsClarification(this.cwd, this.sessionId, task);
           const tools = this.inner.getActiveToolNames().filter((name) => name !== PLAN_MODE_QUESTION_TOOL);
           if (!this.planModeState.planModeActive && !isPlanExecution && this.inner.getActiveToolNames().includes(PLAN_MODE_QUESTION_TOOL) !== this.clarification.allowed) this.inner.setActiveToolsByName(this.clarification.allowed ? [...tools, PLAN_MODE_QUESTION_TOOL] : tools);
           this.applyForcedEmptySystemPrompt();
@@ -1333,7 +1346,7 @@ export class AgentSessionWrapper {
             }
             clearRemotePrompt = trackRemotePrompt(this.inner.sessionManager);
             const clientId = command.recordingReplayClient;
-            if (!automationTask && !isPlanExecution && !continuation && !isRemoteAction() && typeof clientId === "string" && RECORDING_REPLAY_CLIENT_PATTERN.test(clientId)) {
+            if (!automationTask && !isPlanExecution && !isRemoteAction() && typeof clientId === "string" && RECORDING_REPLAY_CLIENT_PATTERN.test(clientId)) {
               recordingReplayClientId = clientId;
               clearRecordingReplayClient = bindRecordingReplayClient(this.inner.sessionManager, {
                 prompt: String(command.message ?? ""),
@@ -1354,6 +1367,40 @@ export class AgentSessionWrapper {
                   response => "value" in response ? parseRecordingBrowserTaskReply(response.value) : { error: "桌面操作已取消。" },
                   120_000, signal,
                   { timeout: 45_000, value: { error: "未收到桌面端接收录制任务的确认。可以在对话中重新发送录制指令。" } },
+                ),
+                readBrowser: (browserId, signal) => this.requestBrowserRead(clientId, browserId, signal),
+                visualBrowser: (browserId, args, signal) => this.requestExtensionUi<unknown>(
+                  { method: "recordingApiReplay", clientId, request: { browserAction: "visual", browserId, args } },
+                  { error: "网页视觉操作超时，结果未知，请重新观察。" },
+                  response => {
+                    if ("value" in response && response.value.length < 4_500_000) {
+                      try { return JSON.parse(response.value); } catch { /* invalid desktop response */ }
+                    }
+                    return { error: "网页视觉响应无效或已取消。" };
+                  },
+                  30_000, signal,
+                  { timeout: 15_000, value: { error: "桌面端未确认视觉操作。" } },
+                ),
+                openBrowser: ({ browserId, page }, signal) => this.requestExtensionUi(
+                  { method: "recordingApiReplay", clientId, request: { browserAction: "open", browserId, page } },
+                  { error: "未收到内置浏览器打开结果。" } as ReturnType<typeof parseRecordingBrowserTaskReply>,
+                  response => "value" in response ? parseRecordingBrowserTaskReply(response.value, "无法读取内置浏览器打开结果。") : { error: "打开内置浏览器已取消。" },
+                  45_000, signal,
+                  { timeout: 15_000, value: { error: "未收到桌面端打开内置浏览器的确认，请回到当前会话后重试。" } },
+                ),
+                getBrowserCookies: ({ browserId, page }, signal) => this.requestExtensionUi(
+                  { method: "recordingApiReplay", clientId, request: { browserAction: "cookies", browserId, page } },
+                  { error: "未收到内置浏览器 Cookie 读取结果。" },
+                  response => "value" in response ? parseBrowserCookiesTaskReply(response.value) : { error: "读取内置浏览器 Cookie 已取消。" },
+                  30_000, signal,
+                  { timeout: 15_000, value: { error: "未收到桌面端读取内置浏览器 Cookie 的确认，请回到当前会话后重试。" } },
+                ),
+                fillBrowserLogin: ({ browserId, page, username, submit }, signal) => this.requestExtensionUi(
+                  { method: "recordingApiReplay", clientId, request: { browserAction: "login_saved", browserId, ...(page ? { page } : {}), ...(username ? { username } : {}), ...(submit !== undefined ? { submit } : {}) } },
+                  { error: "未收到内置浏览器自动登录结果。" },
+                  response => "value" in response ? parseBrowserLoginTaskReply(response.value) : { error: "使用已保存账号登录已取消。" },
+                  60_000, signal,
+                  { timeout: 15_000, value: { error: "未收到桌面端执行自动登录的确认，请回到当前会话后重试。" } },
                 ),
                 archiveSaved: async (id, reply, source, failed) => {
                   await appendBrowserRecordingTranscript(this.inner, { request: undefined, reply }, id, source, failed, true);
@@ -1518,12 +1565,15 @@ export class AgentSessionWrapper {
       case "answer_clarification": {
         this.clarification.refresh();
         const group = this.clarification.answer(command.groupId, command.responses as UserInputResponse[]);
-        if (group.continuation === "ready") await this.continueClarification(group.id, false);
+        const replayClient = typeof command.recordingReplayClient === "string" ? command.recordingReplayClient : undefined;
+        if (group.continuation === "ready") await this.continueClarification(group.id, false, replayClient);
         return this.clarification.state;
       }
-      case "retry_clarification":
-        await this.continueClarification(String(command.groupId), true);
+      case "retry_clarification": {
+        const replayClient = typeof command.recordingReplayClient === "string" ? command.recordingReplayClient : undefined;
+        await this.continueClarification(String(command.groupId), true, replayClient);
         return this.clarification.state;
+      }
       case "cancel_clarification":
         this.clarification.refresh();
         this.clarification.cancel(command.groupId);
@@ -2376,6 +2426,17 @@ export class AgentSessionWrapper {
     });
   }
 
+  private requestBrowserRead(clientId: string, browserId: string, signal?: AbortSignal) {
+    // The desktop dispatches the native read only after its receipt is accepted.
+    return this.requestExtensionUi<ReturnType<typeof parseBrowserReadReply>>(
+      { method: "recordingApiReplay", clientId, request: { browserAction: "read", browserId } },
+      { error: "桌面端已接收读取请求，但未在时限内返回网页内容。" },
+      response => "value" in response ? parseBrowserReadReply(response.value) : { error: "已取消读取网页。" },
+      30_000, signal,
+      { timeout: 15_000, value: { error: "未收到桌面端读取网页的确认，请回到发起请求的会话重试。" } },
+    );
+  }
+
   private requestExtensionUi<T>(
     request: ExtensionUiRequestBody,
     defaultValue: T,
@@ -2818,7 +2879,7 @@ export async function startRpcSession(
     // Determine which tools to pass based on requested toolNames.
     // Since v0.68.0, session creation expects string[] tool names instead of Tool[] instances.
     let toolsOption: string[] | undefined;
-    if (creation || subagent) toolsOption = subagent ? [SUBAGENT_KNOWLEDGE_TOOL, SUBAGENT_MCP_TOOL, SUBAGENT_SCRIPT_TOOL, SUBAGENT_SKILL_TOOL] : [];
+    if (creation || subagent) toolsOption = subagent ? [...SUBAGENT_CHAT_ALLOWED_TOOLS] : [];
     if (toolNames !== undefined && !creation && !subagent) {
       // toolNames === [] -> "all off" (an empty allow-list disables every tool).
       // Otherwise DO NOT pass a builtin-only allow-list: passing CODING_TOOL_NAMES
@@ -2835,13 +2896,15 @@ export async function startRpcSession(
     // Gate untrusted project extensions so opening a repository does not run
     // its .pi/extensions code automatically (see lib/project-trust.ts, #236).
     const trustReloadOptions = projectTrustReloadOptions(sessionCwd, agentDir);
-    const subagentCapabilities = subagent ? createSubagentCapabilities(agentDir, subagent.id) : null;
+    const subagentCapabilities = subagent ? createSubagentCapabilities(agentDir, subagent.id, undefined,
+      [SUBAGENT_SCHEDULE_TOOL, SUBAGENT_SCHEDULE_RESULT_TOOL], { includeLocalTools: true }) : null;
     const subagentDelegation = subagent || creation ? undefined : createSubagentDelegation(agentDir);
-    const services = subagent ? await createSubagentSessionServices(agentDir, sessionCwd, subagent, subagentCapabilities!) : await createAgentSessionServices({
+    const services = subagent ? await createSubagentSessionServices(agentDir, sessionCwd, subagent, subagentCapabilities!,
+      installSubagentScheduleChat(agentDir, subagent.id)) : await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
       resourceLoaderOptions: {
-        extensionFactories: creation?[]:[EUREKA_NATIVE_PLAN_EXTENSION, EUREKA_AUTOMATION_INTAKE_EXTENSION, EUREKA_AUTOMATION_CHAT_EXTENSION, installHazeManagedMcpRuntime, installNativeMcpRuntime, installUiWaitRuntime, installPluginBrowserHandoff, EUREKA_MCP_EXTENSION, EUREKA_TASK_PROGRESS_EXTENSION, EUREKA_WRITE_DIFF_EXTENSION, EUREKA_IMAGE_GENERATION_EXTENSION, EUREKA_BROWSER_RECORDING_EXTENSION, subagentDelegation!.extension, EUREKA_PROMPT_POLICY_EXTENSION],
+        extensionFactories: creation?[]:[EUREKA_NATIVE_PLAN_EXTENSION, EUREKA_AUTOMATION_INTAKE_EXTENSION, EUREKA_AUTOMATION_CHAT_EXTENSION, installHazeManagedMcpRuntime, installNativeMcpRuntime, installUiWaitRuntime, installPluginBrowserHandoff, EUREKA_MCP_EXTENSION, EUREKA_TASK_PROGRESS_EXTENSION, EUREKA_WRITE_DIFF_EXTENSION, EUREKA_IMAGE_GENERATION_EXTENSION, EUREKA_BROWSER_OPEN_EXTENSION, EUREKA_BROWSER_RECORDING_EXTENSION, subagentDelegation!.extension, EUREKA_PROMPT_POLICY_EXTENSION],
         ...(creation?{noExtensions:true,noSkills:true,noPromptTemplates:true,noContextFiles:true}:{}),
         skillsOverride: (base) => applyOrganizationPluginSkills(sessionCwd, applyHazeProjectSkillOverrides(sessionCwd, base)),
       },

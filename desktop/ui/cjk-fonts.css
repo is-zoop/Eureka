@@ -1,0 +1,9 @@
+:root {
+  --font-cjk:
+    var(--font-ui-sc, "Noto Sans SC"),
+    "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI",
+    "Source Han Sans SC", "Source Han Sans SC VF",
+    "Source Han Sans CN", "Source Han Sans CN VF",
+    "思源黑体", "思源黑体 VF", "思源黑体 CN", "思源黑体 CN VF",
+    "PingFang SC", "Hiragino Sans GB";
+}

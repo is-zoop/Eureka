@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { cookies, headers } from "next/headers";
 import { fontVariableClasses } from "@/lib/app-fonts";
 import { PwaRegistration } from "@/features/workspace/ui/PwaRegistration";
 import { DesktopNativeBridge } from "@/features/workspace/ui/DesktopNativeBridge";
@@ -10,6 +11,10 @@ import { I18nProvider } from "@/hooks/useI18n";
 import { NotificationProvider } from "@/features/workspace/ui/Notifications";
 import { FontSizePreference } from "@/features/workspace/ui/FontSizePreference";
 import { FONT_SIZE_BOOTSTRAP_SCRIPT } from "@/features/settings/shared/font-size-preference";
+import { THEME_BOOTSTRAP_SCRIPT } from "@/features/settings/shared/theme-preference";
+import { DesktopPetVisibilityProvider } from "@/features/pets/client/desktop-pet-visibility";
+import { BROWSER_PREFERENCE_COOKIE } from "@/features/settings/shared/browser-preference-keys";
+import { browserPreferenceId, browserPreferencesBootstrap, canReadBrowserPreferences, localPreferenceOrigin, readBrowserPreferences } from "@/features/settings/server/browser-preferences";
 
 export const metadata: Metadata = {
   title: "Eureka",
@@ -52,15 +57,22 @@ export const viewport: Viewport = {
   ],
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const [requestHeaders, requestCookies] = await Promise.all([headers(), cookies()]);
+  const preferenceId = browserPreferenceId(requestCookies.get(BROWSER_PREFERENCE_COOKIE)?.value);
+  const loadPreferences = localPreferenceOrigin(requestHeaders) && canReadBrowserPreferences(requestCookies);
+  const preferences = loadPreferences
+    ? preferenceId ? await readBrowserPreferences(preferenceId).catch(() => null) : {}
+    : null;
   return (
     <html lang="en" translate="no" className={`${fontVariableClasses} notranslate`} suppressHydrationWarning>
       <head>
         <meta name="google" content="notranslate" />
+        {preferences && <script dangerouslySetInnerHTML={{ __html: browserPreferencesBootstrap(preferences) }} />}
         <script dangerouslySetInnerHTML={{ __html: FONT_SIZE_BOOTSTRAP_SCRIPT }} />
         <script
           dangerouslySetInnerHTML={{
@@ -69,7 +81,7 @@ export default function RootLayout({
         />
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem("pi-theme");var dark=t==="dark"||((t==null||t===""||t==="auto")&&window.matchMedia("(prefers-color-scheme: dark)").matches);if(dark)document.documentElement.classList.add("dark")}catch(e){}})();`,
+            __html: THEME_BOOTSTRAP_SCRIPT,
           }}
         />
       </head>
@@ -77,7 +89,14 @@ export default function RootLayout({
         <FontSizePreference />
         <ThemeAwareFavicon />
         <DesktopNativeBridge />
-        <I18nProvider><NotificationProvider><DesktopMenus /><div className="eureka-desktop-content">{children}</div></NotificationProvider></I18nProvider>
+        <I18nProvider>
+          <NotificationProvider>
+            <DesktopPetVisibilityProvider>
+              <DesktopMenus />
+              <div className="eureka-desktop-content">{children}</div>
+            </DesktopPetVisibilityProvider>
+          </NotificationProvider>
+        </I18nProvider>
         <PwaRegistration />
       </body>
     </html>

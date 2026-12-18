@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { isApiRequestOriginAllowed } from "../../../lib/request-security";
+import { desktopLoopbackOrigin } from "../../../lib/desktop-loopback";
 import { remoteAccessStore, remoteAdminToken, remoteOrigin } from "./store";
 
 export const REMOTE_DESKTOP_PATH = "/api/remote-access/desktop";
@@ -30,7 +31,8 @@ export function remoteServeRequest(request: Request) {
 export function isRemoteDesktopRequest(request: Request) {
   const token = request.headers.get("x-eureka-remote-admin") ?? "";
   const expected = remoteAdminToken();
-  return request.method === "POST" && request.headers.get("host") === "127.0.0.1:8080"
+  const origin = desktopLoopbackOrigin();
+  return origin !== null && request.method === "POST" && request.headers.get("host") === new URL(origin).host
     && new URL(request.url).protocol === "http:" && !request.headers.has("tailscale-user-login")
     && isApiRequestOriginAllowed(request) && /^[a-f0-9]{64}$/.test(token) && expected !== null
     && timingSafeEqual(Buffer.from(token), Buffer.from(expected));

@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AutomationSchedules } from "../../automation/ui/AutomationSchedules";
-import { BrowserSettings } from "./BrowserSettings";
 import { AutomationPublicationAiSettings } from "../../automation/ui/AutomationPublicationAiSettings";
 import { RefreshCwIcon } from "lucide-react";
 import type { AutomationAppIndex } from "@/features/automation/shared/automation-app";
@@ -67,7 +66,6 @@ export function AutomationSettings() {
   return <SettingsLayout title={t("settings.automation")} description={t("automationSettings.description")} actions={<Button variant="outline" size="icon" disabled={loading || busy} onClick={() => void load()} aria-label={t("automationSettings.refresh")}><RefreshCwIcon size={15} /></Button>}>
     {error && !target && <p role="alert" className="m-0 text-sm text-[var(--danger,#b42318)]">{error}</p>}
     <AutomationPublicationAiSettings />
-    <BrowserSettings embedded />
     {index && <SettingsSection title={t("automationSchedule.title")} description={t("automationSchedule.manageHint")}><SettingsCard className="px-4"><AutomationSchedules index={index}/></SettingsCard></SettingsSection>}
     <SettingsSection title={t("automationSettings.retained")} description={t("automationSettings.retainedDescription")} meta={index ? retained.length : undefined}>
       <SettingsCard>

@@ -1,4 +1,5 @@
 import "server-only";
+import { desktopLoopbackOrigin } from "../desktop-loopback";
 
 export type AuthConfig = {
   provider: "haze-oidc";
@@ -17,9 +18,17 @@ export function getAuthConfig(): AuthConfig | null {
   const provider = required("EUREKA_AUTH_PROVIDER") ?? "haze-oidc";
   const issuer = required("EUREKA_AUTH_HAZE_ISSUER");
   const clientId = required("EUREKA_AUTH_CLIENT_ID");
-  const redirectUri = required("EUREKA_AUTH_REDIRECT_URI");
+  let redirectUri = required("EUREKA_AUTH_REDIRECT_URI");
   const sessionSecret = required("EUREKA_AUTH_SESSION_SECRET");
   if (!issuer || !clientId || !redirectUri || !sessionSecret || sessionSecret.length < 32 || provider !== "haze-oidc") return null;
+  if (process.env.EUREKA_DESKTOP_PORT !== undefined) {
+    const origin = desktopLoopbackOrigin();
+    const callback = URL.canParse(redirectUri) ? new URL(redirectUri) : null;
+    if (!origin || !callback || callback.protocol !== "http:" || callback.hostname !== "127.0.0.1"
+      || callback.pathname !== "/api/marketplace-auth/callback/haze" || callback.username || callback.password
+      || callback.href.includes("?") || callback.href.includes("#")) return null;
+    redirectUri = new URL(callback.pathname, origin).href;
+  }
   return { provider, issuer: issuer.replace(/\/$/, ""), clientId, redirectUri, sessionSecret };
 }
 

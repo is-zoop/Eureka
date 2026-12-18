@@ -8,10 +8,33 @@ import type { SourceReadInput } from "./automation-authoring-source";
 import type { AuthorCheck } from "./automation-authoring-types";
 import type { AuthorWriteOptions } from "./automation-authoring-edit";
 import { projectAuthoringHistory } from "./automation-authoring-history";
+import { authorVisualBrowser } from "./automation-authoring";
+import { executeVisual, visualGuide, visualParameters } from "../../../server/agent/browser-visual";
 const retired=["eureka_app_test","eureka_app_validate"];
 const result=(value:unknown)=>({content:[{type:"text" as const,text:JSON.stringify(value)}],details:{automationAuthoring:true}});
 export const EUREKA_AUTOMATION_INTAKE_EXTENSION: InlineExtension = { name: "eureka-automation-intake", hidden: true, factory: pi => {
   pi.on("context",event=>({messages:projectAuthoringHistory(event.messages)}));
+  pi.registerTool({
+    name:"eureka_app_visual", label:"视觉探索网页", executionMode:"sequential",
+    description:"After eureka_app_browser open, inspect the authorized site for read-only discovery. No business mutations or candidate execution. " + visualGuide,
+    parameters:visualParameters,
+    async execute(_id,input,signal,_update,ctx) {
+      const task = activeAutomationTask(ctx.sessionManager);
+      if (!task) throw new Error("仅当前自动化探索可用。");
+      assertAutomationTaskIdentity(task.task);
+      const browser = await authorVisualBrowser(task.task);
+      const abort = () => browser.close("视觉探索已取消。");
+      signal?.throwIfAborted();
+      signal?.addEventListener("abort",abort,{once:true});
+      try {
+        return await executeVisual(browser,input,async args => {
+          assertAutomationTaskIdentity(task.task);
+          if (await authorVisualBrowser(task.task) !== browser) throw new Error("探索网页已切换。");
+          return browser.authorVisual(args,signal);
+        },true,message => ctx.ui.confirm("确认网页探索操作",message,{signal,timeout:60000}));
+      } finally { signal?.removeEventListener("abort",abort); }
+    },
+  });
   pi.on("before_agent_start", (_event, ctx) => {
     const task = activeAutomationTask(ctx.sessionManager);
     pi.setActiveTools(pi.getActiveTools().filter(name=>!retired.includes(name)));

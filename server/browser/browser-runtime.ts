@@ -2,13 +2,14 @@ import { launchBrowserWindow, type NativeBrowserWindow } from "./browser-window-
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import type { Browser, BrowserContext, Page, CDPSession } from "playwright";
-import type { BrowserState, BrowserEvent, BrowserAction, BrowserPresentation } from "../../features/workspace/platform/browser-types";
+import type { Browser, BrowserContext, Download, Page, CDPSession } from "playwright";
+import { WORKSPACE_BROWSER_SESSION_ID, type BrowserState, type BrowserEvent, type BrowserAction, type BrowserPresentation } from "../../features/workspace/platform/browser-types";
 import { readRuntimeHazeSession } from "../../lib/auth/runtime-session";
+import { BrowserDownloads } from "./browser-downloads";
 
 type PanelSize = { width: number; height: number };
 type Tab = { id: string; page: Page; cdp: CDPSession; streaming: boolean; chain: Promise<unknown>; reuseKey?: string; opened?: boolean; title?: string; loading?: boolean; panelSize?: PanelSize; zoomPercent?: number };
-type Entry = { nativeWindow?: NativeBrowserWindow; requestRouting?: boolean; presentation?: BrowserPresentation; panelSize?: PanelSize; tabStarts?: Map<Page, Promise<Tab>>; key: string; owner: string; sessionId: string; context: BrowserContext; tabs: Map<string, Tab>; activeTabId: string | null; error?: string; openRevision?: number; timer?: ReturnType<typeof setTimeout>; closing?: boolean; openChain: Promise<unknown> };
+type Entry = { nativeWindow?: NativeBrowserWindow; requestRouting?: boolean; presentation?: BrowserPresentation; panelSize?: PanelSize; tabStarts?: Map<Page, Promise<Tab>>; downloads?: BrowserDownloads; key: string; owner: string; sessionId: string; context: BrowserContext; tabs: Map<string, Tab>; activeTabId: string | null; error?: string; openRevision?: number; timer?: ReturnType<typeof setTimeout>; closing?: boolean; openChain: Promise<unknown> };
 type Listener = (event: BrowserEvent) => void;
 type Store = { nativeWindows?: Set<NativeBrowserWindow>; nativeCleanupInstalled?: boolean; browser?: Promise<Browser>; windowBrowser?: Promise<Browser>; entries: Map<string, Entry>; starting: Map<string, Promise<Entry>>; listeners: Map<string, Set<Listener>>; viewers: Map<string, Set<Listener>>; cleanupInstalled?: boolean };
 declare global { var __eurekaBrowserRuntime: Store | undefined }
@@ -35,13 +36,35 @@ function displayUrl(url: string) {
 }
 export function browserState(owner: string, sessionId: string): BrowserState {
   const entry = store.entries.get(key(owner, sessionId));
-  return { sessionId, presentation: entry?.presentation, openRevision: entry?.openRevision ?? 0, activeTabId: entry?.activeTabId ?? null, tabs: entry ? [...entry.tabs.values()].map((tab) => ({ id: tab.id, title: tab.page.isClosed() ? "已关闭" : tab.title || "网页", url: displayUrl(tab.page.url()), loading: Boolean(tab.loading), zoomPercent: tab.zoomPercent ?? 100 })) : [], ...(entry?.error ? { error: entry.error } : {}) };
+  const download = entry?.downloads?.pending;
+  return { sessionId, presentation: entry?.presentation, openRevision: entry?.openRevision ?? 0, activeTabId: entry?.activeTabId ?? null, tabs: entry ? [...entry.tabs.values()].map((tab) => ({ id: tab.id, title: tab.page.isClosed() ? "已关闭" : tab.title || "网页", url: displayUrl(tab.page.url()), loading: Boolean(tab.loading), zoomPercent: tab.zoomPercent ?? 100 })) : [], ...(download ? { download } : {}), ...(entry?.error ? { error: entry.error } : {}) };
 }
 function publish(entry: Entry, event?: BrowserEvent) {
   if (entry.closing) return;
   for (const listener of (event?.type === "frame" ? store.viewers.get(entry.key) : store.listeners.get(entry.key)) ?? []) listener(event ?? { type: "state", state: browserState(entry.owner, entry.sessionId) });
 }
 function report(entry: Entry, message: string) { entry.error = message; publish(entry); }
+export function takeBrowserDownload(owner: string, sessionId: string, id: string, signal: AbortSignal) {
+  assertOwner(owner);
+  return store.entries.get(key(owner, sessionId))?.downloads?.take(id, signal);
+}
+export function cancelBrowserDownload(owner: string, sessionId: string, id: string) {
+  assertOwner(owner);
+  return store.entries.get(key(owner, sessionId))?.downloads?.cancel(id) ?? false;
+}
+function observeDownloads(entry: Entry, page: Page) {
+  page.on("download", (download: Download) => {
+    if (entry.closing || currentOwner() !== entry.owner) { void download.cancel().catch(() => {}); return; }
+    entry.downloads!.offer(download);
+  });
+}
+async function navigate(operation: Promise<unknown>) {
+  try { await operation; }
+  catch (error) {
+    // Chromium keeps the current document when a navigation becomes an attachment.
+    if (!(error instanceof Error && error.message.includes("Download is starting"))) throw error;
+  }
+}
 function runtimeExecutable(fallback: string) {
   if (process.env.EUREKA_BROWSER_EXECUTABLE) return process.env.EUREKA_BROWSER_EXECUTABLE;
   const descriptor = resolve(process.cwd(), "browser", "runtime.json");
@@ -150,7 +173,6 @@ async function createTab(entry: Entry, page: Page, reuseKey?: string): Promise<T
   page.on("close", () => { entry.tabs.delete(tab.id); if (entry.activeTabId === tab.id) entry.activeTabId = [...entry.tabs.keys()].at(-1) ?? null; refreshStreams(entry); publish(entry); if (entry.nativeWindow && !entry.tabs.size && !entry.context.pages().length && !entry.closing) void closeBrowser(entry.owner, entry.sessionId); });
   page.on("dialog", (dialog) => { void dialog.dismiss().catch(() => {}); report(entry, "网页弹出了对话框，已取消；本期不支持网页对话框交互。"); });
   page.on("filechooser", () => report(entry, "本期不支持网页文件上传。"));
-  page.on("download", (download) => { void download.cancel().catch(() => {}); report(entry, "本期不支持网页文件下载。"); });
   if (entry.presentation === "embedded") await embedTab(entry, tab);
   refreshStreams(entry); publish(entry);
   return tab;
@@ -179,13 +201,14 @@ async function ensure(owner: string, sessionId: string, presentation?: BrowserPr
     } else {
       const instance = await browser();
       assertOwner(owner);
-      context = await instance.newContext({ viewport: DEFAULT_PANEL_SIZE, deviceScaleFactor: 1, acceptDownloads: false });
+      context = await instance.newContext({ viewport: DEFAULT_PANEL_SIZE, deviceScaleFactor: 1, acceptDownloads: true });
     }
     try { assertOwner(owner); } catch (error) {
       if (nativeWindow) { store.nativeWindows?.delete(nativeWindow); await nativeWindow.close(); } else await context.close();
       throw error;
     }
     const entry: Entry = { nativeWindow, requestRouting: !nativeWindow, presentation, key: id, owner, sessionId, context, tabs: new Map(), activeTabId: null, openChain: Promise.resolve() };
+    entry.downloads = new BrowserDownloads(() => publish(entry), () => report(entry, "网页文件下载失败，请从网页重试。"), () => !entry.closing && currentOwner() === owner);
     try {
       store.entries.set(id, entry);
       // Plugin panels retain their navigation guard. Automation uses the
@@ -195,11 +218,18 @@ async function ensure(owner: string, sessionId: string, presentation?: BrowserPr
         if (route.request().isNavigationRequest() && !/^https?:\/\//i.test(route.request().url())) return route.abort();
         return route.continue();
       });
-      context.on("page", (page) => { void page.opener().then((opener) => opener || nativeWindow ? addTab(entry, page) : undefined).catch(() => report(entry, "无法创建浏览器标签页")); });
+      const observed = new WeakSet<Page>();
+      const watchDownloads = (page: Page) => {
+        if (!observed.has(page)) { observed.add(page); observeDownloads(entry, page); }
+      };
+      context.on("page", (page) => {
+        watchDownloads(page);
+        void page.opener().then((opener) => opener || nativeWindow ? addTab(entry, page) : undefined).catch(() => report(entry, "无法创建浏览器标签页"));
+      });
       context.on("close", () => { if (!entry.closing) void closeBrowser(owner, sessionId); });
       if (nativeWindow) {
         nativeWindow.browser.on("disconnected", () => { if (!entry.closing) void closeBrowser(owner, sessionId); });
-        for (const page of context.pages()) await addTab(entry, page);
+        for (const page of context.pages()) { watchDownloads(page); await addTab(entry, page); }
       }
       scheduleIdle(entry);
       return entry;
@@ -231,7 +261,7 @@ export async function openBrowser(owner: string, sessionId: string, url = "about
     entry.openRevision = Math.max(Date.now(), (entry.openRevision ?? 0) + 1);
     refreshStreams(entry);
     if (destination !== "about:blank" && !(options?.resume && tab.opened)) {
-      await enqueue(tab, async () => { await tab.page.goto(destination, { waitUntil: "domcontentloaded", timeout: 30_000 }); tab.opened = true; });
+      await enqueue(tab, async () => { await navigate(tab.page.goto(destination, { waitUntil: "domcontentloaded", timeout: 30_000 })); tab.opened = true; });
     }
     if (entry.nativeWindow) await presentBrowser(entry, entry.tabs.get(entry.activeTabId!) ?? tab, options?.presentation ?? entry.presentation!);
     publish(entry);
@@ -312,15 +342,15 @@ export async function browserAction(owner: string, sessionId: string, action: Br
     switch (action.action) {
       case "close-tab": await tab.page.close(); break;
       case "navigate": {
-        await tab.page.goto(browserUrl(action.url), { waitUntil: "domcontentloaded", timeout: 30_000 });
+        await navigate(tab.page.goto(browserUrl(action.url), { waitUntil: "domcontentloaded", timeout: 30_000 }));
         // The DOM event publishes its title asynchronously. Include it in the
         // command response too, so the launcher can label the new tab at once.
         tab.title = await tab.page.title().catch(() => tab.title);
         break;
       }
-      case "back": await tab.page.goBack({ waitUntil: "domcontentloaded", timeout: 30_000 }); break;
-      case "forward": await tab.page.goForward({ waitUntil: "domcontentloaded", timeout: 30_000 }); break;
-      case "reload": await tab.page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 }); break;
+      case "back": await navigate(tab.page.goBack({ waitUntil: "domcontentloaded", timeout: 30_000 })); break;
+      case "forward": await navigate(tab.page.goForward({ waitUntil: "domcontentloaded", timeout: 30_000 })); break;
+      case "reload": await navigate(tab.page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 })); break;
       case "resize": {
         const size = { width: Math.round(finite(action.width, 240, 2560)), height: Math.round(finite(action.height, 180, 1600)) };
         if (entry.presentation === "embedded" || tab.zoomPercent !== undefined) await applyPanelMetrics(tab, size);
@@ -378,6 +408,7 @@ export async function closeBrowser(owner: string, sessionId: string) {
   const entry = store.entries.get(id);
   if (!entry || entry.closing) return;
   entry.closing = true;
+  entry.downloads?.close();
   if (entry.timer) clearTimeout(entry.timer);
   store.entries.delete(id);
   if (entry.nativeWindow) {
@@ -411,6 +442,40 @@ if (!store.cleanupInstalled) {
 }
 
 export function hasBrowser(owner: string, sessionId: string) { return store.entries.has(key(owner, sessionId)); }
+
+export async function getBrowserCookies(owner: string, sessionId: string, url: string): Promise<{
+  url: string;
+  cookies: Record<string, string>;
+  cookieHeader: string;
+  count: number;
+}> {
+  assertOwner(owner);
+  const destination = browserUrl(url);
+  if (destination === "about:blank") throw new Error("请输入完整的 HTTP/HTTPS 网页地址");
+  const isHttps = destination.startsWith("https://");
+  const candidateSessionIds = sessionId === WORKSPACE_BROWSER_SESSION_ID
+    ? [sessionId]
+    : [sessionId, WORKSPACE_BROWSER_SESSION_ID];
+
+  for (const candidateId of candidateSessionIds) {
+    const entry = store.entries.get(key(owner, candidateId));
+    if (!entry || entry.closing) continue;
+    const raw = await entry.context.cookies([destination]);
+    const cookies: Record<string, string> = {};
+    const pairs: string[] = [];
+    for (const item of raw) {
+      if (!isHttps && item.secure) continue;
+      if (!item.name) continue;
+      pairs.push(`${item.name}=${item.value}`);
+      if (!(item.name in cookies)) cookies[item.name] = item.value;
+    }
+    const count = Object.keys(cookies).length;
+    if (count > 0) {
+      return { url: destination, cookies, cookieHeader: pairs.join("; "), count };
+    }
+  }
+  return { url: destination, cookies: {}, cookieHeader: "", count: 0 };
+}
 
 if (!store.nativeCleanupInstalled) {
   store.nativeCleanupInstalled = true;

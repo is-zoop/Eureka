@@ -247,7 +247,9 @@ export function SubagentCapabilities({ section, grants, skillIds, connectorIds, 
         <span className="min-w-0 break-words">
           {label}
           {option.runtime && <span className="ml-2 text-xs text-[var(--text-muted)]">{option.runtime}</span>}
-          {option.kind === "mcp" && <span className="ml-2 text-xs text-[var(--text-muted)]">{t(option.readOnly ? "subagents.capabilityReadOnly" : "subagents.capabilityConfirm")}</span>}
+          {option.kind === "mcp" && <span className="ml-2 text-xs text-[var(--text-muted)]">
+            {t(option.readOnly ? "subagents.capabilityReadOnly" : "subagents.toolPermission.mcpOther")}
+          </span>}
           {(stale || option.status || option.description) && <span className="mt-0.5 block text-xs text-[var(--text-muted)]">
             {stale ? t("subagents.capabilityChanged") : option.status ? t(`subagents.capabilityStatus.${option.status}`) : option.description}
           </span>}
@@ -267,12 +269,23 @@ export function SubagentCapabilities({ section, grants, skillIds, connectorIds, 
     const transport = connector.transport === "http" ? "HTTP" : "stdio";
     const status = connector.status ? t(`subagents.capabilityStatus.${connector.status}`) : undefined;
     const checked = connectorIds?.includes(connector.id) ?? !connector.status;
-    const discoveryLabel = t(loading === connector.id ? "subagents.capabilityReading" : "subagents.capabilityDiscover");
+    const reading = loading === connector.id;
+    const discoveryDisabled = disabled || Boolean(connector.status || loading);
     const discoveryError = connectionError?.id === connector.id ? connectionError.key : undefined;
     const noTools = discovered.has(connector.id) && !tools.length;
+    const canRefreshTools = tools.length > 0 || noTools;
+    const accessLabel = tools.length ? t("subagents.capabilityToolSelection", {
+      selected: tools.filter(selected).length, total: tools.length,
+    }) : undefined;
     return (
       <CapabilityCard key={connector.id} name={connector.label} icon={icon}
-        meta={status ? `${transport} · ${status}` : transport} expanded={expanded} onToggle={() => setExpanded(connector.id, !expanded)}
+        meta={[transport, status ?? accessLabel].filter(Boolean).join(" · ")} expanded={expanded}
+        onToggle={() => {
+          setExpanded(connector.id, !expanded);
+          if (!expanded && plugin && connector.transport === "http" && !discoveryDisabled && !discoveryError && !canRefreshTools) {
+            void discover(connector);
+          }
+        }}
         selection={!plugin && <Checkbox checked={checked} aria-label={connector.label}
           disabled={disabled || (!checked && Boolean(connector.status || (connectorIds?.length ?? 0) >= SUBAGENT_LIMITS.connectors))}
           onCheckedChange={next => {
@@ -281,20 +294,28 @@ export function SubagentCapabilities({ section, grants, skillIds, connectorIds, 
             else ids.delete(connector.id);
             onConnectorIdsChange([...ids].sort());
           }} />}
-        action={plugin && <LabelTooltip content={discoveryLabel}>
-          <Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" disabled={disabled || Boolean(connector.status || loading)}
-            aria-label={`${discoveryLabel} · ${connector.label}`} onClick={() => void discover(connector)}>
+        action={plugin && expanded && canRefreshTools && !discoveryError && <LabelTooltip content={t("subagents.capabilityDiscover")}>
+          <Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" disabled={discoveryDisabled}
+            aria-label={`${t("subagents.capabilityDiscover")} · ${connector.label}`} onClick={() => void discover(connector)}>
             <RefreshCwIcon size={14} aria-hidden="true" />
           </Button>
-        </LabelTooltip>}
-        footer={plugin && (discoveryError || noTools || tools.length > 0) && <div className="mt-2 border-t border-[var(--border)] pl-[26px] pt-2">
-          {discoveryError && <p role="alert" className="text-xs text-[var(--danger)]">{t(`subagents.${discoveryError}`)}</p>}
-          {noTools && <p className="text-xs text-[var(--text-muted)]">{t("subagents.capabilityNoTools")}</p>}
-          {tools.map(item => row({ ...item, status: connector.status ?? item.status }))}
-        </div>}>
+        </LabelTooltip>}>
         <p className="whitespace-pre-wrap break-words pl-[26px] text-xs leading-relaxed text-[var(--text-muted)]">
           {connector.description?.trim() || presentation?.description?.trim() || plugin?.description || t("extensions.marketNoDescription")}
         </p>
+        {plugin && expanded && <div className="mt-2 border-t border-[var(--border)] pl-[26px] pt-2">
+          <p className="text-xs font-medium">{t("subagents.capabilityToolAccess")}</p>
+          {tools.length > 0 && <p className="mt-1 text-xs text-[var(--text-muted)]">{t("subagents.capabilityMcpHelp")}</p>}
+          {reading && <p role="status" className="mt-1 text-xs text-[var(--text-muted)]">{t("subagents.capabilityReading")}</p>}
+          {discoveryError && <p role="alert" className="mt-1 text-xs text-[var(--danger)]">{t(`subagents.${discoveryError}`)}</p>}
+          {status && <p className="mt-1 text-xs text-[var(--text-muted)]">{status}</p>}
+          {!reading && !discoveryError && noTools && <p className="mt-1 text-xs text-[var(--text-muted)]">{t("subagents.capabilityNoTools")}</p>}
+          {!reading && !status && (discoveryError || !canRefreshTools) && <Button type="button" variant="outline" size="sm"
+            className="mt-2" disabled={discoveryDisabled} onClick={() => void discover(connector)}>
+            {t(discoveryError ? "subagents.retry" : "subagents.capabilityDiscover")}
+          </Button>}
+          {tools.map(item => row({ ...item, status: connector.status ?? item.status }))}
+        </div>}
       </CapabilityCard>
     );
   }

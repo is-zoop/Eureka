@@ -13,8 +13,11 @@ test("command environment settings reject foreign origins and invalid shells wit
   const request = (method, environment, origin = "http://localhost:8080") => new Request("http://localhost:8080/api/settings/command-environment", { method, headers: { host: "localhost:8080", origin, "Content-Type": "application/json" }, ...(method === "GET" ? {} : { body: JSON.stringify({ environment }) }) });
   assert.equal((await route.PUT(request("PUT", "powershell", "https://foreign.invalid"))).status, 403);
   assert.equal((await route.PUT(request("PUT", "cmd"))).status, 400);
+  const powershellAvailable = process.platform === "win32";
+  assert.deepEqual(await (await route.GET(request("GET"))).json(), {
+    environment: powershellAvailable ? "powershell" : "bash",
+    powershellAvailable,
+  });
+  assert.equal((await route.PUT(request("PUT", "bash"))).status, 200);
   assert.equal((await (await route.GET(request("GET"))).json()).environment, "bash");
-  const environment = process.platform === "win32" ? "powershell" : "bash";
-  assert.equal((await route.PUT(request("PUT", environment))).status, 200);
-  assert.equal((await (await route.GET(request("GET"))).json()).environment, environment);
 });

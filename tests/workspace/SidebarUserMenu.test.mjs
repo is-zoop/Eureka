@@ -32,6 +32,13 @@ test("sidebar user menu uses shadcn sidebar and dropdown primitives", () => {
   assert.match(shell, /SidebarUserMenu\s+user=\{authenticatedUser\}/);
 });
 
+test("the desktop pet action is immediately below Models and reflects visibility", () => {
+  const menu = readFileSync("features/workspace/ui/SidebarUserMenu.tsx", "utf8");
+  assert.match(menu, /t\("settings\.models"\)\}<\/DropdownMenuItem>\s*\{petVisible !== null && \(/);
+  assert.match(menu, /setDesktopPetVisibility\(!petVisible\)/);
+  assert.match(menu, /t\(petVisible \? "pets\.hide" : "pets\.show"\)/);
+});
+
 test("a guest always gets a default avatar and guest identity rather than stale profile data", () => {
   const html = renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(SidebarUserMenu, {
     guest: true, user: { name: "Previous user", email: "previous@example.test", avatarUrl: "https://previous.example.test/avatar.png" },

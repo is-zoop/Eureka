@@ -1,4 +1,5 @@
 use std::{fs::{self, OpenOptions}, io::{self, Write}, path::Path, sync::atomic::{AtomicU64, Ordering}};
+use tauri::Manager;
 
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -38,7 +39,7 @@ pub(crate) fn write_chosen_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 #[tauri::command]
 pub async fn desktop_save_file(webview: tauri::Webview, request: tauri::ipc::Request<'_>) -> Result<bool, String> {
-    if webview.label() != crate::CONTENT_LABEL || !webview.url().is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(8080)) {
+    if !crate::local_service::trusted_view(&webview) {
         return Err("仅 Eureka 本机界面可保存文件。".into());
     }
     let tauri::ipc::InvokeBody::Raw(raw) = request.body() else { return Err("保存内容格式无效。".into()); };
@@ -71,10 +72,10 @@ mod tests {
     }
 }
 
-fn artifact_url(value: &str) -> Result<tauri::Url, String> {
+fn artifact_url(base: &tauri::Url, value: &str) -> Result<tauri::Url, String> {
     let url = tauri::Url::parse(value).map_err(|_| "产物地址无效")?;
     let parts: Vec<_> = url.path().split('/').collect();
-    if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || url.port() != Some(8080) || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some()
+    if url.origin() != base.origin() || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some()
         || parts.len() != 6 || parts[1..4] != ["api", "automation", "apps"] || uuid::Uuid::parse_str(parts[4]).is_err() || parts[5] != "runtime" { return Err("仅支持当前 Eureka 本机文件产物地址。".into()); }
     let query: std::collections::HashMap<_,_> = url.query_pairs().collect();
     if query.len() != url.query_pairs().count() || query.iter().any(|(key,_)| !["mode","runId","artifactId","ownerKey","runtimeId","version","taskId"].contains(&key.as_ref()))
@@ -84,9 +85,10 @@ fn artifact_url(value: &str) -> Result<tauri::Url, String> {
 
 #[tauri::command]
 pub async fn desktop_save_artifact(webview: tauri::Webview, filename: String, url: String) -> Result<bool, String> {
-    if webview.label() != crate::CONTENT_LABEL || !webview.url().is_ok_and(|u|u.scheme()=="http" && u.host_str()==Some("127.0.0.1") && u.port()==Some(8080)) { return Err("仅 Eureka 本机界面可保存文件。".into()); }
+    if !crate::local_service::trusted_view(&webview) { return Err("仅 Eureka 本机界面可保存文件。".into()); }
     if filename.is_empty() || filename.len()>1024 || filename=="." || filename==".." || filename.chars().any(|c|c.is_control() || "<>:\"/\\|?*".contains(c)) {return Err("产物文件名无效。".into());}
-    let url = artifact_url(&url)?;
+    let base = crate::local_service::origin(webview.app_handle()).ok_or("Eureka 本机服务未就绪")?;
+    let url = artifact_url(&base, &url)?;
     #[cfg(windows)]
     let owner=webview.window().hwnd().map_err(|_|"窗口不可用")?.0 as usize;
     #[cfg(not(windows))]
@@ -123,8 +125,12 @@ mod artifact_tests {
     #[test] fn artifact_download_is_local_and_cannot_fetch_other_routes(){
         let id="00000000-0000-4000-8000-000000000001";
         let valid=format!("http://127.0.0.1:8080/api/automation/apps/{id}/runtime?mode=artifact&runId={id}&artifactId={id}");
-        assert!(artifact_url(&valid).is_ok());
-        for value in [valid.replace("127.0.0.1","example.com"),valid.replace("8080","30141"),valid.replace("mode=artifact","mode=value"),format!("{valid}&url=https://example.com"),format!("{valid}&mode=artifact")]{assert!(artifact_url(&value).is_err());}
+        let base = crate::local_service::loopback_url(8080);
+        assert!(artifact_url(&base, &valid).is_ok());
+        let alternate = crate::local_service::loopback_url(18080);
+        assert!(artifact_url(&alternate, &valid.replace("8080", "18080")).is_ok());
+        assert!(artifact_url(&alternate, &valid).is_err());
+        for value in [valid.replace("127.0.0.1","example.com"),valid.replace("8080","30141"),valid.replace("mode=artifact","mode=value"),format!("{valid}&url=https://example.com"),format!("{valid}&mode=artifact")]{assert!(artifact_url(&base, &value).is_err());}
     }
     #[test] fn native_artifact_stream_saves_large_bytes_and_preserves_existing_file_on_incomplete_transfer(){
         use std::io::{Read,Write};
