@@ -219,6 +219,24 @@
           "markdownDescription": "Allows the local titlebar to open app menus and dispatch predefined keyboard actions."
         },
         {
+          "description": "Allows the Eureka content view to forward task activity to the pet.",
+          "type": "string",
+          "const": "allow-desktop-pet-activity",
+          "markdownDescription": "Allows the Eureka content view to forward task activity to the pet."
+        },
+        {
+          "description": "Allows the local titlebar to submit frames for the owned Windows pet and sample the cursor while perched.",
+          "type": "string",
+          "const": "allow-desktop-pet-surface",
+          "markdownDescription": "Allows the local titlebar to submit frames for the owned Windows pet and sample the cursor while perched."
+        },
+        {
+          "description": "Allows the Eureka content view to control pet visibility and preferences.",
+          "type": "string",
+          "const": "allow-desktop-pet-visibility",
+          "markdownDescription": "Allows the Eureka content view to control pet visibility and preferences."
+        },
+        {
           "description": "Allows the local content view to manage paired mobile devices.",
           "type": "string",
           "const": "allow-desktop-remote-access",

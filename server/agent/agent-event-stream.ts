@@ -25,6 +25,7 @@ export function createAgentEventStream(
   req: Request,
   sessionId: string,
   sessionPromise: Promise<AgentEventStreamSession>,
+  assertAccess?: () => void,
 ): ReadableStream<Uint8Array> {
   let cancelStream: (closeController: boolean) => void = () => {};
 
@@ -51,6 +52,7 @@ export function createAgentEventStream(
 
       const enqueueText = (text: string) => {
         if (closed) return;
+        try { assertAccess?.(); } catch { cleanup(true); return; }
         try {
           controller.enqueue(encoder.encode(text));
         } catch {

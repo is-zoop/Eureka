@@ -28,6 +28,10 @@
 
 `eureka_app_file` 继续用于应用运行时真实需要的业务文件。原项目目录只作为迁移参考时，不应成为新应用的必填配置；旧的占位草稿可以在生成适配后的代码时去掉该字段。
 
+## 维护入口
+
+`features/automation/runtime/automation-mode-store.ts` 的 `changeAutomationTask()` 处理用户提交与任务状态。`features/automation/authoring/automation-authoring-source.ts` 负责只读范围、分页、链接和私有文件检查。调整旧任务恢复逻辑时，只使用同一任务的用户记录，保留源码访问与运行时业务文件授权之间的隔离。
+
 ## 使用与验证
 
 本次只有服务端和 SDK 提示调整，无 Rust 变更。重启当前 `npm run dev` 服务并刷新 Eureka 后，在原自动化任务中继续即可，无需再次编译桌面程序。服务重启会中断正在执行的运行，应先结束当前运行。

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
+import { createJiti } from "jiti";
+const {
   classifySessionTimeGroup,
   collectArchivableSessionIds,
   groupSessionTreeNodes,
@@ -8,7 +9,7 @@ import {
   togglePinnedSessionId,
   treeContainsSessionId,
   writePinnedSessionIds,
-} from "../../features/sessions/shared/session-list-groups.ts";
+} = await createJiti(import.meta.url).import("../../features/sessions/shared/session-list-groups.ts");
 
 function makeNode(id, modified, opts = {}) {
   return {

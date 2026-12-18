@@ -5,13 +5,17 @@ import { NotificationNotice } from "@/features/workspace/ui/Notifications";
 
 
 import { useState, useEffect, useCallback, useRef, useId } from "react";
-import { Dialog } from "@base-ui/react/dialog";
-import { ArrowUpRightIcon, ChevronDownIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, CircleHelpIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/features/workspace/client/useIsMobile";
 import { useI18n } from "@/hooks/useI18n";
 import { notifyModelCatalogUpdated } from "@/features/chat/client/model-catalog-cache";
 import { invalidateSubscriptionQuotaPreview } from "@/features/settings/client/useSubscriptionQuotas";
 import { Button } from "../../../components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Select as UiSelect, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PiCatalogSync } from "./PiCatalogSync";
 import { LabelTooltip } from "../../workspace/ui/LabelTooltip";
 import { ProviderIcon } from "@/components/ProviderIcon";
@@ -20,11 +24,12 @@ import settingsStyles from "./ModelsSettings.module.css";
 import type { ModelCatalogPreset, ModelCatalogRecommendation } from "@/server/models/model-catalog";
 import type { DiscoveredModel } from "@/features/settings/shared/model-discovery";
 import {
-  getProvidersForSave,
   hasModelCostDraftValue,
   isLegacyCustomProviderDraft,
   modelCostToDraft,
+  needsCustomProviderBaseUrl,
   parseCompleteModelCost,
+  replaceProvider,
   serializeHeaderRows,
   setCompatBool,
   updateHeaderRow,
@@ -120,30 +125,29 @@ const API_OPTIONS = ["openai-completions", "openai-responses", "anthropic-messag
 
 // ── Form field helpers ────────────────────────────────────────────────────────
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function Field({ label, help, children }: { label: string; help?: string; children: React.ReactNode }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-      <label style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 500 }}>{label}</label>
+      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+        <label style={{ fontSize: 11, color: "var(--text-muted)", fontWeight: 500 }}>{label}</label>
+        {help && (
+          <LabelTooltip content={help} contentClassName="break-normal leading-5">
+            <button type="button" className={settingsStyles.fieldHelp} aria-label={help}>
+              <CircleHelpIcon size={13} strokeWidth={1.6} aria-hidden="true" />
+            </button>
+          </LabelTooltip>
+        )}
+      </div>
       {children}
     </div>
   );
 }
 
-const inputStyle = {
-  padding: "6px 9px",
-  background: "var(--bg-panel)",
-  border: "1px solid var(--border)",
-  borderRadius: 5,
-  color: "var(--text)",
-  fontSize: 12,
-  outline: "none",
-  width: "100%",
-  boxSizing: "border-box" as const,
-};
+const fieldInputClass = "h-8 rounded-[var(--radius-control)] bg-[var(--bg-panel)] px-2.5 text-xs";
 
 function TextInput({ value, onChange, placeholder, mono }: { value: string; onChange: (v: string) => void; placeholder?: string; mono?: boolean }) {
-  return <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
-    style={{ ...inputStyle, fontFamily: mono ? "var(--font-mono)" : "inherit" }} />;
+  return <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
+    className={cn(fieldInputClass, mono && "font-mono")} />;
 }
 
 function SecretTextInput({
@@ -176,14 +180,14 @@ function SecretTextInput({
 
   return (
     <div style={{ position: "relative", width: "100%", ...style }}>
-      <input
+      <Input
         id={id}
         type={visible ? "text" : "password"}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
         placeholder={placeholder}
-        style={{ ...inputStyle, paddingRight: 34, fontFamily: mono ? "var(--font-mono)" : "inherit" }}
+        className={cn(fieldInputClass, "pr-9", mono && "font-mono")}
         autoComplete={autoComplete}
         spellCheck={spellCheck}
       />
@@ -227,27 +231,59 @@ function SecretTextInput({
 }
 
 function NumInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
-  return <input type="number" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} style={inputStyle} />;
+  return <Input type="number" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} className={fieldInputClass} />;
 }
 
-function Select({ value, onChange, options, required }: { value: string; onChange: (v: string) => void; options: readonly string[]; required?: boolean }) {
+const PROVIDER_DEFAULT_OPTION = "__provider_default__";
+
+function Select({ value, onChange, options, required, ariaLabel }: { value: string; onChange: (v: string) => void; options: readonly string[]; required?: boolean; ariaLabel?: string }) {
   const { t } = useI18n();
+  const items = [
+    ...(!required ? [{ value: PROVIDER_DEFAULT_OPTION, label: t("models.providerDefaults") }] : []),
+    ...options.map((option) => ({ value: option, label: option })),
+  ];
+  const selectedValue = !required && !value ? PROVIDER_DEFAULT_OPTION : value;
   return (
-    <select value={value} onChange={(e) => onChange(e.target.value)}
-      style={{ ...inputStyle, color: value ? "var(--text)" : "var(--text-dim)" }}>
-      {!required && <option value="">{t("models.providerDefaults")}</option>}
-      {options.map((o) => <option key={o} value={o}>{o}</option>)}
-    </select>
+    <UiSelect
+      items={items}
+      value={selectedValue}
+      onValueChange={(next) => {
+        if (next == null) return;
+        onChange(next === PROVIDER_DEFAULT_OPTION ? "" : next);
+      }}
+    >
+      <SelectTrigger
+        aria-label={ariaLabel}
+        className={cn(fieldInputClass, value ? "text-[var(--text)]" : "text-[var(--text-dim)]")}
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {items.map((item) => (
+          <SelectItem key={item.value} value={item.value} className="py-1.5 text-xs">
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </UiSelect>
   );
 }
 
-function Check({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+function Check({ label, help, checked, onChange, disabled }: { label: string; help?: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
-    <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 12, color: "var(--text-muted)" }}>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)}
-        style={{ width: 13, height: 13, accentColor: "var(--accent)", cursor: "pointer" }} />
-      {label}
-    </label>
+    <div className="inline-flex items-center gap-1.5">
+      <label className={cn("inline-flex items-center gap-2 text-xs text-[var(--text-muted)]", disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer")}>
+        <Checkbox checked={checked} disabled={disabled} onCheckedChange={(next) => onChange(Boolean(next))} />
+        <span>{label}</span>
+      </label>
+      {help && (
+        <LabelTooltip content={help} contentClassName="break-normal leading-5">
+          <button type="button" className={settingsStyles.fieldHelp} aria-label={help}>
+            <CircleHelpIcon size={13} strokeWidth={1.6} aria-hidden="true" />
+          </button>
+        </LabelTooltip>
+      )}
+    </div>
   );
 }
 
@@ -257,28 +293,22 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 
 // ── Provider detail ───────────────────────────────────────────────────────────
 
-function ProviderDetail({ name, provider, needsBaseUrl, onChange, onRename, onDelete, onAddModels, autoDiscoveryEnabled, onAutoDiscoveryChange }: {
-  name: string; provider: ProviderEntry;
+function ProviderDetail({ name, editingName, nameError, provider, needsBaseUrl, onChange, onNameChange, onDelete, onAddModels, saveAction, saving, autoDiscoveryEnabled, onAutoDiscoveryChange }: {
+  name: string; editingName: string; nameError?: string; provider: ProviderEntry;
   needsBaseUrl: boolean;
-  onChange: (p: ProviderEntry) => void; onRename: (n: string) => void; onDelete: () => void;
+  onChange: (p: ProviderEntry) => void; onNameChange: (n: string) => void; onDelete: () => void;
   onAddModels: (models: DiscoveredModel[]) => void;
+  saveAction: React.ReactNode;
+  saving: boolean;
   autoDiscoveryEnabled: boolean;
   onAutoDiscoveryChange: (enabled: boolean) => void;
 }) {
   const { t } = useI18n();
-  const [editingName, setEditingName] = useState(name);
   const [discoveryState, setDiscoveryState] = useState<ModelDiscoveryState>({ phase: "idle" });
   const [discoveryQuery, setDiscoveryQuery] = useState("");
   const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
   const discoveryRequestIdRef = useRef(0);
-  const selectShownRef = useRef<HTMLInputElement>(null);
-  useEffect(() => setEditingName(name), [name]);
   const set = <K extends keyof ProviderEntry>(k: K, v: ProviderEntry[K]) => onChange({ ...provider, [k]: v });
-
-  useEffect(() => {
-    if (!provider.api) onChange({ ...provider, api: "openai-completions" });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [provider.api]);
 
   useEffect(() => {
     discoveryRequestIdRef.current += 1;
@@ -327,10 +357,6 @@ function ProviderDetail({ name, provider, needsBaseUrl, onChange, onRename, onDe
   const someShownSelected = !allShownSelected
     && selectableShownIds.some((id) => selectedModelIds.includes(id));
 
-  useEffect(() => {
-    if (selectShownRef.current) selectShownRef.current.indeterminate = someShownSelected;
-  }, [someShownSelected]);
-
   const toggleDiscoveredModel = (id: string) => {
     setSelectedModelIds((current) => current.includes(id)
       ? current.filter((entry) => entry !== id)
@@ -354,82 +380,63 @@ function ProviderDetail({ name, provider, needsBaseUrl, onChange, onRename, onDe
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+    <fieldset disabled={saving} className="flex min-w-0 flex-col gap-4">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
          <SectionTitle>{t("i18n.provider")}</SectionTitle>
-        <button type="button" className={settingsStyles.destructiveAction} onClick={onDelete}
-          style={{ padding: "3px 8px", border: "1px solid rgba(239,68,68,0.3)", borderRadius: 4, fontSize: 11 }}>
-           {t("i18n.delete")}
-        </button>
+        <div className="flex items-center gap-2">
+          <Button type="button" size="sm" variant="destructive" onClick={onDelete}>{t("i18n.delete")}</Button>
+          {saveAction}
+        </div>
       </div>
 
-       <Field label={t("i18n.providerName")}>
-        <TextInput value={editingName} onChange={setEditingName} placeholder="provider-name" mono />
-        {editingName !== name && editingName.trim() && (
-          <button onClick={() => onRename(editingName.trim())}
-            style={{ marginTop: 4, padding: "3px 10px", background: "var(--accent)", border: "none", borderRadius: 4, color: "#fff", cursor: "pointer", fontSize: 11, alignSelf: "flex-start" }}>
-             {t("i18n.rename")}
-          </button>
-        )}
+      <Field label={t("i18n.providerName")}>
+        <Input value={editingName} onChange={(event) => onNameChange(event.target.value)} placeholder="provider-name"
+          aria-label={t("i18n.providerName")} aria-invalid={Boolean(nameError)} className={cn(fieldInputClass, "font-mono")} />
+        {nameError && <span className="text-xs text-[var(--danger)]">{nameError}</span>}
       </Field>
 
-      <Field label={t("models.baseUrl")}>
+      <Field label={needsBaseUrl ? `${t("models.baseUrl")} *` : t("models.baseUrl")}>
         <TextInput value={provider.baseUrl ?? ""} onChange={(v) => set("baseUrl", v || undefined)}
           placeholder="https://api.example.com/v1" mono />
-        {needsBaseUrl && <span style={{ fontSize: 10, color: "var(--text-dim)" }}>{t("models.providerDraftNeedsBaseUrl")}</span>}
       </Field>
 
-      <Field label={t("models.apiKey")}>
+      <Field label={t("models.apiKey")} help={t("models.customApiKeyHelp", { prefix: "!" })}>
         <SecretTextInput value={provider.apiKey ?? ""} onChange={(v) => set("apiKey", v || undefined)}
           placeholder={t("models.customApiKeyPlaceholder")} mono />
-        <span style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-          {t("models.customApiKeyHelp", { prefix: "!" })}
-        </span>
       </Field>
 
       <Field label={t("models.apiProtocol")}>
-        <Select value={provider.api ?? "openai-completions"} onChange={(v) => set("api", v)} options={API_OPTIONS} required />
+        <Select value={provider.api ?? "openai-completions"} onChange={(v) => set("api", v)} options={API_OPTIONS} required ariaLabel={t("models.apiProtocol")} />
       </Field>
 
-      <Field label={t("models.headers")}>
+      <Field label={t("models.headers")} help={t("models.providerHeadersHelp", { example: "User-Agent" })}>
         <HeaderListEditor
           headers={provider.headers}
           onChange={(headers) => set("headers", headers)}
         />
-        <span style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-          {t("models.providerHeadersHelp", { example: "User-Agent" })}
-        </span>
       </Field>
 
-      <Field label={t("models.autoSync")}>
-        <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: provider.baseUrl?.trim() ? "pointer" : "not-allowed", fontSize: 11, color: provider.baseUrl?.trim() ? "var(--text-muted)" : "var(--text-dim)" }}>
-          <input
-            type="checkbox"
-            checked={autoDiscoveryEnabled}
-            disabled={!provider.baseUrl?.trim()}
-            onChange={(event) => onAutoDiscoveryChange(event.target.checked)}
-            style={{ accentColor: "var(--accent)" }}
-          />
-          {t("models.autoSyncDaily")}
-        </label>
-        <span style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-          {t("models.autoSyncHelp")}
-        </span>
+      <Field label={t("models.autoSync")} help={t("models.autoSyncHelp")}>
+        <Check
+          label={t("models.autoSyncDaily")}
+          checked={autoDiscoveryEnabled}
+          disabled={!provider.baseUrl?.trim()}
+          onChange={onAutoDiscoveryChange}
+        />
       </Field>
 
       <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14, display: "flex", flexDirection: "column", gap: 10 }}>
         {discoveryState.phase !== "success" && (
-          <button
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="self-start"
             onClick={handleDiscoverModels}
             disabled={!provider.baseUrl?.trim() || discoveryState.phase === "loading"}
-            style={{
-              alignSelf: "flex-start", height: 30, padding: "0 12px", border: "1px solid var(--border)", borderRadius: 5,
-              background: "var(--bg-panel)", color: !provider.baseUrl?.trim() || discoveryState.phase === "loading" ? "var(--text-dim)" : "var(--text-muted)",
-              cursor: !provider.baseUrl?.trim() || discoveryState.phase === "loading" ? "not-allowed" : "pointer", fontSize: 11,
-            }}
           >
             {discoveryState.phase === "loading" ? t("models.discoveryFetching") : t("models.discoveryFetch")}
-          </button>
+          </Button>
         )}
 
         {discoveryState.phase === "error" && (
@@ -438,12 +445,12 @@ function ProviderDetail({ name, provider, needsBaseUrl, onChange, onRename, onDe
 
         {discoveryState.phase === "success" && (
           <>
-            <input
+            <Input
               value={discoveryQuery}
               onChange={(event) => setDiscoveryQuery(event.target.value)}
               placeholder={t("models.discoveryFilterPlaceholder", { count: discoveryState.models.length })}
               aria-label={t("models.discoveryFilter")}
-              style={{ ...inputStyle, width: "100%", minWidth: 0 }}
+              className={cn(fieldInputClass, "min-w-0")}
             />
 
             <div style={{ maxHeight: 220, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 6, background: "var(--bg-panel)" }}>
@@ -455,13 +462,11 @@ function ProviderDetail({ name, provider, needsBaseUrl, onChange, onRename, onDe
                   color: "var(--text-muted)", fontSize: 10, fontWeight: 600,
                 }}
               >
-                <input
-                  ref={selectShownRef}
-                  type="checkbox"
+                <Checkbox
                   checked={allShownSelected}
+                  indeterminate={someShownSelected}
                   disabled={selectableShownIds.length === 0}
-                  onChange={toggleShownModels}
-                  style={{ width: 13, height: 13, accentColor: "var(--accent)", flexShrink: 0 }}
+                  onCheckedChange={() => toggleShownModels()}
                 />
                 {t("models.discoverySelectShown")}
               </label>
@@ -479,12 +484,10 @@ function ProviderDetail({ name, provider, needsBaseUrl, onChange, onRename, onDe
                       opacity: alreadyAdded ? 0.65 : 1,
                     }}
                   >
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={checked || alreadyAdded}
                       disabled={alreadyAdded}
-                      onChange={() => toggleDiscoveredModel(model.id)}
-                      style={{ width: 13, height: 13, accentColor: "var(--accent)", flexShrink: 0 }}
+                      onCheckedChange={() => toggleDiscoveredModel(model.id)}
                     />
                     <span style={{ minWidth: 0, flex: 1 }}>
                       <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text)", fontSize: 11 }}>{model.name ?? model.id}</span>
@@ -502,20 +505,22 @@ function ProviderDetail({ name, provider, needsBaseUrl, onChange, onRename, onDe
                   ? t("models.discoveryShowing", { shown: shownDiscoveredModels.length, total: filteredDiscoveredModels.length })
                   : t("models.discoveryFetched", { count: discoveryState.models.length })}
               </span></LabelTooltip>
-              <button
+              <Button
+                type="button"
+                size="sm"
+                className="whitespace-nowrap"
                 onClick={addSelectedModels}
                 disabled={selectedCount === 0}
-                style={{ height: 28, padding: "0 11px", border: "none", borderRadius: 5, background: selectedCount ? "var(--accent)" : "var(--bg-panel)", color: selectedCount ? "#fff" : "var(--text-dim)", cursor: selectedCount ? "pointer" : "not-allowed", fontSize: 11, fontWeight: 600, whiteSpace: "nowrap" }}
               >
                 {selectedCount
                   ? t("models.discoveryAddSelectedCount", { count: selectedCount })
                   : t("models.discoveryAddSelected")}
-              </button>
+              </Button>
             </div>
           </>
         )}
       </div>
-    </div>
+    </fieldset>
   );
 }
 
@@ -575,13 +580,13 @@ function ThinkingLevelMapEditor({
           color: "var(--text-dim)",
         };
         const btnActive: React.CSSProperties = {
-          background: "var(--accent)",
-          color: "#fff",
+          background: "var(--text)",
+          color: "var(--bg-panel)",
           fontWeight: 600,
         };
         const btnActiveDisabled: React.CSSProperties = {
-          background: "#ef4444",
-          color: "#fff",
+          background: "var(--danger-hover)",
+          color: "var(--danger)",
           fontWeight: 600,
         };
 
@@ -710,36 +715,27 @@ function HeaderListEditor({ headers, onChange }: {
   const removeEntry = (id: number): void => {
     applyRows(rows.filter((row) => row.id !== id));
   };
-  const rowBtnStyle = {
-    padding: "6px 9px",
-    background: "none",
-    border: "1px solid rgba(239,68,68,0.3)",
-    borderRadius: 4,
-    color: "#ef4444",
-    cursor: "pointer",
-    fontSize: 11,
-    lineHeight: 1,
-  } satisfies React.CSSProperties;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       {rows.map((row) => (
         <div key={row.id} style={{ display: "flex", gap: 6 }}>
-          <input value={row.name} onChange={(e) => setEntry(row.id, { name: e.target.value })}
+          <Input value={row.name} onChange={(e) => setEntry(row.id, { name: e.target.value })}
             placeholder={t("models.headerName")} aria-label={t("models.headerName")}
-            style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
-          <input value={row.value} onChange={(e) => setEntry(row.id, { value: e.target.value })}
+            className={cn(fieldInputClass, "min-w-0 flex-1 font-mono")} />
+          <Input value={row.value} onChange={(e) => setEntry(row.id, { value: e.target.value })}
             placeholder={t("models.headerValue")} aria-label={t("models.headerValue")}
-            style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
-          <button type="button" onClick={() => removeEntry(row.id)} aria-label={t("models.removeHeader")} style={rowBtnStyle}>✕</button>
+            className={cn(fieldInputClass, "min-w-0 flex-1 font-mono")} />
+          <Button type="button" variant="destructive" size="icon" className="shrink-0" onClick={() => removeEntry(row.id)} aria-label={t("models.removeHeader")}>
+            <XIcon size={13} aria-hidden="true" />
+          </Button>
         </div>
       ))}
-      <button onClick={() => setRows((current) => [
+      <Button type="button" variant="outline" size="sm" className="self-start gap-1" onClick={() => setRows((current) => [
         ...current,
         { id: nextRowIdRef.current++, name: "", value: "" },
-      ])}
-        style={{ padding: "5px 9px", background: "none", border: "1px solid var(--border)", borderRadius: 4, color: "var(--text-muted)", cursor: "pointer", fontSize: 11, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5, alignSelf: "flex-start" }}>
-        + {t("models.addHeader")}
-      </button>
+      ])}>
+        <PlusIcon size={13} aria-hidden="true" />{t("models.addHeader")}
+      </Button>
     </div>
   );
 }
@@ -795,12 +791,16 @@ function ModelDetail({
   model,
   onChange,
   onDelete,
+  saveAction,
+  saving,
 }: {
   providerName: string;
   provider: ProviderEntry;
   model: ModelEntry;
   onChange: (m: ModelEntry) => void;
   onDelete: () => void;
+  saveAction: React.ReactNode;
+  saving: boolean;
 }) {
   const [testState, setTestState] = useState<ModelTestState>({ phase: "idle" });
   const { t } = useI18n();
@@ -1001,43 +1001,28 @@ function ModelDetail({
     : t("models.providerDefaults");
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+    <fieldset disabled={saving} className="flex min-w-0 flex-col gap-4">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
          <SectionTitle>{t("i18n.model")}</SectionTitle>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {testSummary && (
             <NotificationNotice message={testState.phase === "testing" ? null : testSummary} type={testState.phase === "success" ? "success" : "error"} />
           )}
-          <LabelTooltip content={t("i18n.testConnection")}><button
+          <LabelTooltip content={t("i18n.testConnection")}><Button
+            type="button"
+            variant="outline"
+            size="sm"
             onClick={handleTest}
             disabled={!model.id.trim() || testState.phase === "testing"}
-            style={{
-              height: 24,
-              padding: "0 8px",
-              background: testState.phase === "success" ? "#16a34a" : "none",
-              border: `1px solid ${testState.phase === "success" ? "#16a34a" : "var(--border)"}`,
-              borderRadius: 4,
-              color: testState.phase === "success" ? "#fff" : (!model.id.trim() || testState.phase === "testing") ? "var(--text-dim)" : "var(--text-muted)",
-              cursor: (!model.id.trim() || testState.phase === "testing") ? "not-allowed" : "pointer",
-              fontSize: 11,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              boxSizing: "border-box",
-              gap: 5,
-            }}
+            className={cn("gap-1", testState.phase === "success" && "border-[var(--status-success)]/35 bg-[var(--status-success-bg)] text-[var(--status-success)] hover:bg-[var(--status-success-bg)]")}
           >
-            {testState.phase === "success" && (
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            )}
-             {testState.phase === "testing" ? t("i18n.checking") : testState.phase === "success" ? t("common.ok") : t("i18n.test")}
-          </button></LabelTooltip>
-          <button type="button" className={settingsStyles.destructiveAction} onClick={onDelete}
-            style={{ height: 24, padding: "0 8px", border: "1px solid rgba(239,68,68,0.3)", borderRadius: 4, fontSize: 11, boxSizing: "border-box" }}>
-             {t("i18n.remove")}
-          </button>
+            {testState.phase === "success" && <CheckIcon size={12} strokeWidth={2.5} aria-hidden="true" />}
+            {testState.phase === "testing" ? t("i18n.checking") : testState.phase === "success" ? t("common.ok") : t("i18n.test")}
+          </Button></LabelTooltip>
+          {saveAction}
+          <Button type="button" variant="destructive" size="sm" onClick={onDelete}>
+            {t("i18n.remove")}
+          </Button>
         </div>
       </div>
 
@@ -1048,19 +1033,15 @@ function ModelDetail({
 
       <div style={{ padding: "2px 0" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <button
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
             onClick={() => void handleCatalogFill()}
             disabled={!model.id.trim() || catalogState.phase === "loading"}
-            style={{
-              height: 28, padding: "0 10px", border: "1px solid var(--border)", borderRadius: 5,
-              background: "var(--bg-panel)",
-              color: !model.id.trim() || catalogState.phase === "loading" ? "var(--text-dim)" : "var(--text-muted)",
-              cursor: !model.id.trim() || catalogState.phase === "loading" ? "not-allowed" : "pointer",
-              fontSize: 11,
-            }}
           >
             {catalogState.phase === "loading" ? t("models.catalogFilling") : t("models.catalogFill")}
-          </button>
+          </Button>
           <a
             href="https://github.com/anomalyco/models.dev"
             target="_blank"
@@ -1189,17 +1170,14 @@ function ModelDetail({
         {advancedOpen && (
           <div id="model-advanced-settings" style={{ display: "flex", flexDirection: "column", gap: 14, padding: "4px 0 16px" }}>
             <Field label={t("models.apiOverride")}>
-              <Select value={model.api ?? ""} onChange={(v) => set("api", v || undefined)} options={API_OPTIONS} />
+              <Select value={model.api ?? ""} onChange={(v) => set("api", v || undefined)} options={API_OPTIONS} ariaLabel={t("models.apiOverride")} />
             </Field>
 
-            <Field label={t("models.headers")}>
+            <Field label={t("models.headers")} help={t("models.headersHelp")}>
               <HeaderListEditor
                 headers={model.headers}
                 onChange={(headers) => set("headers", headers)}
               />
-              <span style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-                {t("models.headersHelp")}
-              </span>
             </Field>
 
             {model.reasoning && (
@@ -1212,12 +1190,20 @@ function ModelDetail({
                 />
                 <Check
                   label={t("models.developerRole")}
+                  help={t("models.developerRoleHelp")}
                   checked={effectiveCompat(provider, model)["supportsDeveloperRole"] !== false}
                   onChange={(v) => onChange(setCompatBool(model, "supportsDeveloperRole", v))}
                 />
                 <div style={{ marginTop: 4 }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 8 }}>
-                    <SectionTitle>{t("models.thinkingLevelMap")}</SectionTitle>
+                    <div className="flex items-center gap-1.5">
+                      <SectionTitle>{t("models.thinkingLevelMap")}</SectionTitle>
+                      <LabelTooltip content={t("models.thinkingLevelMapHelp")} contentClassName="break-normal leading-5">
+                        <button type="button" className={settingsStyles.fieldHelp} aria-label={t("models.thinkingLevelMapHelp")}>
+                          <CircleHelpIcon size={13} strokeWidth={1.6} aria-hidden="true" />
+                        </button>
+                      </LabelTooltip>
+                    </div>
                     {model.thinkingLevelMap && (
                       <button
                         type="button"
@@ -1238,7 +1224,7 @@ function ModelDetail({
           </div>
         )}
       </section>
-    </div>
+    </fieldset>
   );
 }
 
@@ -1369,11 +1355,9 @@ function OAuthDetail({ provider, onRefresh, compact = false }: { provider: OAuth
     loginState.phase === "prompt" || loginState.phase === "select";
 
   const disconnectButton = provider.loggedIn ? (
-    <button type="button" onClick={handleLogout}
-      className={settingsStyles.destructiveAction}
-      style={compact ? undefined : { padding: "6px 12px", border: "1px solid var(--danger)" }}>
+    <Button type="button" variant="destructive" size="sm" onClick={handleLogout}>
       {t("i18n.disconnect")}
-    </button>
+    </Button>
   ) : null;
 
   return (
@@ -1389,10 +1373,10 @@ function OAuthDetail({ provider, onRefresh, compact = false }: { provider: OAuth
       </div>}
 
       {/* Status */}
-      <div style={{ minHeight: compact ? undefined : 48 }}>
+      {!(compact && provider.loggedIn && loginState.phase === "idle") && <div style={{ minHeight: compact ? undefined : 48 }}>
         {loginState.phase === "idle" && (
           <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)", lineHeight: 1.5 }}>
-             {provider.loggedIn ? t("models.accountConnectedDescription") : t("models.accountConnectDescription", { name: provider.name })}
+            {provider.loggedIn ? t("models.accountConnectedDescription") : t("models.accountConnectDescription", { name: provider.name })}
           </p>
         )}
         {loginState.phase === "connecting" && (
@@ -1431,21 +1415,23 @@ function OAuthDetail({ provider, onRefresh, compact = false }: { provider: OAuth
               </p>
             )}
             <div style={{ display: "flex", gap: 6 }}>
-              <input
+              <Input
                 ref={inputRef}
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") submitCode(loginState.token, inputValue); }}
                 placeholder={loginState.phase === "auth" ? "http://localhost:1455/auth/callback?code=…" : (loginState.placeholder ?? "Enter value…")}
-                style={{ flex: 1, padding: "6px 9px", background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 5, color: "var(--text)", fontSize: 12, outline: "none", fontFamily: "var(--font-mono)", boxSizing: "border-box" }}
+                className={cn(fieldInputClass, "min-w-0 flex-1 font-mono")}
               />
-              <button
+              <Button
+                type="button"
+                size="sm"
+                className="shrink-0"
                 onClick={() => submitCode(loginState.token, inputValue)}
                 disabled={!inputValue.trim()}
-                style={{ padding: "6px 12px", background: inputValue.trim() ? "var(--accent)" : "var(--bg-panel)", border: "none", borderRadius: 5, color: inputValue.trim() ? "#fff" : "var(--text-dim)", cursor: inputValue.trim() ? "pointer" : "not-allowed", fontSize: 12, fontWeight: 600, flexShrink: 0 }}
               >
-                 {t("i18n.submit")}
-              </button>
+                {t("i18n.submit")}
+              </Button>
             </div>
           </div>
         )}
@@ -1474,26 +1460,25 @@ function OAuthDetail({ provider, onRefresh, compact = false }: { provider: OAuth
         {loginState.phase === "error" && (
           <NotificationNotice message={loginState.message} type="error" />
         )}
-      </div>
+      </div>}
 
       {/* Actions */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: compact ? "flex-end" : undefined, gap: 8 }}>
         {isWorking ? (
-          <button
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
             onClick={() => { eventSourceRef.current?.close(); setLoginState({ phase: "idle" }); }}
-            style={{ padding: "5px 12px", background: "none", border: "1px solid var(--border)", borderRadius: 5, color: "var(--text-muted)", cursor: "pointer", fontSize: 12 }}
           >
-             {t("i18n.cancel")}
-          </button>
+            {t("i18n.cancel")}
+          </Button>
         ) : (
           <>
             {compact && disconnectButton}
-            <button
-              onClick={handleLogin}
-              style={{ padding: "6px 12px", background: compact ? "var(--text)" : "var(--accent)", border: "none", borderRadius: 6, color: compact ? "var(--bg-panel)" : "#fff", cursor: "pointer", fontSize: 12, fontWeight: 500 }}
-            >
-               {provider.loggedIn ? t("i18n.relogin") : t("i18n.login")}
-            </button>
+            <Button type="button" size="sm" onClick={handleLogin}>
+              {provider.loggedIn ? t("i18n.relogin") : t("i18n.login")}
+            </Button>
             {!compact && disconnectButton}
           </>
         )}
@@ -1564,8 +1549,8 @@ function ApiKeyDetail({ provider, onRefresh, compact = false }: { provider: ApiK
 
   if (compact) return (
     <div className={settingsStyles.authDetail}>
-      <p className={settingsStyles.description}>{provider.configured ? t("models.keyStoredDescription") : t("models.keyConnectDescription", { name: provider.displayName })}</p>
-      <label className={settingsStyles.fieldLabel} htmlFor={`model-api-key-${provider.id}`}>API Key</label>
+      {!provider.configured && <p className={settingsStyles.description}>{t("models.keyConnectDescription", { name: provider.displayName })}</p>}
+      <label className={settingsStyles.fieldLabel} htmlFor={`model-api-key-${provider.id}`}>{t("models.apiKey")}</label>
       <SecretTextInput id={`model-api-key-${provider.id}`} value={apiKey} onChange={setApiKey}
         onKeyDown={(event) => { if (event.key === "Enter" && apiKey.trim() && !saving) void handleSave(); }}
         placeholder={provider.configured ? t("models.replaceKeyPlaceholder") : "sk-…"} />
@@ -1573,7 +1558,7 @@ function ApiKeyDetail({ provider, onRefresh, compact = false }: { provider: ApiK
       <div className={settingsStyles.authFooter}>
         <span className={settingsStyles.savedHint}>{t(provider.configured ? "models.keyStored" : "i18n.notConfigured")}</span>
         <div className={settingsStyles.actions}>
-          {provider.configured && <button type="button" className={settingsStyles.destructiveAction} disabled={removing || saving} onClick={handleRemove}>{t(removing ? "i18n.removing" : "i18n.disconnect")}</button>}
+          {provider.configured && <Button type="button" variant="destructive" size="sm" disabled={removing || saving} onClick={handleRemove}>{t(removing ? "i18n.removing" : "i18n.disconnect")}</Button>}
           <Button type="button" size="sm" disabled={saving || removing || !apiKey.trim() || savedOk} onClick={handleSave}>{t(savedOk ? "i18n.saved" : saving ? "i18n.saving" : "models.saveChanges")}</Button>
         </div>
       </div>
@@ -1583,7 +1568,7 @@ function ApiKeyDetail({ provider, onRefresh, compact = false }: { provider: ApiK
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-         <SectionTitle>API Key</SectionTitle>
+         <SectionTitle>{t("models.apiKey")}</SectionTitle>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <span style={{ width: 7, height: 7, borderRadius: "50%", background: provider.configured ? "#4ade80" : "var(--border)", display: "inline-block" }} />
           <span style={{ fontSize: 11, color: provider.configured ? "#4ade80" : "var(--text-dim)" }}>
@@ -1598,7 +1583,7 @@ function ApiKeyDetail({ provider, onRefresh, compact = false }: { provider: ApiK
           : `Enter your ${provider.displayName} API key to enable ${provider.modelCount} model${provider.modelCount !== 1 ? "s" : ""}.`}
       </p>
 
-      <Field label="API Key">
+      <Field label={t("models.apiKey")}>
         <div style={{ display: "flex", gap: 6 }}>
           <SecretTextInput
             value={apiKey}
@@ -1610,44 +1595,25 @@ function ApiKeyDetail({ provider, onRefresh, compact = false }: { provider: ApiK
             spellCheck={false}
             mono
           />
-          <button
+          <Button
+            type="button"
+            size="sm"
+            className="shrink-0 gap-1.5"
             onClick={handleSave}
             disabled={saving || !apiKey.trim() || savedOk}
-            style={{
-              padding: "6px 12px",
-              background: savedOk ? "#16a34a" : apiKey.trim() ? "var(--accent)" : "var(--bg-panel)",
-              border: "none", borderRadius: 5,
-              color: (apiKey.trim() || savedOk) ? "#fff" : "var(--text-dim)",
-              cursor: (saving || !apiKey.trim() || savedOk) ? "not-allowed" : "pointer",
-              fontSize: 12, fontWeight: 600, flexShrink: 0,
-              display: "flex", alignItems: "center", gap: 5,
-            }}
           >
-            {savedOk && (
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            )}
-             {savedOk ? t("i18n.saved") : saving ? t("i18n.saving") : t("i18n.save")}
-          </button>
+            {savedOk && <CheckIcon size={12} strokeWidth={2.5} aria-hidden="true" />}
+            {savedOk ? t("i18n.saved") : saving ? t("i18n.saving") : t("i18n.save")}
+          </Button>
         </div>
       </Field>
 
       {error && <NotificationNotice message={error} type="error" />}
 
       {provider.configured && (
-        <button
-          type="button"
-          className={settingsStyles.destructiveAction}
-          onClick={handleRemove}
-          disabled={removing}
-          style={{
-            alignSelf: "flex-start", padding: "5px 12px",
-            border: "1px solid rgba(239,68,68,0.3)", borderRadius: 5,
-          }}
-        >
-           {removing ? t("i18n.removing") : t("i18n.disconnect")}
-        </button>
+        <Button type="button" variant="destructive" size="sm" className="self-start" onClick={handleRemove} disabled={removing}>
+          {removing ? t("i18n.removing") : t("i18n.disconnect")}
+        </Button>
       )}
     </div>
   );
@@ -1705,24 +1671,26 @@ function AddProviderPicker({
     </LabelTooltip>
   );
 
-  return <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
-    <Dialog.Portal>
-      <Dialog.Backdrop className={settingsStyles.pickerBackdrop} />
-      <Dialog.Popup ref={popupRef} className={settingsStyles.picker} initialFocus={popupRef}>
-        <header className={settingsStyles.pickerHeader}>
-          <div>
-            <Dialog.Title className={settingsStyles.pickerTitle}>{t("models.addProvider")}</Dialog.Title>
-            <Dialog.Description className={settingsStyles.pickerDescription}>{t("models.addProviderDescription")}</Dialog.Description>
-          </div>
-          <Dialog.Close className={settingsStyles.pickerClose} aria-label={t("common.close")}><XIcon size={16} strokeWidth={1.6} aria-hidden="true" /></Dialog.Close>
-        </header>
-        <div className={settingsStyles.pickerSearch}>
-          <SearchIcon size={16} strokeWidth={1.6} aria-hidden="true" />
-          <input type="search" value={search} onChange={(event) => setSearch(event.target.value)}
-            placeholder={t("models.searchProviders")} aria-label={t("models.searchProviders")} />
-          <kbd aria-hidden="true">Esc</kbd>
+  return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <DialogContent ref={popupRef} initialFocus={popupRef} className="w-[min(820px,calc(100vw-32px))] max-h-[min(82dvh,760px)]">
+      <DialogHeader>
+        <DialogTitle>{t("models.addProvider")}</DialogTitle>
+        <DialogDescription>{t("models.addProviderDescription")}</DialogDescription>
+      </DialogHeader>
+      <div className="shrink-0 px-5 pt-4 pb-3">
+        <div className="relative">
+          <SearchIcon size={15} strokeWidth={1.6} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
+          <Input
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder={t("models.searchProviders")}
+            aria-label={t("models.searchProviders")}
+            className="h-9 pl-9 pr-3 text-sm"
+          />
         </div>
-        <div className={settingsStyles.pickerContent}>
+      </div>
+      <DialogBody className={settingsStyles.pickerContent}>
           <button type="button" className={settingsStyles.pickerCustom} onClick={() => { onAddCustom(); onClose(); }}>
             <span className={settingsStyles.pickerLogo}><PlusIcon size={16} strokeWidth={1.6} aria-hidden="true" /></span>
             <span className={settingsStyles.providerIdentity}>
@@ -1736,17 +1704,16 @@ function AddProviderPicker({
             <div className={settingsStyles.pickerGrid}>{availableOAuth.map((provider) => renderCard(provider.id, provider.name, "OAuth", onSelectOAuth))}</div>
           </section>}
           {availableApiKey.length > 0 && <section className={settingsStyles.pickerSection}>
-            <h3>API Key <span>{availableApiKey.length}</span></h3>
+            <h3>{t("models.apiKey")} <span>{availableApiKey.length}</span></h3>
             <div className={settingsStyles.pickerGrid}>{availableApiKey.map((provider) => renderCard(provider.id, provider.displayName, `${provider.modelCount} models`, onSelectApiKey))}</div>
           </section>}
           {!availableOAuth.length && !availableApiKey.length && <div className={settingsStyles.pickerEmpty} role="status">
             <SearchIcon size={18} strokeWidth={1.6} aria-hidden="true" />
             <p>{t("models.noMatchingProviders")}</p><span>{t("models.tryCustomProvider")}</span>
           </div>}
-        </div>
-      </Dialog.Popup>
-    </Dialog.Portal>
-  </Dialog.Root>;
+      </DialogBody>
+    </DialogContent>
+  </Dialog>;
 }
 
 // ── Main component ────────────────────────────────────────────────────────────
@@ -1756,18 +1723,19 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
   const { t } = useI18n();
   const [config, setConfig] = useState<ModelsJson>({ providers: {} });
   const [addedProviders, setAddedProviders] = useState<ReadonlySet<string>>(() => new Set());
+  const [providerNames, setProviderNames] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [discoveryDrafts, setDiscoveryDrafts] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const [savedConfig, setSavedConfig] = useState<ModelsJson | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [savedOk, setSavedOk] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [oauthProviders, setOauthProviders] = useState<OAuthProvider[]>([]);
   const [apiKeyProviders, setApiKeyProviders] = useState<ApiKeyProvider[]>([]);
   const [discoveryProviders, setDiscoveryProviders] = useState<Record<string, { enabled: boolean }>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [openingConfig, setOpeningConfig] = useState(false);
-  const lastSavedConfigRef = useRef<ModelsJson | null>(null);
-  const saveQueueRef = useRef(Promise.resolve());
+  const saveInProgress = useRef(false);
 
   const openConfigFile = async () => {
     if (openingConfig) return;
@@ -1816,7 +1784,7 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
       .then((r) => r.json())
       .then((d: ModelsJson) => {
         const normalized = d.providers ? d : { ...d, providers: {} };
-        lastSavedConfigRef.current = normalized;
+        setSavedConfig(normalized);
         const legacyDrafts = Object.entries(normalized.providers ?? {})
           .filter(([name, provider]) => isLegacyCustomProviderDraft(name, provider))
           .map(([name]) => name);
@@ -1835,6 +1803,7 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
   }, [embedded, refreshAuthProviders]);
 
   const addCustomProvider = useCallback(() => {
+    if (saveInProgress.current) return;
     let finalName = "new-provider";
     let n = 1;
     while (config.providers?.[finalName]) finalName = `new-provider-${n++}`;
@@ -1855,8 +1824,7 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
     });
     const data = await res.json() as { providers?: Record<string, { enabled: boolean }> };
     if (!res.ok || !data.providers) {
-      notify({ type: "error", message: t("models.autoSyncSaveRequired") });
-      return;
+      throw new Error(t("models.autoSyncSaveFailed"));
     }
     setDiscoveryProviders(data.providers);
     if (enabled) {
@@ -1876,49 +1844,8 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
     }
   }, [t]);
 
-  const renameProvider = useCallback((oldName: string, newName: string) => {
-    setAddedProviders((prev) => {
-      if (!prev.has(oldName)) return prev;
-      const next = new Set(prev);
-      next.delete(oldName);
-      next.add(newName);
-      return next;
-    });
-    setConfig((prev) => {
-      const entries = Object.entries(prev.providers ?? {});
-      const idx = entries.findIndex(([k]) => k === oldName);
-      if (idx === -1) return prev;
-      entries[idx] = [newName, entries[idx][1]];
-      return { ...prev, providers: Object.fromEntries(entries) };
-    });
-    setSelection((prev) => {
-      if (!prev) return prev;
-      if (prev.type === "provider" && prev.name === oldName) return { type: "provider", name: newName };
-      if (prev.type === "model" && prev.providerName === oldName) return { ...prev, providerName: newName };
-      return prev;
-    });
-  }, []);
-
-  const deleteProvider = useCallback((name: string) => {
-    setAddedProviders((prev) => {
-      if (!prev.has(name)) return prev;
-      const next = new Set(prev);
-      next.delete(name);
-      return next;
-    });
-    setConfig((prev) => {
-      const providers = { ...(prev.providers ?? {}) };
-      delete providers[name];
-      return { ...prev, providers };
-    });
-    setConfig((prev) => {
-      const remaining = Object.keys(prev.providers ?? {});
-      setSelection(remaining.length > 0 ? { type: "provider", name: remaining[0] } : null);
-      return prev;
-    });
-  }, []);
-
   const addModel = useCallback((providerName: string) => {
+    if (saveInProgress.current) return;
     setConfig((prev) => {
       const provider = prev.providers?.[providerName] ?? {};
       const models = [...(provider.models ?? []), { id: "" }];
@@ -1964,51 +1891,103 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
     setSelection({ type: "provider", name: providerName });
   }, []);
 
-  const handleSave = useCallback(() => {
-    saveQueueRef.current = saveQueueRef.current.then(async () => {
-      const lastSaved = lastSavedConfigRef.current;
-      if (!lastSaved) return;
-      const snapshot = {
-        ...config,
-        providers: getProvidersForSave(config.providers ?? {}, addedProviders, lastSaved.providers),
-      };
-      const body = JSON.stringify(snapshot);
-      if (body === JSON.stringify(lastSaved)) return;
+  const displayProviderName = (name: string) => providerNames.get(name)?.trim() || name;
 
-      setSaving(true);
-      setSaveError(null);
-      setSavedOk(false);
-      try {
-        const res = await fetch("/api/models-config", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body,
-        });
-        const d = await res.json() as { success?: boolean; error?: string };
-        if (!res.ok || !d.success) {
-          setSaveError(d.error ?? `HTTP ${res.status}`);
-          return;
-        }
-        lastSavedConfigRef.current = snapshot;
-        invalidateSubscriptionQuotaPreview();
-        notifyModelCatalogUpdated();
-        setSavedOk(true);
-        notify({ type: "success", message: t("i18n.saved") });
-        setTimeout(() => setSavedOk(false), 2000);
-      } catch (e) {
-        setSaveError(String(e));
-      } finally {
-        setSaving(false);
-      }
+  const providerNameError = (name: string) => {
+    const nextName = (providerNames.get(name) ?? name).trim();
+    if (!nextName) return t("models.providerNameRequired");
+    if (name !== nextName && (Object.hasOwn(config.providers ?? {}, nextName)
+      || Object.hasOwn(savedConfig?.providers ?? {}, nextName))) return t("models.providerNameExists");
+  };
+
+  const writeProvider = async (name: string, nextName: string, provider: ProviderEntry | null, previous: ModelsJson, snapshot: ModelsJson) => {
+    if (JSON.stringify(snapshot) === JSON.stringify(previous)) return;
+    const response = await fetch("/api/models-config", {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, nextName, provider }),
     });
-    return saveQueueRef.current;
-  }, [addedProviders, config, t]);
+    if (response.status === 409) throw new Error(t("models.providerNameExists"));
+    const result = await response.json() as { success?: boolean; error?: string };
+    if (!response.ok || !result.success) throw new Error(result.error ?? `HTTP ${response.status}`);
+    setSavedConfig(snapshot);
+    invalidateSubscriptionQuotaPreview();
+    notifyModelCatalogUpdated();
+  };
 
-  useEffect(() => {
-    if (!embedded || loading) return;
-    const timer = window.setTimeout(() => { void handleSave(); }, 600);
-    return () => window.clearTimeout(timer);
-  }, [embedded, handleSave, loading]);
+  const commitConfig = async (commit: (lastSaved: ModelsJson) => Promise<void>) => {
+    const lastSaved = savedConfig;
+    if (!lastSaved || saveInProgress.current) return;
+    saveInProgress.current = true;
+    setSaving(true);
+    setSaveError(null);
+    try { await commit(lastSaved); }
+    catch (error) { setSaveError(error instanceof Error ? error.message : String(error)); }
+    finally { saveInProgress.current = false; setSaving(false); }
+  };
+
+  const forgetProviderDraft = (name: string) => {
+    setProviderNames((prev) => { const next = new Map(prev); next.delete(name); return next; });
+    setDiscoveryDrafts((prev) => { const next = new Map(prev); next.delete(name); return next; });
+  };
+
+  const saveProvider = (name: string) => {
+    const provider = config.providers?.[name];
+    if (!provider || providerNameError(name) || needsCustomProviderBaseUrl(provider, addedProviders.has(name))) return;
+    const nextName = displayProviderName(name);
+    const autoDiscovery = discoveryDrafts.get(name) ?? discoveryProviders[name]?.enabled ?? false;
+    const syncChanged = autoDiscovery !== (discoveryProviders[nextName]?.enabled ?? false);
+    void commitConfig(async (lastSaved) => {
+      const providers = replaceProvider(lastSaved.providers ?? {}, name, nextName, provider);
+      await writeProvider(name, nextName, provider, lastSaved, { ...lastSaved, providers });
+      if (nextName !== name) {
+        setConfig((prev) => ({ ...prev, providers: replaceProvider(prev.providers ?? {}, name, nextName, provider) }));
+        setAddedProviders((prev) => {
+          if (!prev.has(name)) return prev;
+          const next = new Set(prev);
+          next.delete(name);
+          return next.add(nextName);
+        });
+        setSelection((prev) => {
+          if (prev?.type === "provider" && prev.name === name) return { ...prev, name: nextName };
+          if (prev?.type === "model" && prev.providerName === name) return { ...prev, providerName: nextName };
+          return prev;
+        });
+      }
+      forgetProviderDraft(name);
+      if (syncChanged) {
+        setDiscoveryDrafts((prev) => new Map(prev).set(nextName, autoDiscovery));
+        await setAutoDiscovery(nextName, autoDiscovery);
+        setDiscoveryDrafts((prev) => { const next = new Map(prev); next.delete(nextName); return next; });
+      }
+      notify({ type: "success", message: t("i18n.saved") });
+    });
+  };
+
+  const deleteProvider = (name: string) => {
+    void commitConfig(async (lastSaved) => {
+      const providers = { ...lastSaved.providers };
+      delete providers[name];
+      await writeProvider(name, name, null, lastSaved, { ...lastSaved, providers });
+      setConfig((prev) => {
+        const draftProviders = { ...prev.providers };
+        delete draftProviders[name];
+        return { ...prev, providers: draftProviders };
+      });
+      forgetProviderDraft(name);
+      setAddedProviders((prev) => { const next = new Set(prev); next.delete(name); return next; });
+      setSelection((prev) => prev?.type === "provider" && prev.name === name ? null : prev);
+    });
+  };
+
+  const providerSaveButton = (name: string, provider: ProviderEntry) => {
+    const nextName = displayProviderName(name);
+    const hasChanges = name !== nextName
+      || JSON.stringify(provider) !== JSON.stringify(savedConfig?.providers?.[name])
+      || (discoveryDrafts.has(name) && discoveryDrafts.get(name) !== (discoveryProviders[name]?.enabled ?? false));
+    return <Button type="button" size="sm" disabled={saving || !savedConfig || !hasChanges || Boolean(providerNameError(name))
+      || needsCustomProviderBaseUrl(provider, addedProviders.has(name))} onClick={() => saveProvider(name)}>
+      {t(saving ? "i18n.saving" : "models.saveConfig")}
+    </Button>;
+  };
 
   const providers = Object.entries(config.providers ?? {});
   const activeOAuth = oauthProviders.filter((p) => p.loggedIn);
@@ -2043,14 +2022,18 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
         <ProviderDetail
           key={selection.name}
           name={selection.name}
+          editingName={providerNames.get(selection.name) ?? selection.name}
+          nameError={providerNameError(selection.name)}
           provider={provider}
-          needsBaseUrl={addedProviders.has(selection.name) && !provider.baseUrl?.trim()}
+          needsBaseUrl={needsCustomProviderBaseUrl(provider, addedProviders.has(selection.name))}
           onChange={(p) => updateProvider(selection.name, p)}
-          onRename={(n) => renameProvider(selection.name, n)}
+          onNameChange={(n) => setProviderNames((prev) => new Map(prev).set(selection.name, n))}
           onDelete={() => deleteProvider(selection.name)}
           onAddModels={(models) => addDiscoveredModels(selection.name, models)}
-          autoDiscoveryEnabled={discoveryProviders[selection.name]?.enabled === true}
-          onAutoDiscoveryChange={(enabled) => { void setAutoDiscovery(selection.name, enabled); }}
+          saveAction={providerSaveButton(selection.name, provider)}
+          saving={saving}
+          autoDiscoveryEnabled={discoveryDrafts.get(selection.name) ?? discoveryProviders[selection.name]?.enabled ?? false}
+          onAutoDiscoveryChange={(enabled) => setDiscoveryDrafts((prev) => new Map(prev).set(selection.name, enabled))}
         />
       );
     }
@@ -2065,6 +2048,8 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
         model={model}
         onChange={(m) => updateModel(selection.providerName, selection.index, m)}
         onDelete={() => removeModel(selection.providerName, selection.index)}
+        saveAction={providerSaveButton(selection.providerName, provider)}
+        saving={saving}
       />
     );
   })();
@@ -2095,14 +2080,14 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
             })}
             {providers.map(([name, provider]) => {
               const expanded = selectedCustomName === name;
-              return <SettingsProviderRow key={`custom-${name}`} name={name} subtitle={t("models.customProviderSummary", { count: provider.models?.length ?? 0 })} status={t("i18n.custom")}
+              return <SettingsProviderRow key={`custom-${name}`} name={displayProviderName(name)} subtitle={t("models.customProviderSummary", { count: provider.models?.length ?? 0 })} status={t("i18n.custom")}
                 icon={<ProviderIcon id={name} size={18} />} expanded={expanded} onToggle={() => setSelection(expanded ? null : { type: "provider", name })}>
                 {selection?.type === "model" && expanded ? <>
                   <button type="button" className={settingsStyles.backButton} onClick={() => setSelection({ type: "provider", name })}><span aria-hidden="true">←</span>{t("models.backToProvider")}</button>
                   {detailContent}
                 </> : <>
                   {expanded && detailContent}
-                  <div className={settingsStyles.modelListHeading}><h3>{t("models.customModels")} <span>{provider.models?.length ?? 0}</span></h3><Button type="button" variant="outline" size="sm" onClick={() => addModel(name)}>＋ {t("i18n.model")}</Button></div>
+                  <div className={settingsStyles.modelListHeading}><h3>{t("models.customModels")} <span>{provider.models?.length ?? 0}</span></h3><Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => addModel(name)}>＋ {t("i18n.model")}</Button></div>
                   {(provider.models ?? []).map((model, index) => <button type="button" className={settingsStyles.modelRow} key={`${index}-${model.id}`} onClick={() => setSelection({ type: "model", providerName: name, index })}>
                     <span><span className={settingsStyles.modelName}>{model.name || model.id || t("i18n.newModel")}</span>{model.name && <code>{model.id}</code>}</span>
                     <span className={settingsStyles.modelEdit}>{t("models.editModel")} <span aria-hidden="true">›</span></span>
@@ -2231,7 +2216,7 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
                         <line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" />
                       </svg>
                       <span style={{ fontSize: 12, fontWeight: isProviderSelected ? 600 : 400, color: "var(--text)", fontFamily: "var(--font-mono)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {pName}
+                        {displayProviderName(pName)}
                       </span>
                     </div>
 
@@ -2294,26 +2279,6 @@ export function ModelsConfig({ onClose, embedded = false }: { onClose: () => voi
 
           <button onClick={onClose} style={{ padding: "6px 14px", background: "none", border: "1px solid var(--border)", borderRadius: 6, color: "var(--text-muted)", cursor: "pointer", fontSize: 13 }}>
              {t("i18n.cancel")}
-          </button>
-          <button onClick={handleSave} disabled={saving || savedOk} style={{
-            position: "relative",
-            padding: "6px 16px",
-            minWidth: 92,
-            background: savedOk ? "#16a34a" : saving ? "var(--bg-panel)" : "var(--accent)",
-            border: "none", borderRadius: 6,
-            color: savedOk ? "#fff" : saving ? "var(--text-muted)" : "#fff",
-            cursor: (saving || savedOk) ? "default" : "pointer", fontSize: 13, fontWeight: 600,
-            display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6,
-            transition: "background-color 0.2s ease, color 0.2s ease",
-            animation: savedOk ? "saved-pop 0.45s ease" : undefined,
-          }}>
-            {savedOk && (
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"
-                style={{ strokeDasharray: 18, animation: "saved-check-draw 0.35s ease forwards", flexShrink: 0 }}>
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            )}
-             <span>{savedOk ? t("i18n.saved") : saving ? t("i18n.saving") : t("i18n.save")}</span>
           </button>
         </div>}
       </div>

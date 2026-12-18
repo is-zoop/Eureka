@@ -2,7 +2,9 @@ import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { isRemotePrompt } from "@/features/remote-access/server/action-scope";
 import { SUBAGENT_KNOWLEDGE_LIMITS } from "../shared/subagent-knowledge";
+import { subagentToolPermissions } from "../shared/subagent-capabilities";
 import { searchSubagentKnowledge } from "./subagent-knowledge";
+import { getSubagent } from "./subagent-store";
 
 export const SUBAGENT_KNOWLEDGE_TOOL = "eureka_subagent_knowledge";
 
@@ -26,6 +28,7 @@ export function createSubagentKnowledgeTool(agentDir: string, subagentId: string
       signal?.throwIfAborted();
       assertCurrent?.();
       if (isRemotePrompt(ctx.sessionManager)) throw new Error("Subagent knowledge is available in the local workspace.");
+      if (!subagentToolPermissions(getSubagent(agentDir, subagentId)).knowledge) throw new Error("搭子配置已关闭知识库读取。");
       try {
         const result = searchSubagentKnowledge(agentDir, subagentId, query);
         return { content: [{ type: "text", text: JSON.stringify(result) }], details: undefined };

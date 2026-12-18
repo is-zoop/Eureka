@@ -1,5 +1,6 @@
 "use client";
 
+import { browserPreferenceStorage, startBrowserPreferenceSync } from "../features/settings/client/browser-preference-storage";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { getLocalePlugin, getSupportedLocales, resolveBrowserLocale } from "@/lib/i18n/registry";
 import { translateMessage } from "@/lib/i18n/format";
@@ -26,7 +27,7 @@ function getMessages(): Record<string, Record<string, string>> {
 
 function readInitialLocale(): Locale {
   try {
-    const stored = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+    const stored = browserPreferenceStorage.getItem(LOCALE_STORAGE_KEY);
     if (stored === "en" || stored === "zh-CN") return stored;
   } catch {
     // 隐私模式或存储不可用时继续使用浏览器语言。
@@ -49,6 +50,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   const messages = useMemo(() => getMessages(), []);
 
   useEffect(() => {
+    startBrowserPreferenceSync();
     const next = readInitialLocale();
     setLocaleState(next);
     document.documentElement.lang = next;
@@ -60,7 +62,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     setLocaleState(next);
     document.documentElement.lang = next;
     try {
-      window.localStorage.setItem(LOCALE_STORAGE_KEY, next);
+      browserPreferenceStorage.setItem(LOCALE_STORAGE_KEY, next);
     } catch {
       // 存储失败不影响当前页面内的语言切换。
     }

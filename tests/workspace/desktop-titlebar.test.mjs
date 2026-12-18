@@ -33,7 +33,11 @@ async function mountTitlebar() {
       matchMedia: () => ({ matches: false, addEventListener() {} }),
       __TAURI__: {
         event: { listen: async (name, callback) => { events.set(name, callback); } },
-        core: { invoke: async (command, args) => { calls.push([command, args.action]); invokes.push({ name: command, ...args }); return { ...state }; } },
+        core: { invoke: async (command, args) => {
+          calls.push([command, args.action]);
+          invokes.push({ name: command, ...args });
+          return { ...state };
+        } },
       },
     },
   });
@@ -90,4 +94,11 @@ test("navigation controls are separate from window dragging", async () => {
   element("drag-region").listeners.mousedown({ button: 0, detail: 1 });
   element(".brand").listeners.mousedown({ button: 0, detail: 2 });
   assert.deepEqual(calls.slice(-2), [["desktop_window_action", "drag"], ["desktop_window_action", "maximize"]]);
+});
+
+test("caption keeps the pet renderer after moving the visibility toggle to the account menu", async () => {
+  const titlebar = await readFile(new URL("../../desktop/ui/titlebar.html", import.meta.url), "utf8");
+  assert.match(titlebar, /<script src="pet\.js" type="module">/);
+  assert.doesNotMatch(titlebar, /id="pet-toggle"/);
+  assert.doesNotMatch(source, /desktop_pet_visibility/);
 });

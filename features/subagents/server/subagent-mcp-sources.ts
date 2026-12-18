@@ -14,6 +14,7 @@ export interface SubagentMcpSource extends SubagentConnectorOption {
   organization: boolean;
   identity?: HazeMcpIdentity;
   authenticate?: boolean;
+  atlas?: boolean;
 }
 
 export const hazePluginId = (install: HazeManagedInstall) =>
@@ -34,7 +35,7 @@ export function listSubagentConnectors(agentDir: string): SubagentMcpSource[] {
       status: entry.config.enabled === false || entry.config.exposure === "hidden" && !Object.values(entry.config.toolExposure ?? {}).some(item => item !== "hidden")
         ? "disabled" : undefined,
     }));
-  function addHaze(install: HazeManagedInstall, name: string, label: string, url: string, authenticate: boolean, pluginId?: string, available = true) {
+  function addHaze(install: HazeManagedInstall, name: string, label: string, url: string, authenticate: boolean, pluginId?: string, available = true, atlas = false) {
     if (!URL.canParse(url)) return;
     const target = new URL(url);
     if (!["https:", "http:"].includes(target.protocol) || target.username || target.password) return;
@@ -45,6 +46,7 @@ export function listSubagentConnectors(agentDir: string): SubagentMcpSource[] {
       label, entry: { name, config: { url }, source: "haze", scope: "global" }, transport: "http",
       ...(install.type === "MCP" ? { organizationCapability: { capabilityId: install.capabilityId } } : {}),
       organization: true, identity, authenticate, pluginId, pluginRevision: plugin ? hazePluginRevision(install) : undefined,
+      ...(atlas ? { atlas } : {}),
       revision: capabilityDigest(url, install.version, plugin?.digest, identity?.source, identity?.subject, authenticate),
       status: install.disabled ? "disabled" : !allowedAccount ? "needsAuth"
         : !available || plugin && authenticate && !plugin.approvedUrls.includes(url) ? "unavailable" : undefined,
@@ -60,7 +62,9 @@ export function listSubagentConnectors(agentDir: string): SubagentMcpSource[] {
       let available = true;
       try { validatedPluginRoot(agentDir, install); } catch { available = false; }
       for (const server of install.plugin.manifest.servers) {
-        addHaze(install, pluginMcpName(install, server.name), install.name + " · " + server.name, server.url, Boolean(server.auth), hazePluginId(install), available);
+        const atlas = install.plugin.manifest.name === "atlas-ask" && server.name === "atlas" && server.auth === "haze-personal-credential";
+        addHaze(install, pluginMcpName(install, server.name), install.name + " · " + server.name,
+          server.url, Boolean(server.auth), hazePluginId(install), available, atlas);
       }
     }
   }

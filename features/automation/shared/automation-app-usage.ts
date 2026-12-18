@@ -1,3 +1,4 @@
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 import type { AutomationAppSummary } from "./automation-app";
 
 export type AutomationAppUsage = Record<string, { opens: number; lastOpenedAt: number }>;
@@ -5,7 +6,7 @@ type StorageLike = Pick<Storage, "getItem" | "setItem">;
 const keyFor = (ownerKey: string) => `eureka:automation-app-usage:${ownerKey}`;
 
 function browserStorage(): StorageLike | null {
-  try { return typeof window === "undefined" ? null : window.localStorage; }
+  try { return typeof window === "undefined" ? null : browserPreferenceStorage; }
   catch { return null; }
 }
 

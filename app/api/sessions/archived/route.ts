@@ -12,7 +12,7 @@ export async function GET() {
     const archived = await Promise.all(sessions.flatMap((session) => {
       const archive = archives.get(session.id);
       if (!archive) return [];
-      return [creationOwnerFromCwd(session.cwd)
+      return [session.subagent || creationOwnerFromCwd(session.cwd)
         ? authorizeCreationSessionId(session.id).then(() => ({ ...session, archive }), () => null)
         : Promise.resolve({ ...session, archive })];
     }));

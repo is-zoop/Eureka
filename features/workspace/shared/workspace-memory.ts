@@ -1,3 +1,4 @@
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 /**
  * Per-workspace "last open session" memory.
  *
@@ -25,7 +26,7 @@ interface StorageLike {
 function getBrowserStorage(): StorageLike | null {
   if (typeof window === "undefined") return null;
   try {
-    return window.localStorage;
+    return browserPreferenceStorage;
   } catch {
     return null;
   }

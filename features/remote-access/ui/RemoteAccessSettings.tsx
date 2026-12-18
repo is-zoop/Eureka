@@ -3,8 +3,9 @@
 import { QRCodeCanvas } from "@rc-component/qrcode";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/SettingsLayout";
+import { SettingsCard, SettingsLayout, SettingsRow, SettingsSection } from "@/components/SettingsLayout";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Dialog, DialogBody, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useI18n } from "@/hooks/useI18n";
 import { isDesktopBrowserHost } from "@/features/workspace/platform/native-browser";
@@ -20,7 +21,7 @@ function localServiceError(reason: unknown) {
     ? "remote.nativeOutdated" : "remote.localServiceUnavailable";
 }
 
-export function RemoteAccessSettings() {
+export function RemoteAccessSettings({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useI18n();
   const desktop = useSyncExternalStore(subscribeDesktop, isDesktopBrowserHost, () => false);
   const [status, setStatus] = useState<RemoteDesktopStatus | null>(null);
@@ -142,6 +143,9 @@ export function RemoteAccessSettings() {
   const addressDescription = discovery === "checking" ? "remote.detectingAddress" :
     discovery === "verified" ? "remote.serveFound" : discovery === "suggested" ? "remote.suggestedAddress" :
     discovery === "missing" ? "remote.serveNotDetected" : "remote.addressHint";
+  const addressHint = status?.enabled ? status.origin ?? "" : t(addressDescription);
+  const localPort = window.location.port || "8080";
+  const addressHelp = status?.enabled ? undefined : t("remote.addressHelp", { port: localPort });
   function closePairing() {
     if (mutating.current) return;
     if (pairing) {
@@ -159,22 +163,12 @@ export function RemoteAccessSettings() {
     if (!pending && !currentQr) void run({ action: "start" });
   }
 
-  return <>
-    <Dialog open={pairingOpen} disablePointerDismissal onOpenChange={(open, details) => {
-      if (open) {
-        openPairing();
-      } else {
-        details.cancel();
-        closePairing();
-      }
-    }}>
-      <SettingsSection title={t("remote.title")} description={t("remote.settingsDescription")}>
-        <SettingsCard className="divide-y divide-[var(--border)] px-4">
+  const card = <SettingsCard className="divide-y divide-[var(--border)] px-4">
           {status && <>
-            <SettingsRow label={t("remote.address")} description={status.enabled ? status.origin ?? "" : t(addressDescription)} htmlFor={status.enabled ? undefined : "remote-serve-address"}>
+            <SettingsRow label={t("remote.address")} description={addressHint} help={addressHelp} htmlFor={status.enabled ? undefined : "remote-serve-address"}>
               {status.enabled ? <span className="text-xs text-[var(--text-muted)]">{t("remote.enabled")}</span>
                 : <div className="flex max-w-full flex-wrap items-center gap-2">
-                  <input id="remote-serve-address" className="max-w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm"
+                  <Input id="remote-serve-address" className="h-8 w-[240px] max-w-full text-xs"
                       value={origin} onChange={event => setOrigin(event.target.value)} placeholder="https://computer.tailnet.ts.net"
                       autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={260} disabled={busy} />
                   <Button size="sm" variant="outline" disabled={busy || discovery === "checking"} onClick={() => void detectAddress()}>{t("remote.detectAgain")}</Button>
@@ -217,8 +211,22 @@ export function RemoteAccessSettings() {
             <Button size="sm" variant="outline" onClick={() => setStatusAttempt(attempt => attempt + 1)}>{t("remote.retry")}</Button>
           </div>}
           {error && !pairingOpen && !removal && <p role="alert" className="py-3 text-sm text-[var(--text-muted)]">{errorMessage}</p>}
-        </SettingsCard>
-      </SettingsSection>
+        </SettingsCard>;
+
+  return <>
+    <Dialog open={pairingOpen} disablePointerDismissal onOpenChange={(open, details) => {
+      if (open) {
+        openPairing();
+      } else {
+        details.cancel();
+        closePairing();
+      }
+    }}>
+      {embedded ? (
+        <SettingsSection title={t("remote.title")} description={t("remote.settingsDescription")}>{card}</SettingsSection>
+      ) : (
+        <SettingsLayout title={t("remote.title")} description={t("remote.settingsDescription")}>{card}</SettingsLayout>
+      )}
       <DialogContent className="max-w-sm" aria-busy={busy}>
         <DialogHeader>
           <DialogTitle>{approved ? t("remote.approved")

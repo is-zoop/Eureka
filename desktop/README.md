@@ -9,6 +9,19 @@ preparation synchronize automatically. Release identity is **Eureka** /
 `is-zoop/Eureka`, with production identifier `com.eureka.desktop`. See
 [the release checklist](../docs/release.md) for version bumps and distribution.
 
+The installed app and `npm run desktop:dev` prefer `127.0.0.1:8080`. If that port is occupied, they try
+`18080`, then asks the OS for an available loopback port. The Haze administrator
+must enable `allow_loopback_dynamic_port` for Eureka's registered OAuth client
+to sign in on fallback ports. Keep its registered `8080` callback for older
+releases. If Tailscale Serve forwards to Eureka, point it at the active port
+shown in Remote Access settings. The desktop development launcher prints its
+selected address and uses a separate Next.js cache from `npm run dev`.
+
+The installed app and `npm run desktop:dev` grant workspace and application API
+access to the native content window. Tailscale remote access uses its existing
+device pairing, and Haze authorization completes in the system browser. The
+standalone `npm run dev` command is available for web development.
+
 ## Native updater
 
 The Rust updater exposes `desktop_update_state`, `desktop_update_check`,
@@ -137,7 +150,9 @@ Resource preparation includes the complete `.next/server` directory from the
 matching production build, including transitive instrumentation chunks that
 Next's standalone trace may omit. It then boots the packaged Node server on an
 isolated local port and checks the login page and homepage before bundling.
-An HTTP 500 or a mismatched build ID fails preparation immediately.
+After those checks it releases the scheduler gate and verifies both schedulers
+can initialize with the packaged dependencies. An HTTP 500, mismatched build
+ID, or scheduler initialization failure fails preparation.
 
 The production resource preparation script copies the Node executable from the machine running the build. Build on the same Windows architecture you intend to distribute.
 
@@ -153,9 +168,13 @@ The installed host waits for the bundled Node process to return its launch ID
 over loopback HTTP. A login page or workspace that has mounted in the content
 WebView completes startup. After two unsuccessful page loads, the packaged
 error page offers a retry and reuses a healthy bundled service when available.
-The rotating `startup.log` links the host and Node PIDs to server readiness,
-navigation and WebView process failures. It also records the window bounds
-when the caption shows the window and when the page reports readiness.
+The packaged server loads routes on demand. The host releases the scheduler
+imports over the child process's stdin after page startup finishes.
+The rotating `startup.log` records the sidecar launch, HTTP probe outcomes,
+navigation, and page readiness. The service's `eureka.log` keeps earlier
+attempts and records instrumentation and scheduler timings. Match entries by
+startup ID and Node PID. A retry that reuses a sidecar keeps that process's
+original startup ID in `eureka.log`.
 
 The top five pixels of the local caption forward resize drags to the native
 window, including both upper corners. This keeps the caption WebView from

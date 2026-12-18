@@ -1,5 +1,7 @@
 /* The same popover, item, muted-label, separator and shadow treatment as
    components/ui/dropdown-menu.tsx; the packaged tray has no Next.js dependency. */
+@import "./cjk-fonts.css";
+
 :root {
   color-scheme: light;
   --popover: #ffffff;
@@ -10,7 +12,7 @@
   --radius: 9px;
   --tooltip-bg: #000000;
   --tooltip-text: #ffffff;
-  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe WPC", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe WPC", "Segoe UI", var(--font-cjk), sans-serif;
 }
 :root.dark {
   color-scheme: dark;

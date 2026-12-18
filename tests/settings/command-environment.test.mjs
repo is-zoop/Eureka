@@ -23,14 +23,16 @@ test("PowerShell keeps permission levels and a session's chosen environment acro
   assert.equal(sessionCommandEnvironment([]), "bash");
 });
 
-test("command settings preserve the Bash default and reject PowerShell outside native Windows", async t => {
+test("command settings default to PowerShell on Windows and Bash elsewhere, preserving a saved choice", async t => {
   const dir = await mkdtemp(join(tmpdir(), "eureka-command-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  assert.equal(await readCommandEnvironment(dir), "bash");
+  assert.equal(await readCommandEnvironment(dir, "win32"), "powershell");
+  assert.equal(await readCommandEnvironment(dir, "linux"), "bash");
+  assert.equal(await readCommandEnvironment(dir, "darwin"), "bash");
   await assert.rejects(writeCommandEnvironment("powershell", dir, "linux"));
   await writeCommandEnvironment("powershell", dir, "win32");
-  assert.equal(await readCommandEnvironment(dir), "powershell");
+  assert.equal(await readCommandEnvironment(dir, "win32"), "powershell");
   await writeCommandEnvironment("bash", dir, "win32");
-  assert.equal(await readCommandEnvironment(dir), "bash");
+  assert.equal(await readCommandEnvironment(dir, "win32"), "bash");
   await assert.rejects(writeCommandEnvironment("cmd", dir, "win32"));
 });

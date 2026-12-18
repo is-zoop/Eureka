@@ -4,10 +4,14 @@ import { getAuthConfig } from "@/lib/auth/config";
 import { getIdentityProvider } from "@/lib/auth/provider";
 import { clearTransaction, isSafeReturnTo, writeTransaction } from "@/lib/auth/session";
 import { desktopLogins } from "@/lib/auth/desktop-login-store";
+import { desktopAccessEnabled, desktopLoginResult } from "@/lib/auth/desktop-access";
 
 const toBase64Url = (value: Buffer) => value.toString("base64url");
 
 export async function GET(request: NextRequest) {
+  const desktopRequestId = request.nextUrl.searchParams.get("desktopRequest") ?? undefined;
+  const desktopOnly = desktopAccessEnabled();
+  if (desktopOnly && !desktopRequestId) return desktopLoginResult(request, false);
   const authConfig = getAuthConfig();
   if (authConfig) {
     const callbackOrigin = new URL(authConfig.redirectUri).origin;
@@ -15,17 +19,16 @@ export async function GET(request: NextRequest) {
     if (requestOrigin !== callbackOrigin) {
       const canonicalStart = new URL("/api/marketplace-auth/start", callbackOrigin);
       canonicalStart.searchParams.set("returnTo", request.nextUrl.searchParams.get("returnTo") ?? "/");
-      const desktopRequest = request.nextUrl.searchParams.get("desktopRequest");
-      if (desktopRequest) canonicalStart.searchParams.set("desktopRequest", desktopRequest);
+      if (desktopRequestId) canonicalStart.searchParams.set("desktopRequest", desktopRequestId);
       return NextResponse.redirect(canonicalStart);
     }
   }
   const provider = getIdentityProvider();
   const fallback = new URL("/login?error=not_configured", request.url);
-  if (!provider) return NextResponse.redirect(fallback);
+  if (!provider) return desktopOnly ? desktopLoginResult(request, false) : NextResponse.redirect(fallback);
   const state = toBase64Url(randomBytes(24));
-  const desktopRequestId = request.nextUrl.searchParams.get("desktopRequest") ?? undefined;
   if (desktopRequestId && !desktopLogins.bind(desktopRequestId, state)) {
+    if (desktopOnly) return desktopLoginResult(request, false);
     return NextResponse.redirect(new URL("/login?desktop=failed", authConfig ? new URL(authConfig.redirectUri).origin : request.url));
   }
   const verifier = toBase64Url(randomBytes(48));

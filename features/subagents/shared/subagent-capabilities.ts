@@ -1,7 +1,58 @@
 import type { OrganizationCapabilityRef } from "@/features/extensions/shared/organization-capability";
+import { commandTools, type CommandEnvironment } from "@/features/settings/shared/command-environment";
+import { getToolNamesForPreset, TOOL_PRESET_VALUES, type ToolPreset } from "@/features/chat/shared/tool-presets";
 
 export type SubagentCapabilityKind = "plugin" | "skill" | "script" | "mcp";
 export type ScriptRuntime = "node" | "python" | "powershell" | "bash";
+
+export const SUBAGENT_TOOL_PERMISSION_KEYS = ["knowledge", "skills", "mcpRead", "mcpOther", "scripts"] as const;
+export type SubagentToolPermissions = Record<(typeof SUBAGENT_TOOL_PERMISSION_KEYS)[number], boolean>;
+
+export const SUBAGENT_LOCAL_ALLOWED_TOOLS: readonly string[] = [
+  "read",
+  "write",
+  "edit",
+  "grep",
+  "find",
+  "ls",
+  "bash",
+  "powershell",
+];
+
+export const SUBAGENT_TOOL_PRESETS: Readonly<Record<ToolPreset, Readonly<SubagentToolPermissions>>> = {
+  none: { knowledge: false, skills: false, mcpRead: false, mcpOther: false, scripts: false },
+  "read-only": { knowledge: true, skills: true, mcpRead: true, mcpOther: false, scripts: false },
+  default: { knowledge: true, skills: true, mcpRead: true, mcpOther: true, scripts: false },
+  full: { knowledge: true, skills: true, mcpRead: true, mcpOther: true, scripts: true },
+};
+
+export function subagentToolPreset(permissions: SubagentToolPermissions): ToolPreset | undefined {
+  return TOOL_PRESET_VALUES.find(preset => SUBAGENT_TOOL_PERMISSION_KEYS.every(key => permissions[key] === SUBAGENT_TOOL_PRESETS[preset][key]));
+}
+
+export function subagentLocalTools(permissions: SubagentToolPermissions, environment: CommandEnvironment): string[] {
+  const preset = subagentToolPreset(permissions);
+  if (preset === "none") return [];
+  if (preset) return commandTools(getToolNamesForPreset(preset), environment);
+  if (permissions.scripts || permissions.mcpOther) {
+    return commandTools(getToolNamesForPreset("default"), environment);
+  }
+  if (permissions.knowledge || permissions.skills || permissions.mcpRead) {
+    return getToolNamesForPreset("read-only");
+  }
+  return [];
+}
+
+export function subagentToolPermissions(profile?: {
+  toolPermissions?: SubagentToolPermissions;
+  capabilities?: readonly SubagentCapabilityGrant[];
+  connectorIds?: readonly string[];
+}): SubagentToolPermissions {
+  if (!profile) return { ...SUBAGENT_TOOL_PRESETS.default };
+  if (profile.toolPermissions) return profile.toolPermissions;
+  const hasExplicitMcp = profile.connectorIds?.length || profile.capabilities?.some(grant => grant.kind === "mcp");
+  return { ...SUBAGENT_TOOL_PRESETS[hasExplicitMcp ? "default" : "read-only"] };
+}
 
 export interface SubagentCapabilityGrant {
   kind: SubagentCapabilityKind;

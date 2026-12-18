@@ -10,6 +10,7 @@ export interface PageObservation {
   elements: Array<{ ref: string; role: string; label: string; type: string; disabled: boolean; options?: string[]; bounds: { x: number; y: number; width: number; height: number } }>;
   viewport: { width: number; height: number; scrollX: number; scrollY: number };
   limitations: string[];
+  challenge?: { present: boolean; kind: "slider" | "click" | "unknown" | null };
   image?: { data: string; mimeType: "image/jpeg" };
 }
 
@@ -44,6 +45,13 @@ export function parsePageObservation(value: unknown): PageObservation {
     }),
     limitations: v.limitations.map(item => text(item, 80)),
   };
+  if (v.challenge !== undefined) {
+    const challenge = record(v.challenge);
+    if (typeof challenge.present !== "boolean") throw new Error("invalidObservation");
+    const kind = challenge.kind ?? null;
+    if (kind !== null && kind !== "slider" && kind !== "click" && kind !== "unknown") throw new Error("invalidObservation");
+    result.challenge = { present: challenge.present, kind };
+  }
   if (v.image !== undefined) {
     if (!isBase64ImageWithinLimits(v.image) || v.image.mimeType !== "image/jpeg" || v.image.data.length > 4_000_000 || !v.image.data.startsWith("/9j/")) throw new Error("invalidObservation");
     result.image = { data: v.image.data, mimeType: "image/jpeg" };

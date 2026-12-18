@@ -7,6 +7,8 @@ import { prepareBrowserAssets } from "./scripts/browser-assets.mjs";
 import { configureDevWebpackMemory } from "./scripts/dev-webpack-memory.mjs";
 
 const configDir = dirname(fileURLToPath(import.meta.url));
+const desktopBuild = process.env.EUREKA_DESKTOP_BUILD === "1";
+const desktopDev = process.env.NODE_ENV === "development" && Boolean(process.env.EUREKA_DEV_URL);
 const automationContract = JSON.parse(readFileSync(join(configDir, "features/automation/sdk/automation-sdk-contract.json"), "utf8"));
 const APP_BROWSER_POST_MAX_BYTES = automationContract.limits.executionValueBytes + 64 * 1024;
 const browserAssets = prepareBrowserAssets(configDir);
@@ -20,7 +22,8 @@ try {
 const nextConfig: NextConfig = {
   // The desktop packaging script opts in to a self-contained Node server.
   // Keep normal web development unchanged.
-  ...(process.env.EUREKA_DESKTOP_BUILD === "1" ? { output: "standalone" } : {}),
+  ...(desktopBuild ? { output: "standalone" } : {}),
+  ...(desktopDev ? { distDir: ".next/desktop" } : {}),
   // Reuse route compilations between interactions during a development test run.
   ...(process.env.NODE_ENV === "development" ? { onDemandEntries: { maxInactiveAge: 5 * 60 * 1000 } } : {}),
   outputFileTracingRoot: configDir,
@@ -28,12 +31,14 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: { "/api/subscription-quotas": ["./node_modules/@specode/pi-subscription-usage/**/*"] },
   // The proxy clones request bodies before route-level streaming limits apply.
   experimental: {
+    // Load desktop routes on demand so their dependencies do not delay startup.
+    ...(desktopBuild ? { preloadEntriesOnStart: false } : {}),
     proxyClientMaxBodySize: APP_BROWSER_POST_MAX_BYTES,
     webpackBuildWorker: true,
     optimizePackageImports: ["date-fns/locale", "es-toolkit", "react-day-picker"],
     // A phone on Tailscale may not have access to the development HMR socket.
     // The desktop development launcher still needs the remote page to hydrate.
-    ...(process.env.NODE_ENV === "development" && process.env.EUREKA_DEV_URL && process.env.EUREKA_REMOTE_ACCESS_FILE
+    ...(desktopDev && process.env.EUREKA_REMOTE_ACCESS_FILE
       ? { reactDebugChannel: false } : {}),
   },
   // Dev-only compiler memory limits, font aliases and safe stylesheet replacement.
@@ -56,7 +61,12 @@ const nextConfig: NextConfig = {
   ],
   allowedDevOrigins: ["127.0.0.1", "192.168.*.*"],
   async headers() {
+    const desktopStartupId = desktopDev ? process.env.EUREKA_DESKTOP_DEV_STARTUP_ID : undefined;
     return [
+      ...(desktopStartupId ? [{
+        source: "/icons/icon-192.png",
+        headers: [{ key: "X-Eureka-Dev-Startup-Id", value: desktopStartupId }],
+      }] : []),
       {
         source: "/",
         headers: [

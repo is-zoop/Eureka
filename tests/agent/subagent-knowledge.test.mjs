@@ -8,8 +8,9 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const collection = await jiti.import("../../app/api/subagents/[id]/knowledge/route.ts");
 const item = await jiti.import("../../app/api/subagents/[id]/knowledge/[documentId]/route.ts");
-const { writeSubagent } = await jiti.import("../../features/subagents/server/subagent-store.ts");
+const { getSubagent, writeSubagent } = await jiti.import("../../features/subagents/server/subagent-store.ts");
 const { searchSubagentKnowledge } = await jiti.import("../../features/subagents/server/subagent-knowledge.ts");
+const { createSubagentKnowledgeTool } = await jiti.import("../../features/subagents/server/subagent-knowledge-tool.ts");
 const { listProjectFiles, previewProjectFile } = await jiti.import("../../features/remote-access/server/files.ts");
 
 function route(id, method = "GET", body, documentId, origin = "http://localhost") {
@@ -71,6 +72,12 @@ test("knowledge imports stay private, remain individually searchable, and can be
   assert.match(result.excerpts[0].text.split("\n")[2], /已退款订单数/);
   assert.doesNotMatch(JSON.stringify(result), /私有数据/);
   assert.equal(searchSubagentKnowledge(root, id, "region filter").excerpts[0].name, "Manual.txt");
+  const tool = createSubagentKnowledgeTool(root, id);
+  const lookup = () => tool.execute("lookup", { query: "退款率" }, undefined, undefined, { sessionManager: {} });
+  assert.equal(JSON.parse((await lookup()).content[0].text).excerpts[0].name, name);
+  writeSubagent(root, { ...fields, toolPermissions: { knowledge: false, skills: true, mcpRead: true, mcpOther: false, scripts: false } }, getSubagent(root, id));
+  await assert.rejects(lookup(), /已关闭知识库/);
+  assert.equal((await route(id)).status, 200);
   assert.deepEqual(searchSubagentKnowledge(root, other, "region filter"), { excerpts: [] });
   assert.equal((await route(other, "DELETE", undefined, document.id)).status, 404);
 

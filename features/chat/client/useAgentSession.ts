@@ -2227,21 +2227,31 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const handleClarificationAction = useCallback(async (type: "answer_clarification" | "retry_clarification" | "cancel_clarification", groupId: string, responses?: UserInputResponse[]): Promise<boolean> => {
     const sid = sessionIdRef.current;
     if (!sid) return false;
+    const replayClientId = (type === "answer_clarification" || type === "retry_clarification") && recordingReplayHandler?.current
+      ? crypto.randomUUID()
+      : undefined;
     try {
       await ensureEventsConnected(sid);
-      const next = await sendAgentCommand<ClarificationState>(sid, { type, groupId, responses });
+      if (replayClientId) recordingReplays.current.add(replayClientId, sid);
+      const next = await sendAgentCommand<ClarificationState>(sid, {
+        type,
+        groupId,
+        responses,
+        ...(replayClientId ? { recordingReplayClient: replayClientId } : {}),
+      });
       if (sessionIdRef.current !== sid) return true;
       updateClarification(next);
       void loadSession(sid);
       return true;
     } catch (error) {
+      if (replayClientId) recordingReplays.current.remove(replayClientId);
       if (sessionIdRef.current === sid) {
         void sendAgentCommand<ClarificationState>(sid, { type: "get_clarification" }).then(updateClarification).catch(() => {});
         addNotice({ type: "error", message: error instanceof Error ? error.message : String(error) });
       }
       return false;
     }
-  }, [addNotice, ensureEventsConnected, loadSession, updateClarification]);
+  }, [addNotice, ensureEventsConnected, loadSession, recordingReplayHandler, updateClarification]);
 
   const handlePlanQuestionAnswer = useCallback(async (questions: EurekaPlanQuestion[], answers: EurekaPlanQuestionResponse[]): Promise<boolean> => {
     const sid = sessionIdRef.current;

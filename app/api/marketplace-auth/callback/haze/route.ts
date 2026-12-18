@@ -4,6 +4,7 @@ import { getIdentityProvider } from "@/lib/auth/provider";
 import { AUTH_SESSION_COOKIE, getAuthConfig } from "@/lib/auth/config";
 import { IdentityProviderError } from "@/lib/auth/types";
 import { desktopLogins } from "@/lib/auth/desktop-login-store";
+import { desktopAccessEnabled, desktopLoginResult } from "@/lib/auth/desktop-access";
 
 export async function GET(request: NextRequest) {
   // Next dev may build request.url with its internal localhost origin even when
@@ -13,16 +14,18 @@ export async function GET(request: NextRequest) {
   const { cookies } = await import("next/headers");
   const store = await cookies();
   const tx = readTransaction(store);
+  const desktopOnly = desktopAccessEnabled();
   const returnedState = request.nextUrl.searchParams.get("state");
   const fail = (error: string) => {
     if (tx?.desktopRequestId && returnedState === tx.state) {
       desktopLogins.fail(tx.desktopRequestId, tx.state, error);
     }
     const target = tx?.desktopRequestId ? "/login?desktop=failed" : `/login?error=${encodeURIComponent(error)}`;
-    const response = NextResponse.redirect(new URL(target, appOrigin));
+    const response = desktopOnly ? desktopLoginResult(request, false) : NextResponse.redirect(new URL(target, appOrigin));
     clearTransaction(response.cookies);
     return response;
   };
+  if (desktopOnly && !tx?.desktopRequestId) return fail("callback_failed");
   const providerError = request.nextUrl.searchParams.get("error");
   if (!tx || returnedState !== tx.state || providerError) {
     console.warn("[marketplace-auth] OAuth callback state rejected:", {
@@ -41,7 +44,7 @@ export async function GET(request: NextRequest) {
     const session = { providerId: provider.id, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, expiresAt: Date.now() + tokens.expiresIn * 1000, principal };
     if (tx.desktopRequestId) {
       if (!desktopLogins.complete(tx.desktopRequestId, tx.state, session)) return fail("invalid_grant");
-      const response = NextResponse.redirect(new URL("/login?desktop=success", appOrigin));
+      const response = desktopOnly ? desktopLoginResult(request, true) : NextResponse.redirect(new URL("/login?desktop=success", appOrigin));
       clearTransaction(response.cookies);
       return response;
     }

@@ -1,3 +1,4 @@
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 export type SessionTimeGroupKey =
   | "pinned"
   | "today"
@@ -113,7 +114,7 @@ export function collectArchivableSessionIds<T extends SessionGroupNodeLike>(
 }
 
 export function readPinnedSessionIds(storage?: Pick<Storage, "getItem"> | null): Set<string> {
-  const target = storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+  const target = storage ?? (typeof window !== "undefined" ? browserPreferenceStorage : null);
   if (!target) return new Set();
   try {
     const raw = target.getItem(PINNED_STORAGE_KEY);
@@ -130,7 +131,7 @@ export function writePinnedSessionIds(
   ids: ReadonlySet<string>,
   storage?: Pick<Storage, "setItem" | "removeItem"> | null,
 ): void {
-  const target = storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+  const target = storage ?? (typeof window !== "undefined" ? browserPreferenceStorage : null);
   if (!target) return;
   try {
     if (ids.size === 0) {

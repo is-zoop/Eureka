@@ -1,3 +1,4 @@
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 import { dedupePlugins, retainedPluginSelection, type SelectedPlugin } from "../../extensions/shared/plugin-selection";
 import {
   MAX_ATTACHED_IMAGES,
@@ -27,7 +28,7 @@ const PLUGIN_SELECTION_PREFIX = "eureka-plugin-selection:";
 function readPersistentPlugins(key: string): SelectedPlugin[] {
   try {
     if (typeof window === "undefined") return [];
-    const raw = window.localStorage.getItem(PLUGIN_SELECTION_PREFIX + key);
+    const raw = browserPreferenceStorage.getItem(PLUGIN_SELECTION_PREFIX + key);
     if (!raw || raw.length > 50_000) return [];
     const value = JSON.parse(raw);
     if (!Array.isArray(value) || value.length > 20) return [];
@@ -42,8 +43,8 @@ function persistPlugins(key: string, plugins: SelectedPlugin[] = []): void {
     const storageKey = PLUGIN_SELECTION_PREFIX + key;
     if (retained.length) {
       const value = JSON.stringify(retained);
-      if (window.localStorage.getItem(storageKey) !== value) window.localStorage.setItem(storageKey, value);
-    } else window.localStorage.removeItem(storageKey);
+      if (browserPreferenceStorage.getItem(storageKey) !== value) browserPreferenceStorage.setItem(storageKey, value);
+    } else browserPreferenceStorage.removeItem(storageKey);
   } catch { /* Device storage can be unavailable; the live composer still works. */ }
 }
 

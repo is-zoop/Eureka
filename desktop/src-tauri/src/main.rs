@@ -4,7 +4,15 @@
 mod browser_opener;
 mod desktop_menu;
 mod desktop_completion;
+mod desktop_pet;
+mod desktop_pet_encounters;
+mod desktop_pet_layout;
+mod desktop_pet_music;
+mod desktop_pet_preferences;
+#[cfg(windows)]
+mod desktop_pet_surface;
 mod desktop_startup;
+mod local_service;
 mod desktop_tray;
 mod tray_dismissal;
 mod clipboard_files;
@@ -16,7 +24,9 @@ mod window_preferences;
 mod automation_browser;
 mod automation_session_request;
 mod automation_credentials;
+mod browser_passwords;
 mod browser_overlay;
+mod browser_download;
 mod automation_accounts;
 mod app_updater;
 mod updater_network;
@@ -24,7 +34,7 @@ mod session_secret;
 mod remote_access;
 
 use std::{
-    fs::{create_dir_all, File},
+    fs::{create_dir_all, OpenOptions},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::Mutex,
@@ -103,6 +113,33 @@ fn save_window_preferences(app: &tauri::AppHandle) {
     };
 }
 
+#[tauri::command]
+fn desktop_pet_visibility(webview: tauri::Webview, visible: Option<bool>) -> Result<bool, String> {
+    if webview.label() != CONTENT_LABEL {
+        return Err("Pet visibility requires the Eureka content view.".into());
+    }
+    let app = webview.app_handle();
+    if !desktop_pet::available(app) {
+        return Err("The desktop pet window is unavailable.".into());
+    }
+    let state = app.state::<DesktopState>();
+    let mut preferences = state.preferences.lock().unwrap();
+    let changed = visible.filter(|visible| *visible != preferences.pet_visible);
+    if let Some(visible) = changed {
+        let updated = WindowPreferences { pet_visible: visible, ..preferences.clone() };
+        updated.write(&state.path).map_err(|error| error.to_string())?;
+        *preferences = updated;
+        // Publish while holding the preference lock so changes arrive in order.
+        let _ = app.emit_to(EventTarget::webview(CONTENT_LABEL), "desktop-pet-visibility", visible);
+    }
+    let visible = preferences.pet_visible;
+    drop(preferences);
+    if changed.is_some() {
+        desktop_pet::sync(app);
+    }
+    Ok(visible)
+}
+
 #[cfg(windows)]
 use std::{
     ffi::c_void,
@@ -134,6 +171,7 @@ struct SidecarState {
 struct BundledSidecar {
     process: Child,
     startup_id: String,
+    port: u16,
 }
 
 #[cfg(windows)]
@@ -413,6 +451,9 @@ async fn desktop_view_action(
     }
     let zoom = *state.zoom.lock().unwrap();
     emit_frame_snapshot(&window);
+    if action == "fullscreen" {
+        desktop_pet::sync(window.app_handle());
+    }
     Ok(DesktopViewState {
         zoom,
         fullscreen: window.is_fullscreen().unwrap_or(false),
@@ -592,10 +633,10 @@ fn create_window(app: &tauri::AppHandle) -> Result<(), String> {
         )
         .map_err(|error| error.to_string())?;
 
-    let allowed_navigation = |url: &tauri::Url| {
-        let local = url.scheme() == "tauri"
-            || url.host_str() == Some("tauri.localhost")
-            || url.host_str() == Some("127.0.0.1");
+    let navigation_app = app.clone();
+    let allowed_navigation = move |url: &tauri::Url| {
+        let local = local_service::is_app_asset(&navigation_app, url)
+            || local_service::is_origin(&navigation_app, url);
         if !local && matches!(url.scheme(), "http" | "https") {
             let _ = open_in_system_browser(url);
         }
@@ -620,7 +661,7 @@ fn create_window(app: &tauri::AppHandle) -> Result<(), String> {
         .on_page_load(|view, payload| {
             desktop_startup::page_load(&view, &payload);
             if payload.event() == tauri::webview::PageLoadEvent::Started {
-                  automation_browser::release_current(view.app_handle());
+                  automation_browser::release_content_pages(view.app_handle());
             }
         })
         .on_navigation(allowed_navigation)
@@ -637,6 +678,7 @@ fn create_window(app: &tauri::AppHandle) -> Result<(), String> {
             LogicalSize::new(width, height - TITLEBAR_HEIGHT),
         )
         .map_err(|error| error.to_string())?;
+    browser_download::install(&content, browser_download::Source::Content)?;
     desktop_startup::observe(&content);
     desktop_startup::record(app, &format!("window_created content_width={width} content_height={}", height - TITLEBAR_HEIGHT));
     if preferences.maximized {
@@ -649,14 +691,17 @@ fn create_window(app: &tauri::AppHandle) -> Result<(), String> {
             layout_webviews(&event_window);
             record_window_size(&event_window);
             emit_frame_snapshot(&event_window);
+            desktop_pet::sync(event_window.app_handle());
         }
+        WindowEvent::Moved(_) => desktop_pet::sync(event_window.app_handle()),
         WindowEvent::Focused(focused) => {
             if *focused {
                 // Restoring may retain the same normal size, so reconcile the
                 // child bounds even if Windows sends no subsequent resize.
                 layout_webviews(&event_window);
             }
-            emit_frame_snapshot(&event_window)
+            emit_frame_snapshot(&event_window);
+            desktop_pet::sync(event_window.app_handle());
         }
         WindowEvent::ThemeChanged(_) => emit_frame_snapshot(&event_window),
         WindowEvent::CloseRequested { api, .. } => {
@@ -666,6 +711,7 @@ fn create_window(app: &tauri::AppHandle) -> Result<(), String> {
                 if let Err(error) = desktop_tray::hide(app) {
                     eprintln!("Could not hide Eureka to the tray: {error}");
                 }
+                desktop_pet::sync(app);
             } else {
                 // If the OS could not create a tray, keep normal close usable.
                 desktop_completion::dispose(app);
@@ -682,29 +728,37 @@ fn start_eureka(app: tauri::AppHandle) {
     desktop_startup::start(app, false);
 }
 
-fn spawn_bundled_sidecar(app: &tauri::AppHandle, startup_id: &str) -> Result<u32, String> {
-    // Haze OAuth requires the exact 127.0.0.1:8080 callback.
+fn spawn_bundled_sidecar(app: &tauri::AppHandle, startup_id: &str, port: u16) -> Result<u32, String> {
     let config_dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
     let session_secret = session_secret::load_or_create(&config_dir)?;
     let resources = app.path().resource_dir().map_err(|error| error.to_string())?.join("resources");
     let node = resources.join("node").join(if cfg!(windows) { "node.exe" } else { "node" });
     let log_dir = app.path().app_log_dir().map_err(|error| error.to_string())?;
     create_dir_all(&log_dir).map_err(|error| format!("Could not create service log directory: {error}"))?;
-    let stdout = File::create(log_dir.join("eureka.log")).map_err(|error| format!("Could not open service log: {error}"))?;
+    let log_path = log_dir.join("eureka.log");
+    desktop_startup::rotate_log(&log_path);
+    let stdout = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+        .map_err(|error| format!("Could not open service log: {error}"))?;
     let stderr = stdout.try_clone().map_err(|error| format!("Could not attach service stderr: {error}"))?;
     let mut command = Command::new(node);
     command
         .arg("server.js")
         .current_dir(resources.join("app"))
         .env("HOSTNAME", "127.0.0.1")
-        .env("PORT", "8080")
+        .env("PORT", port.to_string())
+        .env("EUREKA_DESKTOP_PORT", port.to_string())
         .env("PI_WEB_HOSTNAME", "127.0.0.1")
         .env("PI_WEB_NO_OPEN", "1")
         .env("EUREKA_AUTH_SESSION_SECRET", session_secret)
         .env("EUREKA_DESKTOP_UPDATE_TOKEN", &app.state::<app_updater::UpdaterState>().token)
         .env("EUREKA_DESKTOP_STARTUP_ID", startup_id)
+        .env("EUREKA_DESKTOP_ACCESS_TOKEN", local_service::access_token(app))
         .env("EUREKA_REMOTE_ACCESS_FILE", config_dir.join("remote-access.json"))
         .env("EUREKA_REMOTE_ACCESS_ADMIN", &app.state::<remote_access::RemoteAccessState>().token)
+        .stdin(Stdio::piped())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
     #[cfg(windows)]
@@ -725,18 +779,31 @@ fn spawn_bundled_sidecar(app: &tauri::AppHandle, startup_id: &str) -> Result<u32
         };
         *state.job.lock().unwrap() = Some(job);
     }
-    *state.child.lock().unwrap() = Some(BundledSidecar { process: child, startup_id: startup_id.into() });
+    *state.child.lock().unwrap() = Some(BundledSidecar { process: child, startup_id: startup_id.into(), port });
     Ok(pid)
 }
 
-fn running_sidecar(app: &tauri::AppHandle) -> Result<Option<(u32, String)>, String> {
+fn running_sidecar(app: &tauri::AppHandle) -> Result<Option<(u32, String, u16)>, String> {
     let state = app.state::<SidecarState>();
     let mut child = state.child.lock().unwrap();
     let Some(child) = child.as_mut() else { return Ok(None) };
     if let Some(status) = child.process.try_wait().map_err(|error| error.to_string())? {
         return Err(status.to_string());
     }
-    Ok(Some((child.process.id(), child.startup_id.clone())))
+    Ok(Some((child.process.id(), child.startup_id.clone(), child.port)))
+}
+
+fn release_sidecar_schedulers(app: &tauri::AppHandle, startup_id: &str) -> bool {
+    let state = app.state::<SidecarState>();
+    let mut child = state.child.lock().unwrap();
+    let stdin = child
+        .as_mut()
+        .filter(|child| child.startup_id == startup_id)
+        .and_then(|child| child.process.stdin.take());
+    let released = stdin.is_some();
+    // EOF lets the service start its schedulers without an HTTP endpoint or WebView message.
+    drop(stdin);
+    released
 }
 
 fn stop_sidecar(app: &tauri::AppHandle) {
@@ -750,6 +817,7 @@ fn stop_sidecar(app: &tauri::AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .manage(local_service::LocalService::default())
         .manage(SidecarState {
             child: Mutex::new(None),
             #[cfg(windows)]
@@ -764,13 +832,22 @@ fn main() {
             remote_access::desktop_remote_access,
             open_external_url,
             automation_browser::desktop_automation_browser,
+            automation_browser::desktop_browser_cookies,
+            automation_browser::desktop_browser_login,
             automation_browser::desktop_automation_observe,
+            automation_browser::desktop_browser_visual,
             automation_browser::desktop_automation_control,
             automation_browser::desktop_automation_app,
             automation_browser::recording::desktop_browser_recording,
             automation_browser::desktop_automation_accounts,
             automation_credentials::desktop_automation_credentials,
+            browser_passwords::desktop_browser_passwords,
             desktop_window_action,
+            desktop_pet_visibility,
+            desktop_pet::desktop_pet_ready,
+            desktop_pet::desktop_pet_activity,
+            desktop_pet::desktop_pet_frame,
+            desktop_pet::desktop_pet_settings,
             set_desktop_navigation_state,
             set_desktop_menu_state,
             desktop_open_menu,
@@ -808,6 +885,7 @@ fn main() {
             let preferences = WindowPreferences::read(&path);
             app.manage(desktop_tray::TrayState::default());
             app.manage(desktop_completion::CompletionState::default());
+            app.manage(desktop_pet::PetState::default());
             app.manage(automation_browser::BrowserState::default());
             automation_browser::start_expiry(app.handle().clone());
             app.manage(DesktopState {
@@ -821,6 +899,9 @@ fn main() {
                 path,
             });
             create_window(app.handle()).map_err(std::io::Error::other)?;
+            if let Err(error) = desktop_pet::install(app.handle()) {
+                eprintln!("Could not create the Eureka pet view: {error}");
+            }
             if let Err(error) = desktop_completion::install(app.handle()) {
                 eprintln!("Could not create the desktop completion notification view: {error}");
             }

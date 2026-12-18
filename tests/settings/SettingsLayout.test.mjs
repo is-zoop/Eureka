@@ -29,6 +29,13 @@ test("settings rows preserve label and description associations for their contro
   assert.match(html, /<label[^>]*for="sound"[^>]*>Completion sound<\/label>/);
   assert.match(html, /<p id="sound-description"/);
   assert.match(html, /aria-describedby="sound-description"/);
+
+  const compactHtml = renderToStaticMarkup(React.createElement(SettingsRow, {
+    label: "Clarification", help: "Plugins are unaffected.",
+  }, React.createElement("input", { type: "checkbox" })));
+  assert.doesNotMatch(compactHtml, /<p\b/);
+  assert.match(compactHtml, /aria-label="Plugins are unaffected\."/);
+  assert.match(compactHtml, /<span class="block min-w-0/);
 });
 
 test("subagent save controls sit below the bordered scrolling form without a divider", async () => {

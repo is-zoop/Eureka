@@ -5,10 +5,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
 
-const jiti = createJiti(import.meta.url);
+const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const {
   normalizeModelsConfigCosts,
   readModelsConfig,
+  updateModelsConfigProvider,
   writeModelsConfig,
 } = await jiti.import("../../server/models/models-config-store.ts");
 const { invalidateModelsCache, loadModelsWithCache } = await jiti.import("../../server/models/models-cache.ts");
@@ -57,6 +58,21 @@ test("saving models.json atomically invalidates the model-list cache", async (t)
   if (process.platform !== "win32") {
     assert.equal(statSync(modelsPath).mode & 0o777, 0o600);
   }
+});
+
+test("saving a renamed provider preserves the other on-disk entries and rejects name conflicts", (t) => {
+  const path = join(createTempRoot(t), "models.json");
+  const old = { baseUrl: "https://old.example.test/v1", models: [{ id: "inherited" }] };
+  const other = { baseUrl: "https://other.example.test/v1", models: [{ id: "recently-synced" }] };
+  const edited = { ...old, baseUrl: "https://edited.example.test/v1", headers: { "X-Test": "one" } };
+  const before = { otherSetting: true, providers: { old, other } };
+  writeModelsConfig(before, path);
+  assert.equal(updateModelsConfigProvider("old", "other", edited, path), false);
+  assert.deepEqual(readModelsConfig(path), before);
+  assert.equal(updateModelsConfigProvider("old", "renamed", edited, path), true);
+  assert.deepEqual(readModelsConfig(path), { otherSetting: true, providers: { other, renamed: edited } });
+  assert.equal(updateModelsConfigProvider("renamed", "renamed", null, path), true);
+  assert.deepEqual(readModelsConfig(path), { otherSetting: true, providers: { other } });
 });
 
 test("models.json writes fill partial cost groups with zero and remove empty groups", (t) => {

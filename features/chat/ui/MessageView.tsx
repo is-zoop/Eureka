@@ -972,6 +972,12 @@ function ToolCallBlock({ block, result, duration, isRunning = false, metadata }:
     load_tools: "toolActivity.load",
     request_user_input: "clarification.title",
     eureka_generate_image: "imageGeneration.title",
+    eureka_open_browser: "toolActivity.openBrowser",
+    eureka_read_webpage: "toolActivity.readWebpage",
+    eureka_browser_visual: "toolActivity.browserVisual",
+    eureka_app_visual: "toolActivity.browserVisual",
+    eureka_get_browser_cookies: "toolActivity.getBrowserCookies",
+    eureka_browser_login: "toolActivity.browserLogin",
     eureka_delegate_subagent: "subagents.delegateToolLabel",
   };
   const labelKey = isEditTool ? "toolActivity.edit" : isWriteTool ? "toolActivity.write" : labelKeys[toolName] ?? "toolActivity.generic";
@@ -1418,6 +1424,7 @@ function getToolPreview(block: ToolCallContent): string {
   if ("file_path" in input) return String(input.file_path);
   if ("pattern" in input) return String(input.pattern);
   if ("query" in input) return String(input.query);
+  if ("url" in input) return String(input.url);
 
   const first = input[keys[0]];
   return String(first);

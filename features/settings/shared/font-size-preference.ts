@@ -1,3 +1,4 @@
+import { browserPreferenceStorage } from "../client/browser-preference-storage";
 export const FONT_SIZE_OPTIONS = ["small", "medium", "large"] as const;
 export type FontSize = typeof FONT_SIZE_OPTIONS[number];
 export const DEFAULT_FONT_SIZE: FontSize = "small";
@@ -18,7 +19,7 @@ export function normalizeFontSize(value: unknown): FontSize {
 
 function browserStorage(): StorageLike | null {
   try {
-    return typeof window === "undefined" ? null : window.localStorage;
+    return typeof window === "undefined" ? null : browserPreferenceStorage;
   } catch {
     return null;
   }

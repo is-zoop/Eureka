@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useSyncExternalStore } from "react";
+import { getLoopbackThemePreference, getPageThemePreference, saveThemePreference, type ThemePreference } from "@/features/settings/shared/theme-preference";
 
-export type ThemePreference = "light" | "dark" | "auto";
+export type { ThemePreference } from "@/features/settings/shared/theme-preference";
 export type ResolvedTheme = "light" | "dark";
 
 type ThemeState = {
@@ -12,7 +13,6 @@ type ThemeState = {
 
 type ToggleOrigin = { x: number; y: number };
 
-const STORAGE_KEY = "pi-theme";
 const PREFERENCE_CYCLE: ThemePreference[] = ["light", "dark", "auto"];
 const SERVER_SNAPSHOT: ThemeState = { preference: "auto", theme: "light" };
 
@@ -29,16 +29,6 @@ function getSystemTheme(): ResolvedTheme {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-function readStoredPreference(): ThemePreference {
-  try {
-    const value = localStorage.getItem(STORAGE_KEY);
-    if (value === "light" || value === "dark" || value === "auto") return value;
-  } catch {
-    // ignore storage errors (private mode, quota, etc.)
-  }
-  return "auto";
-}
-
 function resolveTheme(preference: ThemePreference): ResolvedTheme {
   return preference === "auto" ? getSystemTheme() : preference;
 }
@@ -52,7 +42,7 @@ function ensureState(): ThemeState {
   if (typeof window === "undefined") return SERVER_SNAPSHOT;
   if (state) return state;
 
-  const preference = readStoredPreference();
+  const preference = getPageThemePreference();
   const theme = resolveTheme(preference);
   applyDomTheme(theme);
   state = { preference, theme };
@@ -61,34 +51,29 @@ function ensureState(): ThemeState {
 
 function setThemeState(preference: ThemePreference, theme: ResolvedTheme, persist: boolean): void {
   applyDomTheme(theme);
-  if (persist) {
-    try {
-      localStorage.setItem(STORAGE_KEY, preference);
-    } catch {
-      // ignore storage errors (private mode, quota, etc.)
-    }
-  }
+  document.documentElement.dataset.eurekaTheme = preference;
+  if (persist) saveThemePreference(preference);
   state = { preference, theme };
   emit();
 }
 
-function syncAutoThemeFromSystem(): void {
+function syncTheme(): void {
   const current = ensureState();
-  if (current.preference !== "auto") return;
-  const theme = getSystemTheme();
-  if (theme === current.theme) return;
-  setThemeState("auto", theme, false);
+  const preference = getLoopbackThemePreference() ?? current.preference;
+  const theme = resolveTheme(preference);
+  if (theme === current.theme && preference === current.preference) return;
+  setThemeState(preference, theme, false);
 }
 
 function ensureSystemListener(): void {
   if (systemListening || typeof window === "undefined" || !window.matchMedia) return;
 
   const mql = window.matchMedia("(prefers-color-scheme: dark)");
-  mql.addEventListener("change", syncAutoThemeFromSystem);
+  mql.addEventListener("change", syncTheme);
   // Some browsers delay or miss scheme events while backgrounded.
-  window.addEventListener("focus", syncAutoThemeFromSystem);
+  window.addEventListener("focus", syncTheme);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") syncAutoThemeFromSystem();
+    if (document.visibilityState === "visible") syncTheme();
   });
   systemListening = true;
 }
@@ -97,7 +82,7 @@ function subscribe(cb: () => void): () => void {
   listeners.add(cb);
   ensureState();
   ensureSystemListener();
-  syncAutoThemeFromSystem();
+  syncTheme();
   return () => {
     listeners.delete(cb);
   };

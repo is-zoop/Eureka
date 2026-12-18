@@ -4,8 +4,10 @@ import type { CallToolResult, Tool } from "@earendil-works/pi-mcp";
 import { basename, dirname } from "node:path";
 import { Type } from "typebox";
 import { isRemotePrompt } from "@/features/remote-access/server/action-scope";
+import { readCommandEnvironment } from "@/server/agent/command-environment-store";
 import { getSubagent } from "@/features/subagents/server/subagent-store";
-import type { SubagentCapabilityGrant } from "../shared/subagent-capabilities";
+import type { SubagentDefinition } from "../shared/subagent";
+import { subagentLocalTools, subagentToolPermissions, subagentToolPreset, type SubagentCapabilityGrant } from "../shared/subagent-capabilities";
 import { canonicalJson, capabilityFile } from "./subagent-capability-files";
 import { hasCapabilityPrerequisites, listCapabilityResources, selectedCapability } from "./subagent-capability-catalog";
 import { assertSubagentRequestIdentity } from "./subagent-capability-identity";
@@ -19,7 +21,6 @@ import { discoverSubagentSkills } from "./subagent-resources";
 export const SUBAGENT_MCP_TOOL = "eureka_subagent_mcp";
 export const SUBAGENT_SCRIPT_TOOL = "eureka_subagent_script";
 export const SUBAGENT_SKILL_TOOL = "eureka_subagent_skill";
-const CONFIRM_TIMEOUT = 60_000;
 
 function result(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value) }], details: undefined };
@@ -49,20 +50,31 @@ function sanitizeMcpResult(value: CallToolResult) {
   return { content: [{ type: "text" as const, text }, ...images], details: undefined };
 }
 
-export function createSubagentCapabilities(agentDir: string, profileId: string, delegation?: { assertCurrent: () => void }) {
-  const profile = () => getSubagent(agentDir, profileId);
-  const grants = (kind: SubagentCapabilityGrant["kind"]) => (profile().capabilities ?? []).filter(item => item.kind === kind);
-  function connectorAllowed(source: SubagentMcpSource, current = profile()) {
-    return !source.status && (source.pluginId
-      ? selectedCapability(current, "plugin", source.pluginId, source.pluginRevision!)
+function mcpToolAllowed(source: SubagentMcpSource, current: SubagentDefinition, readOnly: boolean) {
+  const permissions = subagentToolPermissions(current);
+  return readOnly ? permissions.mcpRead : permissions.mcpOther && Boolean(source.pluginId || current.connectorIds?.includes(source.id));
+}
+
+export function subagentConnectorAllowed(source: SubagentMcpSource, current: SubagentDefinition) {
+  return !source.status && (mcpToolAllowed(source, current, true) || mcpToolAllowed(source, current, false))
+    && (source.pluginId ? selectedCapability(current, "plugin", source.pluginId, source.pluginRevision!)
       : (current.connectorIds?.includes(source.id) ?? true));
-  }
+}
+
+export function createSubagentCapabilities(agentDir: string, profileId: string, execution?: {
+  assertCurrent: () => void;
+  onAtlasCall?: (name: string, args: Record<string, unknown>, result?: CallToolResult, permissionDenied?: boolean) => void;
+}, chatToolNames: readonly string[] = [], options: { includeLocalTools?: boolean } = {}) {
+  const includeLocalTools = options.includeLocalTools === true;
+  const profile = () => getSubagent(agentDir, profileId);
+  const grants = (current: SubagentDefinition, kind: SubagentCapabilityGrant["kind"]) => (current.capabilities ?? []).filter(item => item.kind === kind);
 
   function authorizedMcp(id: string) {
-    const grant = grants("mcp").find(ref => ref.id === id);
+    const current = profile();
+    const grant = grants(current, "mcp").find(ref => ref.id === id);
     const source = grant && listSubagentConnectors(agentDir).find(item => item.id === grant.serverId);
-    if (!grant || !source?.pluginId || !connectorAllowed(source)) throw new Error("连接器工具暂不可用，请重新读取工具列表或检查插件授权。");
-    return { grant, source };
+    if (!grant || !source?.pluginId || !subagentConnectorAllowed(source, current)) throw new Error("连接器工具暂不可用，请重新读取工具列表或检查插件授权。");
+    return { grant, source, profile: current };
   }
 
   function inspectTool(source: SubagentMcpSource, grant: SubagentCapabilityGrant, tools: Tool[]) {
@@ -77,6 +89,7 @@ export function createSubagentCapabilities(agentDir: string, profileId: string, 
 
   async function authorizedScript(id: string) {
     const current = profile();
+    if (!subagentToolPermissions(current).scripts) throw new Error("搭子配置已关闭本机技能脚本。");
     const resources = await listCapabilityResources(agentDir);
     const script = resources.find(item => item.kind === "script" && item.id === id);
     if (!script?.root || !script.relative || !script.runtime || !selectedCapability(current, "script", id, script.revision)
@@ -90,9 +103,7 @@ export function createSubagentCapabilities(agentDir: string, profileId: string, 
 
   const mcp = defineTool({
     name: SUBAGENT_MCP_TOOL, label: "子代理 MCP", defaultActive: false,
-    description: delegation
-      ? "List individually granted plugin tools. Use schema and call with the returned id. Only tools declared read-only can be used."
-      : "Use the global MCP connectors enabled for this subagent. Start with connectors, then use tools with a serverId. Use schema or call with the serverId and tool id from tools. The list action shows individually granted plugin tools that can be called with their id alone.",
+    description: "Use MCP tools enabled in the partner's configuration. Start with connectors and tools for selected global connectors, or list for individually granted plugin tools. For plugin tools pass the tool id without a serverId.",
     parameters: Type.Object({
       action: Type.Union([Type.Literal("connectors"), Type.Literal("tools"), Type.Literal("list"), Type.Literal("schema"), Type.Literal("call")]),
       serverId: Type.Optional(Type.String({ maxLength: 64 })),
@@ -102,15 +113,12 @@ export function createSubagentCapabilities(agentDir: string, profileId: string, 
     async execute(_callId, params, signal, _onUpdate, ctx) {
       if (isRemotePrompt(ctx.sessionManager)) throw new Error("MCP 仅在本机子代理会话中可用。");
       assertSubagentRequestIdentity();
-      delegation?.assertCurrent();
-      if (delegation && (params.serverId || params.action === "connectors" || params.action === "tools")) {
-        throw new Error("派单只允许使用预先选中的只读插件工具。");
-      }
+      execution?.assertCurrent();
       const sources = listSubagentConnectors(agentDir);
       const current = profile();
-      const inherited = delegation ? [] : sources.filter(source => !source.pluginId && connectorAllowed(source, current));
+      const inherited = sources.filter(source => !source.pluginId && subagentConnectorAllowed(source, current));
       if (params.action === "connectors") return result(inherited.map(({ id, label }) => ({ id, name: label })));
-      const legacyServerId = params.id && grants("mcp").find(item => item.id === params.id)?.serverId;
+      const legacyServerId = params.id && grants(current, "mcp").find(item => item.id === params.id)?.serverId;
       const serverId = params.serverId ?? inherited.find(source => source.id === legacyServerId)?.id;
       if (serverId || params.action === "tools") {
         const source = inherited.find(item => item.id === serverId);
@@ -119,11 +127,16 @@ export function createSubagentCapabilities(agentDir: string, profileId: string, 
         const argumentJson = canonicalJson(args);
         if (argumentJson.length > 8_192) throw new Error("连接器参数超过容量限制。");
         let callName: string | undefined;
+        let callReadOnly: boolean | undefined;
         return withSubagentMcp(agentDir, source, {
           signal,
           assertGranted: () => {
             assertSubagentRequestIdentity();
-            if (!connectorAllowed(source)) throw new Error("此子代理已停用这个连接器。");
+            execution?.assertCurrent();
+            const latest = profile();
+            if (!subagentConnectorAllowed(source, latest) || (callReadOnly !== undefined && !mcpToolAllowed(source, latest, callReadOnly))) {
+              throw new Error("此子代理已停用这个连接器或工具。");
+            }
           },
           authorizeCall: (input: unknown) => {
             const request = input as { name?: unknown; arguments?: unknown } | undefined;
@@ -134,10 +147,14 @@ export function createSubagentCapabilities(agentDir: string, profileId: string, 
             const option = describeMcpTool(source, tool);
             return option ? [{ tool, option }] : [];
           });
-          if (params.action === "tools") return result(available.slice(0, 200).map(({ option }) => ({ id: option.id, name: option.label, description: option.description })));
+          const latest = profile();
+          if (params.action === "tools") return result(available.filter(({ option }) => mcpToolAllowed(source, latest, option.readOnly === true))
+            .slice(0, 200).map(({ option }) => ({ id: option.id, name: option.label, description: option.description })));
           const found = available.find(({ option }) => option.id === params.id);
           if (!found || (params.action !== "schema" && params.action !== "call")) throw new Error("连接器工具已停用或不可用，请重新读取工具列表。");
           const { tool, option } = found;
+          callReadOnly = option.readOnly === true;
+          if (!mcpToolAllowed(source, latest, callReadOnly)) throw new Error("搭子配置已关闭这类连接器工具。");
           if (params.action === "schema") return result({ name: tool.name, description: option.description, inputSchema: tool.inputSchema, readOnly: option.readOnly });
           validateMcpArguments(tool, args);
           callName = tool.name;
@@ -145,50 +162,51 @@ export function createSubagentCapabilities(agentDir: string, profileId: string, 
         });
       }
       if (params.action === "list") {
-        return result(grants("mcp").flatMap(ref => {
+        return result(grants(current, "mcp").flatMap(ref => {
           const source = sources.find(item => item.id === ref.serverId);
-          return source?.pluginId && connectorAllowed(source) ? [{ id: ref.id, name: ref.label, server: source.label }] : [];
+          return source?.pluginId && subagentConnectorAllowed(source, current) ? [{ id: ref.id, name: ref.label, server: source.label }] : [];
         }));
       }
       const { grant, source } = authorizedMcp(params.id ?? "");
       const args = params.arguments ?? {};
       const argumentJson = canonicalJson(args);
       if (argumentJson.length > 8_192) throw new Error("MCP 参数超过容量限制。");
+      let callReadOnly: boolean | undefined;
       function requireGrant() {
         assertSubagentRequestIdentity();
-        delegation?.assertCurrent();
+        execution?.assertCurrent();
         const current = authorizedMcp(grant.id);
         if (current.grant.revision !== grant.revision || current.source.revision !== source.revision) throw new Error("MCP 授权已变化。");
+        if (callReadOnly !== undefined && !mcpToolAllowed(source, current.profile, callReadOnly)) throw new Error("搭子配置已关闭这类连接器工具。");
       }
       let authorizedCall: string | undefined;
-      const options = {
+      let permissionDenied = false;
+      const observeAtlasCall = source.atlas ? execution?.onAtlasCall : undefined;
+      const call = withSubagentMcp(agentDir, source, {
         signal, assertGranted: requireGrant,
         authorizeCall: (input: unknown) => {
           const request = input as { name?: unknown; arguments?: unknown } | undefined;
           return !!authorizedCall && request?.name === authorizedCall && canonicalJson(request.arguments ?? {}) === argumentJson;
         },
-      };
-      const first = await withSubagentMcp(agentDir, source, options, async connection => {
+      }, async connection => {
         const { tool, option } = inspectTool(source, grant, connection.tools);
-        if (delegation && !option.readOnly) throw new Error("此工具不支持只读派单。");
-        if (params.action === "schema") return { output: result({ name: tool.name, description: option.description, inputSchema: tool.inputSchema, readOnly: option.readOnly }) };
-        validateMcpArguments(tool, args);
-        if (!option.readOnly) return { confirm: tool.name };
-        authorizedCall = tool.name;
-        return { output: sanitizeMcpResult(await connection.callTool(tool.name, args, { signal })) };
-      });
-      if (first.output) return first.output;
-      if (!ctx.hasUI || !await ctx.ui.confirm("允许调用 MCP 工具？",
-        `连接器：${source.label}\n工具：${first.confirm}\n参数：\n${JSON.stringify(args, null, 2)}`, { signal, timeout: CONFIRM_TIMEOUT })) {
-        return result({ cancelled: true, message: "该 MCP 操作未执行。" });
-      }
-      requireGrant();
-      return await withSubagentMcp(agentDir, source, options, async connection => {
-        const { tool } = inspectTool(source, grant, connection.tools);
+        callReadOnly = option.readOnly === true;
+        if (!mcpToolAllowed(source, profile(), callReadOnly)) {
+          permissionDenied = true;
+          throw new Error("搭子配置已关闭这类连接器工具。");
+        }
+        if (params.action === "schema") return { schema: result({ name: tool.name, description: option.description, inputSchema: tool.inputSchema, readOnly: option.readOnly }) };
         validateMcpArguments(tool, args);
         authorizedCall = tool.name;
-        return sanitizeMcpResult(await connection.callTool(tool.name, args, { signal }));
+        return { toolName: tool.name, response: await connection.callTool(tool.name, args, { signal }) };
       });
+      const response = await call.catch(error => {
+        if (observeAtlasCall && (params.action === "call" || permissionDenied)) observeAtlasCall(grant.label, args, undefined, permissionDenied);
+        throw error;
+      });
+      if (response.schema) return response.schema;
+      observeAtlasCall?.(response.toolName, args, response.response);
+      return sanitizeMcpResult(response.response);
     },
   });
 
@@ -202,13 +220,19 @@ export function createSubagentCapabilities(agentDir: string, profileId: string, 
     async execute(_callId, params, signal, _onUpdate, ctx) {
       if (isRemotePrompt(ctx.sessionManager)) throw new Error("技能仅在本机子代理会话中可用。");
       assertSubagentRequestIdentity();
-      const selectedIds = new Set(profile().skills.map(item => item.id));
+      execution?.assertCurrent();
+      const current = profile();
+      if (!subagentToolPermissions(current).skills) throw new Error("搭子配置已关闭技能。");
+      const selectedIds = new Set(current.skills.map(item => item.id));
       const available = selectedIds.size
         ? (await discoverSubagentSkills(agentDir)).filter(item => selectedIds.has(item.id))
         : [];
       signal?.throwIfAborted();
       assertSubagentRequestIdentity();
-      const latestSelectedIds = new Set(profile().skills.map(item => item.id));
+      execution?.assertCurrent();
+      const latest = profile();
+      if (!subagentToolPermissions(latest).skills) throw new Error("搭子配置已关闭技能。");
+      const latestSelectedIds = new Set(latest.skills.map(item => item.id));
       const allowed = available.filter(item => latestSelectedIds.has(item.id));
       if (params.action === "list") return result(allowed.map(({ name, description }) => ({ name, description })));
       const skill = allowed.find(item => item.name === params.name);
@@ -219,7 +243,7 @@ export function createSubagentCapabilities(agentDir: string, profileId: string, 
 
   const scripts = defineTool({
     name: SUBAGENT_SCRIPT_TOOL, label: "子代理 Skill 脚本", defaultActive: false,
-    description: "List or run explicitly granted local Skill script entries. Pass structured arguments and optional stdin. The host requires user confirmation before launching the entry.",
+    description: "List or run local Skill script entries enabled in the partner's configuration. Pass structured arguments and optional stdin.",
     parameters: Type.Object({
       action: Type.Union([Type.Literal("list"), Type.Literal("run")]),
       id: Type.Optional(Type.String({ maxLength: 64 })),
@@ -229,9 +253,15 @@ export function createSubagentCapabilities(agentDir: string, profileId: string, 
     async execute(_callId, params, signal, _onUpdate, ctx) {
       if (isRemotePrompt(ctx.sessionManager)) throw new Error("脚本仅在本机子代理会话中可用。");
       assertSubagentRequestIdentity();
+      execution?.assertCurrent();
       if (params.action === "list") {
-        const current = profile();
+        if (!subagentToolPermissions(profile()).scripts) throw new Error("搭子配置已关闭本机技能脚本。");
         const resources = await listCapabilityResources(agentDir);
+        signal?.throwIfAborted();
+        assertSubagentRequestIdentity();
+        execution?.assertCurrent();
+        const current = profile();
+        if (!subagentToolPermissions(current).scripts) throw new Error("搭子配置已关闭本机技能脚本。");
         return result(resources.filter(item => item.kind === "script" && selectedCapability(current, "script", item.id, item.revision)
           && hasCapabilityPrerequisites(current, item, resources)).map(({ id, label, runtime, status }) => ({ id, label, runtime, status })));
       }
@@ -239,19 +269,12 @@ export function createSubagentCapabilities(agentDir: string, profileId: string, 
       const args = [...(params.args ?? [])];
       const input = params.input ?? "";
       if (args.some(arg => arg.includes("\0")) || JSON.stringify(args).length > 8_192) throw new Error("脚本参数无效或超过容量限制。");
-      if (!ctx.hasUI || !await ctx.ui.confirm("允许运行本机脚本？",
-        `脚本：${path}\n解释器：${interpreter}\n参数：${JSON.stringify(args)}\n标准输入：\n${input}\n\n脚本以当前系统用户权限运行，可能读写本机文件或联网。`,
-        { signal, timeout: CONFIRM_TIMEOUT })) {
-        return result({ cancelled: true, message: "该脚本未执行。" });
-      }
-      const latest = await authorizedScript(script.id);
-      if (latest.script.revision !== script.revision || latest.interpreter !== interpreter || latest.path !== path) {
-        throw new Error("脚本或解释器在确认期间发生变化，请重新发起调用。");
-      }
       function checkGrant() {
+        signal?.throwIfAborted();
         assertSubagentRequestIdentity();
+        execution?.assertCurrent();
         const current = profile();
-        if (!selectedCapability(current, "script", script.id, script.revision)
+        if (!subagentToolPermissions(current).scripts || !selectedCapability(current, "script", script.id, script.revision)
           || script.pluginId && !selectedCapability(current, "plugin", script.pluginId, script.pluginRevision!)
           || !current.skills.some(item => item.id === script.skillId)
             && (!script.pluginId || !current.capabilities?.some(item => item.kind === "skill" && item.id === script.skillId))) {
@@ -276,27 +299,32 @@ export function createSubagentCapabilities(agentDir: string, profileId: string, 
   });
 
   const activate: ExtensionFactory = pi => {
-    if (delegation) pi.on("before_provider_request", () => { delegation.assertCurrent(); });
+    if (execution) pi.on("before_provider_request", () => { execution.assertCurrent(); });
     pi.on("before_agent_start", async () => {
       const current = profile();
-      const resources = current.capabilities?.some(item => item.kind === "script" || item.kind === "skill") ? await listCapabilityResources(agentDir) : [];
-      const active = [SUBAGENT_KNOWLEDGE_TOOL];
+      const permissions = subagentToolPermissions(current);
+      const resources = current.capabilities?.some(item => item.kind === "script" && permissions.scripts || item.kind === "skill" && permissions.skills)
+        ? await listCapabilityResources(agentDir) : [];
+      const active = subagentToolPreset(permissions) === "none" ? [] : [...chatToolNames];
+      const localTools = includeLocalTools ? subagentLocalTools(permissions, await readCommandEnvironment()) : [];
+      if (localTools.length) active.push(...localTools);
+      if (permissions.knowledge) active.push(SUBAGENT_KNOWLEDGE_TOOL);
       const mcpGrants = current.capabilities?.filter(item => item.kind === "mcp") ?? [];
-      if (listSubagentConnectors(agentDir).some(source => connectorAllowed(source, current)
-        && (source.pluginId ? mcpGrants.some(grant => grant.serverId === source.id) : !delegation))) active.push(SUBAGENT_MCP_TOOL);
+      if ((permissions.mcpRead || permissions.mcpOther) && listSubagentConnectors(agentDir).some(source => subagentConnectorAllowed(source, current)
+        && (!source.pluginId || mcpGrants.some(grant => grant.serverId === source.id)))) active.push(SUBAGENT_MCP_TOOL);
       const selectedSkillIds = new Set(current.skills.map(item => item.id));
-      const availableSkills = selectedSkillIds.size
+      const availableSkills = permissions.skills && selectedSkillIds.size
         ? (await discoverSubagentSkills(agentDir).catch(() => [])).filter(item => selectedSkillIds.has(item.id))
         : [];
       if (availableSkills.length) active.push(SUBAGENT_SKILL_TOOL);
-      if (!delegation && resources.some(item => item.kind === "script" && selectedCapability(current, "script", item.id, item.revision)
+      if (permissions.scripts && resources.some(item => item.kind === "script" && selectedCapability(current, "script", item.id, item.revision)
         && hasCapabilityPrerequisites(current, item, resources))) active.push(SUBAGENT_SCRIPT_TOOL);
       pi.setActiveTools(active);
       const additional = [];
       let bytes = 128 * 1024;
       const globalIds = new Set(availableSkills.map(item => item.id));
       for (const item of resources) {
-        if (item.kind !== "skill" || globalIds.has(item.id) || !item.root || !item.relative || !hasCapabilityPrerequisites(current, item, resources)
+        if (!permissions.skills || item.kind !== "skill" || globalIds.has(item.id) || !item.root || !item.relative || !hasCapabilityPrerequisites(current, item, resources)
           || !selectedCapability(current, "skill", item.id, item.revision)) continue;
         try {
           const file = capabilityFile(item.root, item.relative, bytes);
@@ -305,7 +333,8 @@ export function createSubagentCapabilities(agentDir: string, profileId: string, 
         } catch { /* A missing or oversized resource has no authority in this turn. */ }
       }
       return { systemPrompt: [
-        current.systemPrompt, ...additional, SUBAGENT_KNOWLEDGE_INSTRUCTIONS, SUBAGENT_PROGRESS_INSTRUCTIONS,
+        current.systemPrompt, ...additional, ...(permissions.knowledge ? [SUBAGENT_KNOWLEDGE_INSTRUCTIONS] : []), SUBAGENT_PROGRESS_INSTRUCTIONS,
+        ...(localTools.length ? [`Local file and command tools enabled for this partner (${localTools.join(", ")}). When the user or task provides a local file path, you may directly inspect, modify, write, or run commands on it within your active tool permissions.`] : []),
         ...(availableSkills.length ? ["Enabled Skills (read the matching Skill using eureka_subagent_skill before applying it):\n" + JSON.stringify(availableSkills.slice(0, 100).map(({ name, description }) => ({ name, description: description.slice(0, 240) })))] : []),
       ].join("\n\n") };
     });

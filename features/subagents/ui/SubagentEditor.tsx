@@ -4,11 +4,14 @@ import { type FormEvent, type Ref, useCallback, useImperativeHandle, useRef, use
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/hooks/useI18n";
 import { notify } from "@/features/workspace/shared/notification-store";
 import { matchesSubagentModel, SUBAGENT_LIMITS, type SubagentDefinition, type SubagentInput } from "../shared/subagent";
 import type { SubagentAvatarInput } from "../shared/subagent-avatar";
+import { isToolPreset, TOOL_PRESET_VALUES } from "@/features/chat/shared/tool-presets";
+import { SUBAGENT_TOOL_PERMISSION_KEYS, SUBAGENT_TOOL_PRESETS, subagentToolPermissions, subagentToolPreset } from "../shared/subagent-capabilities";
 import { SubagentAvatarPicker } from "./SubagentAvatarPicker";
 import { SubagentKnowledge } from "./SubagentKnowledge";
 import { SubagentCapabilities } from "./SubagentCapabilities";
@@ -16,6 +19,16 @@ import { SubagentSettingsPage } from "./SubagentSettingsPage";
 import { SubagentModelSettings } from "./SubagentModelSettings";
 
 const saveErrors = new Set(["accessDenied", "editConflict", "invalidInput", "invalidModel", "invalidThinkingLevel", "invalidSkill", "invalidConnector", "invalidCapability", "invalidAvatar", "modelsError", "notFound", "storageError"]);
+
+function getFormValues(subagent?: SubagentDefinition): SubagentInput {
+  return {
+    name: subagent?.name ?? "", description: subagent?.description ?? "", systemPrompt: subagent?.systemPrompt ?? "",
+    model: subagent?.model ?? null, thinkingLevel: subagent?.thinkingLevel ?? null, skillIds: subagent?.skills.map(skill => skill.id) ?? [],
+    capabilities: subagent?.capabilities ?? [],
+    connectorIds: subagent ? subagent.connectorIds : [],
+    toolPermissions: subagentToolPermissions(subagent),
+  };
+}
 
 export interface SubagentEditorHandle {
   requestLeave: (next: () => void) => void;
@@ -28,12 +41,7 @@ export function SubagentEditor({ ref, initial, onCancel, onSaved }: {
   onSaved: (subagent: SubagentDefinition) => void;
 }) {
   const { t } = useI18n();
-  const [original] = useState<SubagentInput>(() => ({
-    name: initial?.name ?? "", description: initial?.description ?? "", systemPrompt: initial?.systemPrompt ?? "",
-    model: initial?.model ?? null, thinkingLevel: initial?.thinkingLevel ?? null, skillIds: initial?.skills.map(skill => skill.id) ?? [],
-    capabilities: initial?.capabilities ?? [],
-    connectorIds: initial ? initial.connectorIds : [],
-  }));
+  const [original, setOriginal] = useState(() => getFormValues(initial));
   const [form, setForm] = useState(original);
   const [section, setSection] = useState("basics");
   const [saving, setSaving] = useState(false);
@@ -41,10 +49,12 @@ export function SubagentEditor({ ref, initial, onCancel, onSaved }: {
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [discardAction, setDiscardAction] = useState<(() => void) | null>(null);
   const inFlight = useRef(false);
+  const toolPreset = subagentToolPreset(subagentToolPermissions(form));
   const isDirty = form.avatar !== undefined || form.name !== original.name || form.description !== original.description || form.systemPrompt !== original.systemPrompt
     || !matchesSubagentModel(form.model, original.model) || form.thinkingLevel !== original.thinkingLevel || JSON.stringify(form.skillIds) !== JSON.stringify(original.skillIds)
     || JSON.stringify(form.capabilities) !== JSON.stringify(original.capabilities)
-    || JSON.stringify(form.connectorIds) !== JSON.stringify(original.connectorIds);
+    || JSON.stringify(form.connectorIds) !== JSON.stringify(original.connectorIds)
+    || SUBAGENT_TOOL_PERMISSION_KEYS.some(key => form.toolPermissions?.[key] !== original.toolPermissions?.[key]);
 
   const requestLeave = useCallback((next: () => void) => {
     if (inFlight.current || knowledgeBusy || avatarBusy) return;
@@ -71,6 +81,9 @@ export function SubagentEditor({ ref, initial, onCancel, onSaved }: {
       });
       const data = await response.json().catch(() => null);
       if (response.ok && data?.subagent) {
+        const saved = getFormValues(data.subagent);
+        setOriginal(saved);
+        setForm(saved);
         notify({ type: "success", message: t("subagents.saved", { name: data.subagent.name }) });
         onSaved(data.subagent);
       } else {
@@ -112,6 +125,24 @@ export function SubagentEditor({ ref, initial, onCancel, onSaved }: {
               <label className="text-sm font-medium" htmlFor="subagent-prompt">{t("subagents.systemPrompt")}</label>
               <Textarea id="subagent-prompt" rows={6} value={form.systemPrompt} disabled={saving} required maxLength={SUBAGENT_LIMITS.systemPrompt} placeholder={t("subagents.promptPlaceholder")} onChange={event => setForm({ ...form, systemPrompt: event.target.value })} />
             </div>
+            <fieldset className="min-w-0 space-y-2">
+              <legend id="subagent-permissions-label" className="text-sm font-medium">{t("subagents.toolPermissions")}</legend>
+              {!toolPreset && <p className="text-xs text-[var(--text-muted)]">{t("subagents.toolPermissionsLegacy")}</p>}
+              <RadioGroup value={toolPreset ?? ""} disabled={saving} aria-labelledby="subagent-permissions-label"
+                className="grid gap-2 sm:grid-cols-2" onValueChange={next => {
+                  if (isToolPreset(next)) setForm(current => ({ ...current, toolPermissions: { ...SUBAGENT_TOOL_PRESETS[next] } }));
+                }}>
+                {TOOL_PRESET_VALUES.map(preset => <label key={preset} htmlFor={`subagent-permission-${preset}`}
+                  className="flex min-w-0 cursor-pointer items-start gap-2.5 rounded-[var(--radius-control)] border border-[var(--border)] px-3 py-2 text-sm hover:bg-[var(--bg-hover)] has-[[data-state=checked]]:bg-[var(--bg-selected)]">
+                  <RadioGroupItem id={`subagent-permission-${preset}`} value={preset} indicator="check" className="mt-0.5"
+                    aria-labelledby={`subagent-permission-${preset}-label`} aria-describedby={`subagent-permission-${preset}-description`} />
+                  <span className="grid min-w-0 gap-0.5">
+                    <span id={`subagent-permission-${preset}-label`}>{t(`toolPermissions.preset.${preset}`)}</span>
+                    <span id={`subagent-permission-${preset}-description`} className="text-xs text-[var(--text-muted)]">{t(`subagents.toolPresetDescription.${preset}`)}</span>
+                  </span>
+                </label>)}
+              </RadioGroup>
+            </fieldset>
           </div>
         </div>
         <div role="tabpanel" id="subagent-model-settings" aria-labelledby="subagent-model-tab" hidden={section !== "model"}>

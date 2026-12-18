@@ -169,7 +169,7 @@ export class ApplicationBrowserRuntime {
     const c = this.current(id, lease); if (c.phase !== "dispatched" && !(c.phase === "claimed" && (["open", "release"].includes(c.method) || error)) && !(c.phase === "armed" && error)) fail("网页结果不属于已派发操作。");
     for (const [token,ticket] of activeTickets) if (ticket.command === c) activeTickets.delete(token);
     if (error) { c.error = error.slice(0, 1500); c.errorPhase = c.phase; } else {
-      try { c.result = appJsonValue(result, c.method === "request" ? APP_EXECUTION_VALUE_MAX_BYTES : undefined); if(c.method==="open")this.openedSites.add(c.siteId); }
+      try { c.result = appJsonValue(result, c.method === "request" ? APP_EXECUTION_VALUE_MAX_BYTES : c.method === "visual" ? 4_500_000 : undefined); if(c.method==="open")this.openedSites.add(c.siteId); }
       catch (error) { c.error = error instanceof Error ? error.message : "网页结果格式或大小无效。"; c.errorPhase = c.phase; }
     }
     // A rejected response is terminal too; never leave a dispatched request
@@ -202,6 +202,23 @@ export class ApplicationBrowserRuntime {
       fail(value.authRequired ? "登录或人工验证尚未完成，请核对右侧页面后重新连接。" : "当前页面不在声明的网站范围，请返回应用入口页面。");
     }
     return { siteId: site.id, origin: value.origin, environment: value.environment, account: value.account, accountHash: hash([value.origin, value.environment, value.account]) };
+  }
+  // Only the interactive authoring host can dispatch this; no arbitrary SDK method.
+  authorVisual(args: import("../../workspace/shared/browser-visual").VisualAction, signal?: AbortSignal) {
+    const task = this.lane.catch(() => {}).then(async () => {
+      this.check();
+      const site = this.activeSite;
+      if (!this.options.taskId || !site || !this.binding) fail("请先连接本次探索网站。");
+      signal?.throwIfAborted();
+      const binding = await this.probe(site);
+      if (binding.accountHash !== this.binding.accountHash) fail("网页账号已变化。");
+      signal?.throwIfAborted();
+      const result = await this.command("visual",site,args);
+      signal?.throwIfAborted();
+      return result;
+    });
+    this.lane = task;
+    return task;
   }
   async call(method: string, args: unknown[], context: { nodeId?: string; execution?: number } = {}) {
     const task = this.lane.catch(() => {}).then(async () => {

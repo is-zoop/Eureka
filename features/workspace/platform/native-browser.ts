@@ -1,4 +1,27 @@
+import { DEFAULT_BROWSER_ID } from "../../automation/runtime/automation-accounts";
+import { fetchLocalRead } from "../../files/server/local-read";
+
 export interface NativeBrowserSpec { sessionId: string; ownerKey: string; websiteUrl: string; deferNavigation?: boolean; accountId?: string; browserMode?: "temporary"; applicationId?: string; applicationRunId?: string; applicationSiteId?: string; applicationTaskId?: string }
+export const WORKSPACE_NATIVE_BROWSER_PREFIX = "automation:workspace:";
+
+export function isLocalNativeBrowser(sessionId: string) {
+  return sessionId.startsWith(WORKSPACE_NATIVE_BROWSER_PREFIX) || sessionId.startsWith("automation:recording:") || sessionId.startsWith("automation:browser:");
+}
+
+export async function readLocalBrowserOwner() {
+  const response = await fetchLocalRead("/api/automation/identity", { timeoutMs: 10_000 });
+  const identity = await response.json().catch(() => null) as { ownerKey?: unknown } | null;
+  const ownerKey = identity?.ownerKey;
+  if (!response.ok || typeof ownerKey !== "string" || !/^[a-f0-9]{64}$/i.test(ownerKey)) throw new Error("本地浏览环境无效。");
+  return ownerKey;
+}
+
+export async function defaultNativeBrowserSpec(sessionId: string, websiteUrl: string): Promise<NativeBrowserSpec> {
+  const url = new URL(websiteUrl);
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password) throw new Error("网页地址无效。");
+  return { sessionId, ownerKey: await readLocalBrowserOwner(), websiteUrl: url.href, accountId: DEFAULT_BROWSER_ID };
+}
+
 export function sameNativeBrowser(a: NativeBrowserSpec | null | undefined, b: NativeBrowserSpec | null | undefined) {
   return Boolean(a && b && a.sessionId === b.sessionId && a.ownerKey === b.ownerKey && a.websiteUrl === b.websiteUrl && a.accountId === b.accountId && a.browserMode === b.browserMode && a.applicationId === b.applicationId && a.applicationRunId === b.applicationRunId && a.applicationSiteId === b.applicationSiteId && a.applicationTaskId === b.applicationTaskId);
 }
@@ -7,7 +30,7 @@ export interface NativeBrowserBounds { x: number; y: number; width: number; heig
 export interface NativeBrowserOverlay { blockInput: boolean; dimAlpha: number; cutouts: Array<{ x: number; y: number; width: number; height: number; radius: number }> }
 export function isDesktopBrowserHost() { return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window; }
 // Observation must not block lifecycle commands such as stop/close.
-export async function nativeBrowserObservation(spec: NativeBrowserSpec, options: { screenshot?: boolean; expectedId?: string }) {
+export async function nativeBrowserObservation(spec: NativeBrowserSpec, options: { screenshot?: boolean; expectedId?: string; readDocument?: boolean }) {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<unknown>("desktop_automation_observe", { owner: spec.ownerKey, sessionId: spec.sessionId, ...options });
 }

@@ -1,4 +1,6 @@
 import { createAgentEventStream } from "@/server/agent/agent-event-stream";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { assertScheduleOwner, readScheduleChatOwner, withScheduleRequest } from "@/features/subagents/server/subagent-schedule-owner";
 import { authorizeCreationSessionId } from "@/features/automation/authoring/automation-creation-auth";
 import { resolveSessionPath } from "@/features/sessions/server/session-reader";
 import { getRpcSession, startRpcSession } from "@/server/agent/rpc-manager";
@@ -28,7 +30,15 @@ export async function GET(
     sessionPromise = startRpcSession(id, filePath, undefined).then((result) => result.session);
   }
 
-  const stream = createAgentEventStream(req, id, sessionPromise);
+  let isSubagent = false;
+  const stream = createAgentEventStream(req, id, sessionPromise.then(current => {
+    isSubagent = current.isSubagentSession;
+    return current;
+  }), () => {
+    if (!isSubagent) return;
+    const owner = readScheduleChatOwner(getAgentDir(), id);
+    if (owner) withScheduleRequest(req, () => assertScheduleOwner(owner));
+  });
 
   return new Response(stream, {
     headers: {
