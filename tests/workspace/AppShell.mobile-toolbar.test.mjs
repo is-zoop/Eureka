@@ -55,9 +55,22 @@ test("context inspection belongs to the composer rather than a second top-bar pa
   assert.match(chat, /onSessionStatsPanelOpen: openContextPanel/);
 });
 
-test("keeps trust warnings in the global notification layer and the file toggle in toolbar flow", () => {
-  assert.match(source, /<NotificationNotice type="warning" message=\{translate\("trust.resourcesNotLoaded"\)\}/);
+test("keeps the file toggle in toolbar flow", () => {
   assert.doesNotMatch(source, /data-mobile-trust-banner/);
   assert.doesNotMatch(source, /File panel toggle — always visible at top-right/);
   assert.doesNotMatch(source, /position: "fixed", top: "env\(safe-area-inset-top\)"/);
+});
+
+test("project switching dismisses the previous warning and waits for the current directory's status", () => {
+  assert.match(source, /const projectTrust = projectTrustResult\?\.cwd === projectTrustCwd \? projectTrustResult\.status : null;/);
+  assert.match(source, /const projectRestricted = projectTrust\?\.requiresTrust === true && !projectTrust\.trusted;/);
+  assert.match(source, /const showProjectTrustWarning = mainView === "chat" && showChat && projectRestricted;/);
+  assert.match(source, /useLayoutEffect\(\(\) => \{\s*if \(!showProjectTrustWarning\) return;\s*const id = notify\(\{[\s\S]*?type: "warning",[\s\S]*?onClick: openProjectTrustDialog[\s\S]*?return \(\) => dismiss\(id\);\s*\}, \[showProjectTrustWarning, restrictedModeLabel, openProjectTrustDialog\]\);/);
+  assert.match(source, /const projectTrustDialogOpen = projectTrustCwd !== null && projectTrustDialogCwd === projectTrustCwd;/);
+});
+
+test("a late trust lookup or confirmation cannot update the next project", () => {
+  assert.match(source, /response\.json\(\)[\s\S]*?if \(!controller\.signal\.aborted\) setProjectTrustResult\(\{ cwd: projectTrustCwd, status: data \}\);/);
+  assert.match(source, /return \(\) => \{\s*controller\.abort\(\);\s*projectTrustControllerRef\.current = null;\s*\};\s*\}, \[projectTrustCwd\]\);/);
+  assert.match(source, /const signal = projectTrustControllerRef\.current\?\.signal;[\s\S]*?method: "POST",[\s\S]*?signal,\s*\}\);[\s\S]*?if \(signal\.aborted\) return;[\s\S]*?setProjectTrustResult\(\{ cwd: projectTrustCwd, status: data \}\);/);
 });
