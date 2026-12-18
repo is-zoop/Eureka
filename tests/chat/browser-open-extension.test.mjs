@@ -831,7 +831,7 @@ test("iframe verification candidate allows screenshot inspection and bounded att
   const payload = JSON.parse(result.content[0].text);
   assert.equal(payload.verification.status, "pending");
   assert.equal(payload.attemptsLeft, 2);
-  assert.match(payload.message, /重新 screenshot 或 observe/);
+  assert.match(payload.message, /验证结果尚未确认/);
 });
 test("no_login_form keeps visual and webpage tools available for switching the login method", async t => {
   const manager = SessionManager.inMemory();
