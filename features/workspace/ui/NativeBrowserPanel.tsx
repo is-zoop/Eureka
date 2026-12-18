@@ -1,15 +1,16 @@
 "use client";
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { ArrowLeftIcon, ArrowRightIcon, RefreshCwIcon, XIcon, GlobeIcon } from "lucide-react";
 import { BrowserZoomControls } from "./BrowserZoomControls";
 import { LabelTooltip } from "./LabelTooltip";
-import { browserSlotBounds, browserOverlay, nativeBrowserCommand, nativeBrowserObservation, nativeBrowserControl, nativeBrowserApplication, sameNativeBrowser, type NativeBrowserSpec, type NativeBrowserSnapshot } from "@/features/workspace/platform/native-browser";
+import { browserSlotBounds, browserOverlay, isLocalNativeBrowser, nativeBrowserCommand, nativeBrowserObservation, nativeBrowserControl, nativeBrowserApplication, sameNativeBrowser, WORKSPACE_NATIVE_BROWSER_PREFIX, type NativeBrowserSpec, type NativeBrowserSnapshot } from "@/features/workspace/platform/native-browser";
 import { parsePageObservation } from "@/features/automation/shared/automation-observation";
 import { automationBrowserError, type AutomationBrowserControls, type AutomationTaskState } from "@/features/automation/shared/automation-task-state";
 import { useI18n } from "@/hooks/useI18n";
 import { recentBrowserPage, type RecentPage } from "../shared/right-panel-recents";
 
-export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef, onTaskState, onPageVisit }: { spec: NativeBrowserSpec; visible: boolean; onHide: () => void; onClose: () => void; controlRef?: Ref<AutomationBrowserControls>; onTaskState?: (state: AutomationTaskState) => void; onPageVisit?: (page: RecentPage) => void }) {
+export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef, onTaskState, onPageVisit }: { spec: NativeBrowserSpec; visible: boolean; onHide?: () => void; onClose?: () => void; controlRef?: Ref<AutomationBrowserControls>; onTaskState?: (state: AutomationTaskState) => void; onPageVisit?: (page: RecentPage, spec: NativeBrowserSpec) => void }) {
   const { t } = useI18n();
   const slot = useRef<HTMLDivElement>(null);
   const alive = useRef(false);
@@ -29,7 +30,7 @@ export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef,
   useEffect(() => {
     let percent = 100;
     try {
-      const raw = localStorage.getItem(`eureka:browser:zoom:${spec.ownerKey}`);
+      const raw = browserPreferenceStorage.getItem(`eureka:browser:zoom:${spec.ownerKey}`);
       if (raw !== null && Number.isInteger(Number(raw)) && Number(raw) >= 25 && Number(raw) <= 200) percent = Number(raw);
       localStorage.removeItem(`eureka:browser:page-width:${spec.ownerKey}`);
     } catch {}
@@ -65,8 +66,8 @@ export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef,
   useEffect(() => {
     if (phase !== "manual" || !onPageVisit) return;
     const page = recentBrowserPage({ url: pageUrl, title: pageTitle, loading: false });
-    if (page) onPageVisit(page);
-  }, [onPageVisit, pageTitle, pageUrl, phase]);
+    if (page) onPageVisit(page, spec);
+  }, [onPageVisit, pageTitle, pageUrl, phase, spec]);
 
   const stop = useCallback(() => {
     if (stopping.current) return stopping.current;
@@ -163,7 +164,7 @@ export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef,
       if (!value.opened || typeof value.zoomPercent !== "number" || !Number.isFinite(value.zoomPercent) || value.zoomPercent < 25 || value.zoomPercent > 200) throw new Error("desktopUpdateRequired");
       const actual = Math.round(value.zoomPercent);
       setSnapshot(value); setPreferredZoom(actual); setError("");
-      try { localStorage.setItem(`eureka:browser:zoom:${spec.ownerKey}`, String(actual)); } catch {}
+      try { browserPreferenceStorage.setItem(`eureka:browser:zoom:${spec.ownerKey}`, String(actual)); } catch {}
     } catch (error) {
       if (alive.current && !halted.current && run === generation.current) setError(automationBrowserError(error, "网页缩放失败，请重试。"));
     } finally {
@@ -184,15 +185,15 @@ export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef,
       const run = generation.current;
       let identityFailed=false;
       try {
-        const recording = spec.sessionId.startsWith("automation:recording:");
-        if (!recording && !spec.sessionId.startsWith("automation:app:")) { identityFailed=true;throw new Error("retiredAutomationSession"); }
+        const localBrowser = isLocalNativeBrowser(spec.sessionId);
+        if (!localBrowser && !spec.sessionId.startsWith("automation:app:")) { identityFailed=true;throw new Error("retiredAutomationSession"); }
         const appId = spec.applicationId ?? spec.sessionId.slice("automation:app:".length);
-        const appUrl = recording ? "/api/automation/identity" : `/api/automation/apps/${encodeURIComponent(appId)}/browser?${new URLSearchParams({mode:"spec",runId:spec.applicationRunId??"",siteId:spec.applicationSiteId??"",...(spec.applicationTaskId?{taskId:spec.applicationTaskId}:{})})}`;
+        const appUrl = localBrowser ? "/api/automation/identity" : `/api/automation/apps/${encodeURIComponent(appId)}/browser?${new URLSearchParams({mode:"spec",runId:spec.applicationRunId??"",siteId:spec.applicationSiteId??"",...(spec.applicationTaskId?{taskId:spec.applicationTaskId}:{})})}`;
         const response = await fetch(appUrl, { cache: "no-store", signal: AbortSignal.timeout(8000) });
         const body = await response.json();
         if (cancelled || halted.current || run !== generation.current) return;
         if (!response.ok) { identityFailed=[401,403].includes(response.status);throw new Error("identity"); }
-        if(body.ownerKey!==spec.ownerKey||!recording&&!sameNativeBrowser(body.native,spec)){identityFailed=true;throw new Error("identity");}
+        if(body.ownerKey!==spec.ownerKey||!localBrowser&&!sameNativeBrowser(body.native,spec)){identityFailed=true;throw new Error("identity");}
         authorized.current = true;
         if (opened.current) {
           const value = await nativeBrowserCommand(spec, "renew");
@@ -277,10 +278,10 @@ export function NativeBrowserPanel({ spec, visible, onHide, onClose, controlRef,
   }, [spec, retry]);
 
   return <section className="browser-panel" aria-label="原生网站浏览器">
-    <header className="browser-toolbar"><GlobeIcon size={16} /><strong>网站浏览器</strong><span style={{ flex: 1 }} /><LabelTooltip content={snapshot.title}><span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "40%" }}>{snapshot.title}</span></LabelTooltip>
+    {!spec.sessionId.startsWith(WORKSPACE_NATIVE_BROWSER_PREFIX) && <header className="browser-toolbar"><GlobeIcon size={16} /><strong>网站浏览器</strong><span style={{ flex: 1 }} /><LabelTooltip content={snapshot.title}><span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "40%" }}>{snapshot.title}</span></LabelTooltip>
       {controlled && <button onClick={() => window.dispatchEvent(new CustomEvent("eureka:automation-pause",{detail:{taskId:spec.applicationTaskId,runId:spec.applicationRunId}}))}>{t("automation.run.pause")}</button>}
-      <LabelTooltip content={t(spec.browserMode !== "temporary" ? "automation.accounts.stopHint" : "automation.stopHint")}><button aria-label="关闭网站" disabled={stopPhase === "stopping"} onClick={() => void stop().then(() => { if (closedConfirmed.current) onClose(); })}><XIcon size={16} /></button></LabelTooltip><button onClick={onHide}>隐藏面板</button>
-    </header>
+      <LabelTooltip content={t(spec.browserMode !== "temporary" ? "automation.accounts.stopHint" : "automation.stopHint")}><button aria-label="关闭网站" disabled={stopPhase === "stopping"} onClick={() => void stop().then(() => { if (closedConfirmed.current) onClose?.(); })}><XIcon size={16} /></button></LabelTooltip><button onClick={onHide}>隐藏面板</button>
+    </header>}
     <form className="browser-toolbar" onSubmit={e => { e.preventDefault(); addressDirty.current = false; void command("navigate", /^[a-z][a-z\d+.-]*:/i.test(address) ? address : `https://${address}`); }}>
       <LabelTooltip content="后退"><button type="button" aria-label="后退" disabled={controlled || !snapshot.opened || stopPhase !== null} onClick={() => void command("back")}><ArrowLeftIcon size={15} /></button></LabelTooltip>
       <LabelTooltip content="前进"><button type="button" aria-label="前进" disabled={controlled || !snapshot.opened || stopPhase !== null} onClick={() => void command("forward")}><ArrowRightIcon size={15} /></button></LabelTooltip>

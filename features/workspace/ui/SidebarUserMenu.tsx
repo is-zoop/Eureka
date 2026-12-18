@@ -2,7 +2,7 @@
 
 import styles from "./Sidebar.module.css";
 import { useEffect, useState, type CSSProperties } from "react";
-import { ChartLineIcon } from "lucide-react";
+import { CatIcon, ChartLineIcon } from "lucide-react";
 import { LabelTooltip } from "./LabelTooltip";
 import { SubscriptionQuotaPreview } from "../../settings/ui/SubscriptionQuotas";
 
@@ -12,6 +12,8 @@ import { useI18n } from "@/hooks/useI18n";
 import { invalidateSubscriptionQuotaPreview, prefetchSubscriptionQuotaPreview } from "@/features/settings/client/useSubscriptionQuotas";
 import { Skeleton } from "@/components/ui/skeleton";
 import { GUEST_AVATAR_URL, GUEST_AVATAR_URLS } from "@/lib/auth/guest";
+import { setDesktopPetVisibility, useDesktopPetVisibility } from "@/features/pets/client/desktop-pet-visibility";
+import { notify } from "../shared/notification-store";
 
 export type SidebarUser = {
   name: string;
@@ -48,6 +50,7 @@ function LogoutIcon() {
 
 export function SidebarUserMenu({ user, guest = false, loading = false, avatarOnly = false, onOpenSettings, onOpenModels, onOpenSubscription }: { user: SidebarUser | null; guest?: boolean; loading?: boolean; avatarOnly?: boolean; onOpenSettings?: () => void; onOpenModels?: () => void; onOpenSubscription?: () => void }) {
   const { t } = useI18n();
+  const petVisible = useDesktopPetVisibility();
   const [subscriptionOpen, setSubscriptionOpen] = useState(false);
   const [guestAvatar, setGuestAvatar] = useState(GUEST_AVATAR_URL);
   useEffect(() => {
@@ -123,6 +126,13 @@ export function SidebarUserMenu({ user, guest = false, loading = false, avatarOn
               <DropdownMenuGroup>
                 <DropdownMenuItem onClick={onOpenSettings}><SettingsIcon />{t("account.settings")}</DropdownMenuItem>
                 <DropdownMenuItem onClick={onOpenModels}><ModelsIcon />{t("settings.models")}</DropdownMenuItem>
+                {petVisible !== null && (
+                  <DropdownMenuItem onClick={() => {
+                    void setDesktopPetVisibility(!petVisible).catch(() => notify({ type: "error", message: t("pets.updateFailed") }));
+                  }}>
+                    <CatIcon strokeWidth={1.75} aria-hidden="true" />{t(petVisible ? "pets.hide" : "pets.show")}
+                  </DropdownMenuItem>
+                )}
                 {onOpenSubscription && <DropdownMenuSub open={subscriptionOpen} onOpenChange={handleSubscriptionOpen}>
                   <DropdownMenuSubTrigger><ChartLineIcon aria-hidden="true" />{t("subscriptions.title")}</DropdownMenuSubTrigger>
                   <DropdownMenuSubContent side="right" sideOffset={5} className="w-[350px] max-w-[calc(100vw-24px)] bg-[var(--bg-panel)] text-[var(--text)]">

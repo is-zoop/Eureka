@@ -3,6 +3,7 @@ import test from "node:test";
 import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Readable } from "node:stream";
 import { createJiti } from "jiti";
 import { WORKSPACE_BROWSER_SESSION_ID } from "../../../features/workspace/platform/browser-types.ts";
 
@@ -14,6 +15,7 @@ test("browser APIs reject guests, bind identity and dispose streaming subscripti
   const files = {
     "server/browser/browser-access.ts": await readFile("server/browser/browser-access.ts", "utf8"),
     "features/workspace/platform/browser-types.ts": await readFile("features/workspace/platform/browser-types.ts", "utf8"),
+    "lib/request-security.ts": await readFile("lib/request-security.ts", "utf8"),
     "lib/auth/session.ts": `exports.readAuthSession=async()=>{const f=globalThis.__browserApiFixture;return f.user?{principal:{subject:f.user}}:null}`,
     "lib/auth/runtime-session.ts": `exports.readRuntimeHazeSession=()=>{const f=globalThis.__browserApiFixture;return f.runtimeUser?{principal:{subject:f.runtimeUser}}:null}`,
     "lib/auth/config.ts": `exports.getAuthConfig=()=>({issuer:'https://haze.example'})`,
@@ -26,6 +28,8 @@ test("browser APIs reject guests, bind identity and dispose streaming subscripti
       exports.browserReady=async()=>true;
       exports.browserAction=async(owner,id,body)=>{if(body.action==='bad')throw Error('http://secret.example/#launch=private');globalThis.__browserApiFixture.calls.push({owner,id,action:body.action});if(body.action==='new-tab')return {tabId:'new-tab'}};
       exports.closeBrowser=async()=>{};
+      exports.takeBrowserDownload=(owner,id,downloadId)=>id==='chat'&&downloadId==='file'?{filename:'报表.html',stream:new Response('<script>throw 1</script>').body}:null;
+      exports.cancelBrowserDownload=(owner,id,downloadId)=>id==='chat'&&downloadId==='file';
       exports.subscribeBrowser=(owner,id,send,frames)=>{send({type:'state',state:{sessionId:id,tabs:[],activeTabId:null}});globalThis.__browserApiFixture.calls.push({owner,id,frames});return()=>{globalThis.__browserApiFixture.cleaned++}};
     `,
   };
@@ -33,15 +37,26 @@ test("browser APIs reject guests, bind identity and dispose streaming subscripti
   const jiti = createJiti(import.meta.url, { alias: { "@": root, "next/server": import.meta.resolve("next/server.js") } });
   const routes = await jiti.import("./route.ts");
   const events = await jiti.import("./events/route.ts");
+  const downloads = await jiti.import("./download/route.ts");
   const request = () => new Request("http://localhost/api/browser?sessionId=chat");
   const workspaceRequest = () => new Request(`http://localhost/api/browser?sessionId=${encodeURIComponent(WORKSPACE_BROWSER_SESSION_ID)}`);
   fixture.user = null;
+  const download = (options) => new Request("http://localhost/api/browser/download?sessionId=chat&id=file", options);
+  assert.equal((await downloads.GET(download())).status, 403);
   assert.equal((await routes.GET(request())).status, 403);
   assert.equal((await routes.GET(workspaceRequest())).status, 403);
   assert.equal((await events.GET(request())).status, 403);
   fixture.user = "a"; fixture.runtimeUser = "b";
   assert.equal((await routes.GET(request())).status, 403);
   fixture.runtimeUser = "a";
+  assert.equal((await downloads.GET(download({ headers: { "Sec-Fetch-Site": "cross-site" } }))).status, 403);
+  const attachment = await downloads.GET(download());
+  assert.equal(attachment.status, 200);
+  assert.equal(attachment.headers.get("content-disposition"), "attachment; filename*=UTF-8''%E6%8A%A5%E8%A1%A8.html");
+  assert.equal(attachment.headers.get("content-type"), "application/octet-stream");
+  assert.equal(attachment.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(await attachment.text(), "<script>throw 1</script>");
+  assert.equal((await downloads.DELETE(download({ method: "DELETE" }))).status, 204);
   assert.equal((await routes.GET(new Request("http://localhost/api/browser?sessionId=missing"))).status, 403);
   assert.equal((await routes.GET(request())).status, 200);
   assert.equal((await routes.GET(workspaceRequest())).status, 200);
@@ -66,4 +81,34 @@ test("browser APIs reject guests, bind identity and dispose streaming subscripti
   abort.abort();
   assert.equal(fixture.cleaned, 1);
   assert.equal((await reader.read()).done, true);
+});
+
+test("staged browser downloads keep their bytes and release temporary files on save or cancel", async () => {
+  const { BrowserDownloads } = await createJiti(import.meta.url).import("../../../server/browser/browser-downloads.ts");
+  const calls = [];
+  const bytes = Buffer.from([0, 255, 10]);
+  const download = () => ({
+    suggestedFilename: () => "../报表.csv",
+    failure: async () => null,
+    createReadStream: async () => Readable.from([bytes], { objectMode: false }),
+    cancel: async () => { calls.push("cancel"); },
+    delete: async () => { calls.push("delete"); },
+  });
+  const staged = new BrowserDownloads(() => {}, () => assert.fail("unexpected transfer failure"), () => true);
+  const signal = new AbortController().signal;
+  staged.offer(download());
+  const first = staged.pending;
+  assert.equal(first.filename, ".._报表.csv");
+  const saved = await staged.take(first.id, signal);
+  assert.equal(await staged.take(first.id, signal), null);
+  assert.deepEqual(Buffer.from(await new Response(saved.stream).arrayBuffer()), bytes);
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(calls, ["delete"]);
+
+  staged.offer(download());
+  const second = staged.pending;
+  assert.equal(staged.cancel(second.id), true);
+  assert.equal(await staged.take(second.id, signal), null);
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(calls, ["delete", "cancel", "delete"]);
 });

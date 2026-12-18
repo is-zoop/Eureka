@@ -119,7 +119,7 @@ test("guests cannot access any enterprise route, including resources and local i
     assert.equal(response.status, 401, suffix);
     assert.deepEqual(await response.json(), { error: "unauthenticated" });
   }
-  assert.ok(config.matcher.includes("/api/organization-extensions/:path*"));
+  assert.ok(config.matcher.includes("/api/:path*"));
   globalThis.__guestRuntimeRead = false;
   globalThis.__guestAuthCookies = (await skip()).cookies;
   await assert.rejects(getHazeMarketplaceSession(), error => error.kind === "unauthenticated");

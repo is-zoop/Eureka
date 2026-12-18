@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDownIcon, PlusIcon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
+import { ChevronDownIcon, PanelRightIcon, PlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ChatWindow } from "@/features/chat/ui/ChatWindow";
@@ -21,6 +21,7 @@ import { SubagentAvatar } from "./SubagentAvatar";
 import { SubagentReplyAvatar } from "./SubagentReplyAvatar";
 import { SubagentEditor, type SubagentEditorHandle } from "./SubagentEditor";
 import { SubagentsOverview } from "./SubagentsOverview";
+import { SubagentSchedulesPanel } from "./SubagentSchedulesPanel";
 
 type ChatState = { botId: string; session: SessionInfo | null; cwd: string; instance: number };
 
@@ -35,11 +36,16 @@ interface Props {
   onSessionsChanged: () => void;
   onRestoreArchive: (id: string) => Promise<boolean>;
   onAttentionNeeded: (request: BlockingExtensionUiRequest, target: SessionInfo | null) => void;
+  browserRecording?: ComponentProps<typeof ChatWindow>["browserRecording"];
+  rightPanelOpen?: boolean;
+  onToggleRightPanel?: () => void;
+  onOpenFile?: (filePath: string) => void;
+  onOpenChanges?: ComponentProps<typeof ChatWindow>["onOpenChanges"];
   playDoneSound: () => void;
   unlockAudio: () => void;
 }
 
-export function SubagentsWorkspace({ active, openRequest, homeSessionId, runningSessionIds, sessionRevision, onBotSelected, onSessionOwnershipChange, onSessionsChanged, onRestoreArchive, onAttentionNeeded, playDoneSound, unlockAudio }: Props) {
+export function SubagentsWorkspace({ active, openRequest, homeSessionId, runningSessionIds, sessionRevision, onBotSelected, onSessionOwnershipChange, onSessionsChanged, onRestoreArchive, onAttentionNeeded, browserRecording, rightPanelOpen = false, onToggleRightPanel, onOpenFile, onOpenChanges, playDoneSound, unlockAudio }: Props) {
   const { t, locale } = useI18n();
   const [subagents, setSubagents] = useState<SubagentSummary[] | null>(null);
   const [listFailed, setListFailed] = useState(false);
@@ -47,7 +53,8 @@ export function SubagentsWorkspace({ active, openRequest, homeSessionId, running
   const [editor, setEditor] = useState<{ initial?: SubagentDefinition } | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [directoryExpanded, setDirectoryExpanded] = useState(true);
-  const [pane, setPane] = useState<"chat" | "config">("chat");
+  const [pane, setPane] = useState<"chat" | "config" | "schedules">("chat");
+  const [scheduleRunTarget, setScheduleRunTarget] = useState<{ id: string }>();
   const [configVisited, setConfigVisited] = useState(false);
   const [chat, setChat] = useState<ChatState | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
@@ -195,7 +202,7 @@ export function SubagentsWorkspace({ active, openRequest, homeSessionId, running
 
   const renderChat = resolvedChat !== null && (active || !session || session.id !== homeSessionId);
   const configEditor = editor && configVisited ? (
-    <SubagentEditor key={bot ? `${bot.id}:${bot.updatedAt}` : "new"} ref={editorRef} initial={bot} onCancel={closeEditor} onSaved={onSaved} />
+    <SubagentEditor key={bot?.id ?? "new"} ref={editorRef} initial={bot} onCancel={closeEditor} onSaved={onSaved} />
   ) : null;
 
   return (
@@ -277,27 +284,51 @@ export function SubagentsWorkspace({ active, openRequest, homeSessionId, running
             if (value === "config") {
               setConfigVisited(true);
               setPane("config");
-            } else showChat();
+            } else if (value === "schedules") setPane("schedules");
+            else showChat();
           }}>
             <header className="flex min-h-16 shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] px-3 sm:px-5">
               <div className="flex min-w-0 items-center gap-2.5">
                 <SubagentAvatar src={subagentAvatarUrl(bot)} className="size-9 border border-[var(--border)] bg-[var(--bg-panel)]" />
                 <h2 className="truncate text-sm font-semibold">{bot.name}</h2>
               </div>
-              <TabsList className="shrink-0" aria-label={t("subagents.navigation")}>
-                <TabsTrigger value="chat" id="subagent-chat-tab" aria-controls="subagent-chat-panel">{t("subagents.chatTab")}</TabsTrigger>
-                <TabsTrigger value="config" id="subagent-config-tab" aria-controls="subagent-config-panel">{t("subagents.configTab")}</TabsTrigger>
-              </TabsList>
+              <div className="flex shrink-0 items-center gap-2">
+                <TabsList className="shrink-0" aria-label={t("subagents.navigation")}>
+                  <TabsTrigger value="chat" id="subagent-chat-tab" aria-controls="subagent-chat-panel">{t("subagents.chatTab")}</TabsTrigger>
+                  <TabsTrigger value="schedules" id="subagent-schedules-tab" aria-controls="subagent-schedules-panel">{t("subagents.tasksTab")}</TabsTrigger>
+                  <TabsTrigger value="config" id="subagent-config-tab" aria-controls="subagent-config-panel">{t("subagents.configTab")}</TabsTrigger>
+                </TabsList>
+                {onToggleRightPanel && (
+                  <LabelTooltip content={rightPanelOpen ? t("files.hidePanel") : t("files.showPanel")}>
+                    <button
+                      type="button"
+                      onClick={onToggleRightPanel}
+                      aria-controls="file-panel"
+                      aria-expanded={rightPanelOpen}
+                      aria-label={rightPanelOpen ? t("files.hidePanel") : t("files.showPanel")}
+                      className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border-0 bg-transparent p-0 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+                      style={{ color: rightPanelOpen ? "var(--text)" : "var(--text-muted)" }}
+                    >
+                      <PanelRightIcon size={16} strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+                  </LabelTooltip>
+                )}
+              </div>
             </header>
             <div role="tabpanel" id="subagent-chat-panel" aria-labelledby="subagent-chat-tab" inert={pane !== "chat"} className={pane === "chat" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
               {renderChat ? <ChatWindow
                 key={`${bot.id}:${resolvedChat.instance}`}
                 subagentTarget={bot}
+                onOpenSubagentSchedules={() => setPane("schedules")}
+                subagentScheduleRunTarget={scheduleRunTarget}
                 keyboardActive={active && pane === "chat"}
                 session={session}
                 sessionRunning={Boolean(session && runningSessionIds.has(session.id))}
                 newSessionCwd={session ? null : resolvedChat.cwd}
                 newSessionDraftKey={`subagent:${bot.id}`}
+                browserRecording={browserRecording}
+                onOpenFile={onOpenFile}
+                onOpenChanges={onOpenChanges}
                 chatInputRef={chatInputRef}
                 onNewSessionFirstMessage={(_key, message) => {
                   if (botIdRef.current !== bot.id) return;
@@ -332,6 +363,10 @@ export function SubagentsWorkspace({ active, openRequest, homeSessionId, running
                   <Button type="button" variant="outline" size="sm" onClick={retryChat}>{t("subagents.retry")}</Button>
                 </div>
               ) : <p role="status" className="m-auto p-6 text-sm text-[var(--text-muted)]">{t("subagents.chatLoading")}</p>)}
+            </div>
+            <div role="tabpanel" id="subagent-schedules-panel" aria-labelledby="subagent-schedules-tab" hidden={pane !== "schedules"} className={pane === "schedules" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+              {active && pane === "schedules" && <SubagentSchedulesPanel key={bot.id} botId={bot.id} sessionId={session?.id}
+                onShowRun={id => { setScheduleRunTarget({ id }); showChat(); }} />}
             </div>
             <div role="tabpanel" id="subagent-config-panel" aria-labelledby="subagent-config-tab" inert={pane !== "config"} className={pane === "config" ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden"}>{configEditor}</div>
           </Tabs>

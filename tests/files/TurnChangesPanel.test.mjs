@@ -77,8 +77,12 @@ test("card actions reach the dedicated panel and session changes discard its sna
   assert.match(chat, /onOpenChanges=\{onOpenChanges\}/);
   assert.match(message, /haveSameWrittenFiles\(prev\.writtenFiles, next\.writtenFiles\)/);
   assert.match(shell, /key=\{turnChanges\.revision\}/);
-  const reset = shell.slice(shell.indexOf("if (!turnChanges ||"), shell.indexOf("}, [selectedSession?.id, selectedSession?.cwd, newSessionCwd, turnChanges, rightPanelMode]"));
-  assert.match(reset, /turnChanges\.sessionId === selectedSession\?\.id/);
+  const resetStart = shell.indexOf("const expectedCwd =");
+  const resetEnd = shell.indexOf("\n  }, [", resetStart);
+  assert.ok(resetStart >= 0 && resetEnd > resetStart);
+  const reset = shell.slice(resetStart, resetEnd);
+  assert.match(reset, /turnChanges\.sessionId === activeChatSessionId/);
+  assert.match(reset, /turnChanges\.cwd === expectedCwd/);
   assert.match(reset, /setTurnChanges\(null\)/);
   assert.doesNotMatch(reset, /setFileTabs/);
 });

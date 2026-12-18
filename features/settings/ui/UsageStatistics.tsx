@@ -1,14 +1,12 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronDownIcon, ChevronRightIcon, RefreshCwIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, CircleHelpIcon, RefreshCwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n } from "@/hooks/useI18n";
-import { useSubscriptionQuotas } from "@/features/settings/client/useSubscriptionQuotas";
 import { SettingsCard, SettingsLayout, SettingsSection } from "../../../components/SettingsLayout";
-import { SubscriptionQuotaSettings } from "./SubscriptionQuotas";
 import type { UsageDay, UsageModel, UsageProject, UsageRange, UsageStatistics, UsageTotals } from "@/server/models/usage-statistics";
 
 type UsageView = "time" | "projects" | "models";
@@ -49,16 +47,27 @@ function emptyTotals(): UsageTotals {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0, calls: 0, usageCalls: 0, costCalls: 0, sessions: 0, activeDays: 0, toolCalls: 0, cacheHitRate: null };
 }
 
-function Metric({ label, value, detail }: { label: string; value: string; detail: string }) {
-  return <SettingsCard className="p-4"><p className="text-xs text-[var(--text-muted)]">{label}</p><p className="mt-2 text-xl font-semibold tracking-[-0.02em] tabular-nums">{value}</p><p className="mt-1 text-xs text-[var(--text-muted)]">{detail}</p></SettingsCard>;
+function Metric({ label, value, detail, help }: { label: string; value: string; detail: string; help?: string }) {
+  return <SettingsCard className="p-4">
+    <div className="flex items-center gap-1.5">
+      <p className="text-xs text-[var(--text-muted)]">{label}</p>
+      {help && (
+        <Tooltip>
+          <TooltipTrigger render={<button type="button" aria-label={help} className="inline-flex size-4 shrink-0 cursor-help items-center justify-center rounded-full text-[var(--text-dim)] hover:text-[var(--text)] focus-visible:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"><CircleHelpIcon size={13} strokeWidth={1.6} aria-hidden="true" /></button>} />
+          <TooltipContent className="break-normal leading-5">{help}</TooltipContent>
+        </Tooltip>
+      )}
+    </div>
+    <p className="mt-2 text-xl font-semibold tracking-[-0.02em] tabular-nums">{value}</p>
+    <p className="mt-1 text-xs text-[var(--text-muted)]">{detail}</p>
+  </SettingsCard>;
 }
 
-function Coverage({ totals }: { totals: UsageTotals }) {
-  const { t, locale } = useI18n();
-  if (totals.calls === 0 || (totals.usageCalls === totals.calls && totals.costCalls === totals.calls)) return null;
+function coverageHelp(totals: UsageTotals, locale: string, t: ReturnType<typeof useI18n>["t"]) {
+  if (totals.calls === 0 || (totals.usageCalls === totals.calls && totals.costCalls === totals.calls)) return undefined;
   const usageCoverage = totals.calls ? totals.usageCalls / totals.calls : 0;
   const costCoverage = totals.calls ? totals.costCalls / totals.calls : 0;
-  return <p className="mt-4 text-xs text-[var(--text-muted)]">{t("usage.coverage", { usage: formatPercent(usageCoverage, locale), cost: formatPercent(costCoverage, locale) })}</p>;
+  return t("usage.coverage", { usage: formatPercent(usageCoverage, locale), cost: formatPercent(costCoverage, locale) });
 }
 
 export function Heatmap({ days }: { days: UsageDay[] }) {
@@ -175,11 +184,8 @@ function ModelRow({ model }: { model: UsageModel }) {
   return <tr className="border-b border-[var(--border)] bg-[var(--bg-hover)]"><td className="px-3 py-2 pl-10 font-medium">{model.model}</td><td className="px-3 py-2 text-right tabular-nums">{formatTokens(model.total, locale)}</td><td className="px-3 py-2 text-right tabular-nums">{model.costCalls ? formatCost(model.cost, locale) : t("usage.notRecorded")}</td><td className="px-3 py-2 text-right tabular-nums">{formatPercent(model.cacheHitRate, locale)}</td><td className="px-3 py-2 text-right tabular-nums">{model.calls.toLocaleString(locale)}</td></tr>;
 }
 
-export function UsageStatisticsPage({ initialView = "local" }: { initialView?: "local" | "subscription" }) {
+export function UsageStatisticsPage() {
   const { t, locale } = useI18n();
-  const [activeTab, setActiveTab] = useState<string>(initialView);
-  const subscription = activeTab === "subscription";
-  const quotas = useSubscriptionQuotas(subscription);
   const [range, setRange] = useState<UsageRange>("12m");
   const [view, setView] = useState<UsageView>("time");
   const [data, setData] = useState<UsageStatistics | null>(null);
@@ -195,29 +201,23 @@ export function UsageStatisticsPage({ initialView = "local" }: { initialView?: "
       setState("error");
     }
   }, [range]);
-  useEffect(() => { if (!subscription) void load(); }, [load, subscription]);
+  useEffect(() => { void load(); }, [load]);
   const totals = data?.totals ?? emptyTotals();
-  const loading = subscription ? quotas.status === "loading" : state === "loading";
+  const loading = state === "loading";
   return <TooltipProvider><SettingsLayout title={t("usage.title")} description={t("usage.description")}
-    actions={<Button variant="outline" size="sm" onClick={() => void (subscription ? quotas.refresh() : load(true))} disabled={loading}><RefreshIcon spinning={loading} />{t("usage.refresh")}</Button>}>
-    <Tabs value={activeTab} onValueChange={setActiveTab}>
-      <TabsList aria-label={t("usage.title")}>
-        <TabsTrigger value="local">{t("subscriptions.localUsage")}</TabsTrigger>
-        <TabsTrigger value="subscription">{t("subscriptions.title")}</TabsTrigger>
+    actions={<Button variant="outline" size="sm" onClick={() => void load(true)} disabled={loading}><RefreshIcon spinning={loading} />{t("usage.refresh")}</Button>}>
+    <Tabs value={range} onValueChange={(value) => setRange(value as UsageRange)}>
+      <TabsList aria-label={t("usage.range")} className="max-w-full overflow-x-auto">
+        {ranges.map((item) => <TabsTrigger key={item} value={item} className="text-xs">{t(`usage.range.${item}`)}</TabsTrigger>)}
       </TabsList>
-      <TabsContent value="subscription" className="mt-6"><SubscriptionQuotaSettings state={quotas} /></TabsContent>
-      <TabsContent value="local" className="mt-6">
-    <div className="flex flex-wrap gap-1" role="group" aria-label={t("usage.range")}>
-      {ranges.map((item) => <button key={item} type="button" onClick={() => setRange(item)} className="h-8 rounded-[var(--radius-control)] px-3 text-xs font-medium transition-colors" style={{ background: range === item ? "var(--bg-selected)" : "transparent", color: "var(--text)" }}>{t(`usage.range.${item}`)}</button>)}
-    </div>
+    </Tabs>
     {state === "error" ? <SettingsCard role="alert" className="mt-7 border-[var(--danger)]/30 bg-[var(--danger-hover)] p-4 text-sm text-[var(--danger)]">{t("usage.loadFailed")}</SettingsCard> : <>
-      <div className="mt-7 grid gap-3 @min-[640px]/settings:grid-cols-3"><Metric label={t("usage.totalTokens")} value={formatTokens(totals.total, locale)} detail={`${t("usage.activeDays")}: ${totals.activeDays.toLocaleString(locale)}`} /><Metric label={t("usage.recordedCost")} value={totals.costCalls ? formatCost(totals.cost, locale) : t("usage.notRecorded")} detail={`${t("usage.costCalls")}: ${totals.costCalls.toLocaleString(locale)}`} /><Metric label={t("usage.calls")} value={totals.calls.toLocaleString(locale)} detail={`${t("usage.sessions")}: ${totals.sessions.toLocaleString(locale)}`} /></div>
+      <div className="mt-7 grid gap-3 @min-[640px]/settings:grid-cols-3"><Metric label={t("usage.totalTokens")} value={formatTokens(totals.total, locale)} detail={`${t("usage.activeDays")}: ${totals.activeDays.toLocaleString(locale)}`} /><Metric label={t("usage.recordedCost")} value={totals.costCalls ? formatCost(totals.cost, locale) : t("usage.notRecorded")} detail={`${t("usage.costCalls")}: ${totals.costCalls.toLocaleString(locale)}`} help={coverageHelp(totals, locale, t)} /><Metric label={t("usage.calls")} value={totals.calls.toLocaleString(locale)} detail={`${t("usage.sessions")}: ${totals.sessions.toLocaleString(locale)}`} /></div>
       <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs text-[var(--text-muted)]"><span>{t("usage.toolCalls")}: {totals.toolCalls.toLocaleString(locale)}</span><span>{t("usage.cacheHitRate")}: {formatPercent(totals.cacheHitRate, locale)}</span><span>{t("usage.input")}: {formatTokens(totals.input, locale)}</span><span>{t("usage.output")}: {formatTokens(totals.output, locale)}</span></div>
-      <Coverage totals={totals} />
       <Tabs value={view} onValueChange={(value) => setView(value as UsageView)} className="mt-8"><TabsList className="max-w-full overflow-x-auto"><TabsTrigger value="time">{t("usage.byTime")}</TabsTrigger><TabsTrigger value="projects">{t("usage.byProject")}</TabsTrigger><TabsTrigger value="models">{t("usage.byProviderModel")}</TabsTrigger></TabsList>
         <TabsContent value="time" className="mt-5"><SettingsCard className="p-5"><SettingsSection title={t("usage.tokenActivity")}>{state === "loading" ? <div className="h-28 animate-pulse rounded-[var(--radius-control)] bg-[var(--bg-hover)]" /> : data && data.days.length ? <><Heatmap days={data.days} /><TokenTrend days={data.trendDays} range={range} /></> : <p className="py-12 text-center text-sm text-[var(--text-muted)]">{t("usage.empty")}</p>}</SettingsSection></SettingsCard></TabsContent>
         <TabsContent value="projects" className="mt-5"><SettingsCard className="p-5"><SettingsSection title={t("usage.projectUsage")}>{state === "loading" ? <div className="h-36 animate-pulse bg-[var(--bg-hover)]" /> : data?.projects.length ? <ProjectRows projects={data.projects} /> : <p className="py-12 text-center text-sm text-[var(--text-muted)]">{t("usage.empty")}</p>}</SettingsSection></SettingsCard></TabsContent>
         <TabsContent value="models" className="mt-5"><SettingsCard className="p-5"><SettingsSection title={t("usage.providerModelUsage")}>{state === "loading" ? <div className="h-36 animate-pulse bg-[var(--bg-hover)]" /> : data?.providers.length ? <ProviderRows providers={data.providers} /> : <p className="py-12 text-center text-sm text-[var(--text-muted)]">{t("usage.empty")}</p>}</SettingsSection></SettingsCard></TabsContent>
       </Tabs>
-    </>}</TabsContent></Tabs></SettingsLayout></TooltipProvider>;
+    </>}</SettingsLayout></TooltipProvider>;
 }

@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::time::Duration;
+use tauri::Manager;
 
 pub struct RemoteAccessState {
     pub token: String,
@@ -27,7 +28,7 @@ impl RemoteAccessState {
     }
 }
 
-fn serve_origin(config: &Value) -> Option<String> {
+fn serve_origin(config: &Value, port: u16) -> Option<String> {
     if config["TCP"]["443"]["HTTPS"] != true {
         return None;
     }
@@ -41,7 +42,7 @@ fn serve_origin(config: &Value) -> Option<String> {
         let backend = tauri::Url::parse(proxy).ok()?;
         if backend.scheme() != "http"
             || !matches!(backend.host_str(), Some("127.0.0.1" | "localhost"))
-            || backend.port() != Some(8080)
+            || backend.port_or_known_default() != Some(port)
             || backend.path() != "/"
             || backend.query().is_some()
             || backend.fragment().is_some()
@@ -167,12 +168,12 @@ fn windows_adapter_origin() -> Option<String> {
     None
 }
 
-async fn discover() -> Value {
+async fn discover(port: u16) -> Value {
     use tauri::async_runtime::spawn_blocking;
     use tokio::time::{timeout_at, Instant};
     let deadline = Instant::now() + Duration::from_secs(5);
-    let serve = spawn_blocking(|| {
-        read_tailscale(&["serve", "status", "--json"]).and_then(|config| serve_origin(&config))
+    let serve = spawn_blocking(move || {
+        read_tailscale(&["serve", "status", "--json"]).and_then(|config| serve_origin(&config, port))
     });
     let status = spawn_blocking(|| {
         read_tailscale(&["status", "--json"]).and_then(|status| status_origin(&status))
@@ -208,15 +209,14 @@ pub async fn desktop_remote_access(
     state: tauri::State<'_, RemoteAccessState>,
     payload: Value,
 ) -> Result<Value, String> {
-    let local = webview.url().ok().is_some_and(|url| {
-        url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(8080)
-    });
-    if webview.label() != crate::CONTENT_LABEL || !local {
+    if !crate::local_service::trusted_view(&webview) {
         return Err("Remote device management requires the local Eureka window.".into());
     }
     if payload["action"] == "discover" {
-        return Ok(discover().await);
+        return Ok(discover(crate::local_service::port(webview.app_handle())?).await);
     }
+    let url = crate::local_service::origin(webview.app_handle()).ok_or("local_service_unavailable")?
+        .join("api/remote-access/desktop").map_err(|_| "local_service_unavailable")?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -224,7 +224,7 @@ pub async fn desktop_remote_access(
         .build()
         .map_err(|_| "unavailable")?;
     let response = client
-        .post("http://127.0.0.1:8080/api/remote-access/desktop")
+        .post(url)
         .header("x-eureka-remote-admin", &state.token)
         .json(&payload)
         .send()
@@ -253,14 +253,15 @@ mod tests {
             "Web": { (hostname): { "Handlers": { "/": { "Proxy": "http://127.0.0.1:8080" }}}},
         });
         assert_eq!(
-            serve_origin(&config).as_deref(),
+            serve_origin(&config, 8080).as_deref(),
             Some("https://computer.tailnet.ts.net")
         );
         config["AllowFunnel"] = json!({ (hostname): true });
-        assert_eq!(serve_origin(&config), None);
+        assert_eq!(serve_origin(&config, 8080), None);
         config["AllowFunnel"] = json!({});
         config["Web"][hostname]["Handlers"]["/"]["Proxy"] = json!("http://127.0.0.1:3000");
-        assert_eq!(serve_origin(&config), None);
+        assert_eq!(serve_origin(&config, 8080), None);
+        assert_eq!(serve_origin(&config, 3000).as_deref(), Some("https://computer.tailnet.ts.net"));
     }
 
     #[test]

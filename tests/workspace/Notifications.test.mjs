@@ -10,6 +10,7 @@ const { Alert, AlertTitle, AlertDescription, AlertAction } = await jiti.import("
 const { Button } = await jiti.import("@/components/ui/button.tsx");
 const { NotificationNotice } = await jiti.import("../../features/workspace/ui/Notifications.tsx");
 const source = await readFile(new URL("../../features/workspace/ui/Notifications.tsx", import.meta.url), "utf8");
+const globalsCss = await readFile(new URL("../../app/globals.css", import.meta.url), "utf8");
 
 test("state feedback reserves no space in its originating page", () => {
   for (const type of ["error", "warning", "info", "success"]) {
@@ -37,4 +38,23 @@ test("each floating Alert auto-dismisses after three seconds and restarts its ti
   assert.match(card, /onMouseEnter=\{clearTimer\}/);
   assert.match(card, /onMouseLeave=\{startTimer\}/);
   assert.match(card, /useEffect\(\(\) => \{\s*startTimer\(\);[\s\S]*?return clearTimer;/);
+});
+
+test("floating Alert keeps the close button inside Alert above the action with a smoothly refilling countdown ring", () => {
+  const card = source.slice(source.indexOf("function NotificationCard"));
+  const alertActionIndex = card.indexOf("<AlertAction");
+  const alertCloseIndex = card.indexOf("</Alert>");
+  const closeButtonIndex = card.indexOf('data-slot="notification-close"');
+  const countdownRingIndex = card.indexOf('data-slot="notification-countdown-ring"');
+  const actionButtonIndex = card.indexOf("{item.action && (");
+  assert.ok(alertActionIndex > 0 && closeButtonIndex > alertActionIndex && closeButtonIndex < alertCloseIndex, "Close button should sit inside AlertAction");
+  assert.ok(countdownRingIndex > closeButtonIndex && countdownRingIndex < alertCloseIndex, "Countdown ring should wrap the close button");
+  assert.ok(actionButtonIndex > closeButtonIndex, "Action button should sit below the close button");
+  assert.match(card, /row-span-2 flex-col items-end/);
+  assert.match(card, /strokeDasharray=\{COUNTDOWN_RING_CIRCUMFERENCE\}/);
+  assert.match(card, /ring\.style\.transition = `stroke-dashoffset \$\{COUNTDOWN_REFILL_MS\}ms/);
+  assert.match(card, /ring\.style\.strokeDashoffset = "0px"/);
+  assert.match(card, /ring\.style\.transition = `stroke-dashoffset \$\{AUTO_DISMISS_MS\}ms linear/);
+  assert.match(globalsCss, /--notification-close-color:\s*#71717a;/);
+  assert.match(globalsCss, /html\.dark[\s\S]*--notification-close-color:\s*#ffffff;/);
 });

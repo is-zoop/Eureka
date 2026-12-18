@@ -31,13 +31,7 @@ pub(crate) async fn desktop_file_action(
     action: FileAction,
     target: FileTarget,
 ) -> Result<(), String> {
-    if webview.label() != crate::CONTENT_LABEL
-        || !webview.url().is_ok_and(|url| {
-            url.scheme() == "http"
-                && url.host_str() == Some("127.0.0.1")
-                && url.port() == Some(8080)
-        })
-    {
+    if !crate::local_service::trusted_view(&webview) {
         return Err("仅 Eureka 本机界面可使用文件菜单。".into());
     }
 
@@ -67,7 +61,6 @@ mod windows_impl {
     };
     use windows_core::PCWSTR;
 
-    const BASE: &str = "http://127.0.0.1:8080/";
     const RECORDING_LIMIT: usize = 2 * 1024 * 1024;
     const UNAVAILABLE: &str = "文件不存在或无法打开。";
 
@@ -75,7 +68,7 @@ mod windows_impl {
         uuid::Uuid::parse_str(id).map_err(|_| "会话或录制编号无效。".into())
     }
 
-    fn workspace_file_url(path: &str, session_id: Option<&str>) -> Result<tauri::Url, String> {
+    fn workspace_file_url(base: &tauri::Url, path: &str, session_id: Option<&str>) -> Result<tauri::Url, String> {
         let file = Path::new(path);
         if !file.is_absolute()
             || !matches!(file.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
@@ -84,7 +77,7 @@ mod windows_impl {
         {
             return Err("请选择本机磁盘上的文件。".into());
         }
-        let mut url = tauri::Url::parse(BASE).expect("valid loopback URL");
+        let mut url = base.clone();
         url.path_segments_mut()
             .expect("hierarchical loopback URL")
             .extend(["api", "files"])
@@ -103,7 +96,7 @@ mod windows_impl {
     fn local_session_header<'a>(cookies: impl Iterator<Item = (&'a str, &'a str)>) -> String {
         cookies
             .filter(|(name, _)| {
-                matches!(*name, "eureka_marketplace_session" | "eureka_guest_session")
+                matches!(*name, "eureka_marketplace_session" | "eureka_guest_session" | crate::local_service::DESKTOP_ACCESS_COOKIE)
             })
             .map(|(name, value)| format!("{name}={value}"))
             .collect::<Vec<_>>()
@@ -115,11 +108,10 @@ mod windows_impl {
         client: &reqwest::Client,
         url: tauri::Url,
     ) -> Result<reqwest::Response, String> {
-        if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || url.port() != Some(8080)
-        {
+        if !crate::local_service::is_origin(webview.app_handle(), &url) {
             return Err(UNAVAILABLE.into());
         }
-        // Use only the main WebView's Eureka login for this loopback request.
+        // Forward only the main WebView's Eureka cookies to the verified loopback service.
         let cookies = webview
             .cookies_for_url(url.clone())
             .map_err(|_| "无法读取 Eureka 登录状态。")?;
@@ -157,6 +149,7 @@ mod windows_impl {
         action: FileAction,
         target: FileTarget,
     ) -> Result<(), String> {
+        let base = crate::local_service::origin(webview.app_handle()).ok_or(UNAVAILABLE)?;
         let owner = webview.window().hwnd().map_err(|_| "窗口不可用。")?.0 as usize;
         if rustls::crypto::CryptoProvider::get_default().is_none() {
             let _ = rustls::crypto::ring::default_provider().install_default();
@@ -172,7 +165,7 @@ mod windows_impl {
                 get(
                     &webview,
                     &client,
-                    workspace_file_url(&path, session_id.as_deref())?,
+                    workspace_file_url(&base, &path, session_id.as_deref())?,
                 )
                 .await?;
                 (PathBuf::from(path), None)
@@ -183,9 +176,7 @@ mod windows_impl {
             } => {
                 let session_id = parse_id(&session_id)?;
                 let recording_id = parse_id(&recording_id)?;
-                let url = tauri::Url::parse(&format!(
-                    "{BASE}api/sessions/{session_id}/recordings/{recording_id}"
-                ))
+                let url = base.join(&format!("api/sessions/{session_id}/recordings/{recording_id}"))
                 .map_err(|_| UNAVAILABLE)?;
                 let mut response = get(&webview, &client, url).await?;
                 let mut bytes = Vec::new();
@@ -297,7 +288,8 @@ mod windows_impl {
         #[test]
         fn authorizes_workspace_paths_through_the_file_metadata_route() {
             let id = "00000000-0000-4000-8000-000000000001";
-            let url = workspace_file_url(r"E:\My Reports\report#1.json", Some(id)).unwrap();
+            let url = workspace_file_url(&crate::local_service::loopback_url(18080), r"E:\My Reports\report#1.json", Some(id)).unwrap();
+            assert_eq!(url.port(), Some(18080));
             assert_eq!(url.path(), "/api/files/E:/My%20Reports/report%231.json");
             assert_eq!(
                 url.query(),
@@ -313,7 +305,7 @@ mod windows_impl {
                 r"\\.\COM1",
                 r"E:\file.json:stream",
             ] {
-                assert!(workspace_file_url(path, None).is_err(), "{path}");
+                assert!(workspace_file_url(&crate::local_service::loopback_url(18080), path, None).is_err(), "{path}");
             }
         }
 

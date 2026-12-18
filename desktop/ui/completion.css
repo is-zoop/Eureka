@@ -1,3 +1,5 @@
+@import "./cjk-fonts.css";
+
 :root {
   color-scheme: light;
   --surface: #fff;
@@ -26,7 +28,7 @@ body {
   margin: 0;
   padding: 6px;
   color: var(--text);
-  font: 13px/1.4 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font: 13px/1.4 "Segoe UI", var(--font-cjk), sans-serif;
 }
 
 .card {

@@ -1,5 +1,6 @@
 "use client";
 
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 import {
   useCallback,
   useEffect,
@@ -42,7 +43,7 @@ interface CommitOptions {
 
 function readStoredWidth(storageKey: string): number | null {
   try {
-    const stored = window.localStorage.getItem(storageKey);
+    const stored = browserPreferenceStorage.getItem(storageKey);
     if (stored === null) return null;
     const parsed = Number.parseInt(stored, 10);
     return Number.isFinite(parsed) ? parsed : null;
@@ -53,7 +54,7 @@ function readStoredWidth(storageKey: string): number | null {
 
 function writeStoredWidth(storageKey: string, width: number): void {
   try {
-    window.localStorage.setItem(storageKey, String(width));
+    browserPreferenceStorage.setItem(storageKey, String(width));
   } catch {
     // Resizing remains available when storage is unavailable.
   }
@@ -187,7 +188,7 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
 
   const resetWidth = useCallback(() => {
     const nextDefault = getDefaultWidth?.() ?? defaultWidth;
-    if(followDefaultUntilResized){customWidthRef.current=false;try{window.localStorage.removeItem(storageKey);}catch{/* The default still works without storage. */}commitWidth(nextDefault,{persist:false});}
+    if(followDefaultUntilResized){customWidthRef.current=false;try{browserPreferenceStorage.removeItem(storageKey);}catch{/* The default still works without storage. */}commitWidth(nextDefault,{persist:false});}
     else commitWidth(nextDefault, { forcePersist: true });
   }, [commitWidth, defaultWidth, getDefaultWidth, followDefaultUntilResized, storageKey]);
 

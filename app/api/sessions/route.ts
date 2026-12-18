@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { currentScheduleOwner, readScheduleChatOwner, withScheduleRequest } from "@/features/subagents/server/subagent-schedule-owner";
 import {
   attachSessionProjectInfo,
   listAllSessions,
@@ -17,7 +19,12 @@ export async function GET(req: Request) {
       attachSessionProjectInfo(getRpcSessionInfos()),
     ]);
     const archives = readSessionArchives();
-    const sessions = mergeSessionLists(persistedSessions, runtimeSessions).map((session) => ({
+    let owner: string | undefined;
+    try { owner = withScheduleRequest(req, currentScheduleOwner); } catch { /* Unowned sessions retain their existing access policy. */ }
+    const sessions = mergeSessionLists(persistedSessions, runtimeSessions).filter(session => {
+      const sessionOwner = session.subagent ? readScheduleChatOwner(getAgentDir(), session.id) : null;
+      return !sessionOwner || sessionOwner === owner;
+    }).map((session) => ({
       ...session,
       archivedAt: archives.get(session.id)?.archivedAt,
     }));

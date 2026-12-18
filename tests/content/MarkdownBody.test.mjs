@@ -71,25 +71,47 @@ test("opens non-file markdown links in a safe new tab", () => {
   assert.doesNotMatch(html, /\snode=/);
 });
 
-test("keeps local file markdown links in the app", () => {
+test("keeps local file markdown links in the app with file-type icons", () => {
   const html = renderMarkdown("[file](components/MarkdownBody.tsx)");
 
-  assert.match(html, /<a[^>]* href="components\/MarkdownBody\.tsx"[^>]*>file<\/a>/);
+  assert.match(
+    html,
+    /<a(?=[^>]* href="components\/MarkdownBody\.tsx")(?=[^>]* class="markdown-file-link")[^>]*><span aria-hidden="true" class="markdown-file-link-icon"><span aria-hidden="true" class="material-file-icon"[^>]*><\/span><\/span>\u2060<span class="markdown-file-link-label">file<\/span><\/a>/,
+  );
   assert.doesNotMatch(html, /target=|rel=|\snode=/);
 });
 
 test("opens Windows paths from Markdown links and inline code without exposing file URLs", () => {
   const html = renderMarkdown("[report](<E:/my files/report.json>) and `E:\\my files\\report.json` and [ `./report.json` ](./report.json)");
   assert.match(html, /href="\/api\/files\/E%3A\/my%20files\/report\.json\?type=download"/);
-  assert.match(html, /<button[^>]*><code[^>]*>E:\\my files\\report\.json<\/code><\/button>/);
+  assert.match(
+    html,
+    /<button(?=[^>]* class="markdown-file-link")[^>]*><span aria-hidden="true" class="markdown-file-link-icon"><span aria-hidden="true" class="material-file-icon"[^>]*><\/span><\/span>\u2060<span class="markdown-file-link-label"><code[^>]*>E:\\my files\\report\.json<\/code><\/span><\/button>/,
+  );
   assert.equal((html.match(/<button/g) ?? []).length, 1, "a code label does not create a second trigger inside its link");
   assert.doesNotMatch(html, /href="[a-z]:/i);
 });
 
-test("makes an inline report filename clickable and keeps an API example as code", () => {
-  const html = renderMarkdown("Saved `report.xlsx`. See `GET /api/result.json`.");
-  assert.match(html, /<button[^>]*><code[^>]*>report\.xlsx<\/code><\/button>/);
+test("makes inline filenames clickable with file-type icons and keeps code examples plain", () => {
+  const html = renderMarkdown("Saved `report.xlsx` and `image_builder.py`. See `GET /api/result.json`.");
+  assert.match(
+    html,
+    /<button(?=[^>]* class="markdown-file-link")[^>]*><span aria-hidden="true" class="markdown-file-link-icon"><span aria-hidden="true" class="material-file-icon"[^>]*><\/span><\/span>\u2060<span class="markdown-file-link-label"><code[^>]*>report\.xlsx<\/code><\/span><\/button>/,
+  );
+  assert.match(
+    html,
+    /<button(?=[^>]* class="markdown-file-link")[^>]*><span aria-hidden="true" class="markdown-file-link-icon"><span aria-hidden="true" class="material-file-icon"[^>]*><\/span><\/span>\u2060<span class="markdown-file-link-label"><code[^>]*>image_builder\.py<\/code><\/span><\/button>/,
+  );
   assert.match(html, /<code[^>]*>GET \/api\/result\.json<\/code>\.<\/p>/);
+});
+
+test("does not wrap external links or linked local images with file-link icons", () => {
+  const externalHtml = renderMarkdown("[docs](https://example.com/docs)");
+  assert.doesNotMatch(externalHtml, /markdown-file-link|material-file-icon/);
+
+  const imageLinkHtml = renderMarkdown("[![preview](chart.png)](chart.png)");
+  assert.doesNotMatch(imageLinkHtml, /markdown-file-link|material-file-icon/);
+  assert.match(imageLinkHtml, /<a[^>]*href="chart\.png"[^>]*><img /);
 });
 
 test("remote Markdown formats text without loading images or linking workspace resources", () => {

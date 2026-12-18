@@ -1,3 +1,4 @@
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 export type SidebarPanel = "tasks" | "files";
 
 const STORAGE_KEY = "pi-web:sidebar-panel";
@@ -9,7 +10,7 @@ interface StorageLike {
 
 function browserStorage(): StorageLike | null {
   try {
-    return typeof window === "undefined" ? null : window.localStorage;
+    return typeof window === "undefined" ? null : browserPreferenceStorage;
   } catch {
     return null;
   }

@@ -5,18 +5,12 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve, join } from "node:path";
 import { syncVersions } from "../../scripts/sync-version.mjs";
+import { selectLoopbackPort } from "./loopback-port.mjs";
 
 syncVersions();
 
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const rootDir = resolve(desktopDir, "..");
-// Haze OAuth is registered with the project's loopback callback at port 8080.
-const env = {
-  ...process.env,
-  EUREKA_DEV_URL: "http://127.0.0.1:8080",
-  EUREKA_REMOTE_ACCESS_ADMIN: randomBytes(32).toString("hex"),
-  EUREKA_REMOTE_ACCESS_FILE: join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "com.eureka.desktop.dev", "remote-access.json"),
-};
 const nextBin = join(rootDir, "node_modules", "next", "dist", "bin", "next");
 const tauriBin = join(desktopDir, "node_modules", "@tauri-apps", "cli", "tauri.js");
 
@@ -24,9 +18,22 @@ if (!existsSync(nextBin) || !existsSync(tauriBin)) {
   throw new Error("Install root and desktop dependencies before starting Eureka development.");
 }
 
+const port = await selectLoopbackPort([8080, 18080]);
+const origin = `http://127.0.0.1:${port}`;
+const env = {
+  ...process.env,
+  EUREKA_DEV_URL: origin,
+  EUREKA_DESKTOP_PORT: String(port),
+  EUREKA_DESKTOP_ACCESS_TOKEN: randomBytes(32).toString("hex"),
+  EUREKA_DESKTOP_DEV_STARTUP_ID: randomBytes(16).toString("hex"),
+  EUREKA_REMOTE_ACCESS_ADMIN: randomBytes(32).toString("hex"),
+  EUREKA_REMOTE_ACCESS_FILE: join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "com.eureka.desktop.dev", "remote-access.json"),
+};
+console.log(`Eureka desktop development service: ${origin}`);
+
 // Match the root dev scripts to avoid the observed Turbopack/PostCSS worker
 // communication timeout on Windows.
-const web = spawn(process.execPath, [nextBin, "dev", "--webpack", "-H", "127.0.0.1", "-p", "8080"], {
+const web = spawn(process.execPath, [nextBin, "dev", "--webpack", "-H", "127.0.0.1", "-p", String(port)], {
   cwd: rootDir,
   env,
   stdio: "inherit",

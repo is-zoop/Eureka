@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
 
-const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+const jiti = createJiti(import.meta.url, {
+  tsconfigPaths: true,
+  alias: { "server-only": resolve("node_modules/next/dist/compiled/server-only/empty.js") },
+});
 const { updateMcpRuntime, getMcpRuntime, clearMcpRuntime, installMcpStatusRuntime } = await jiti.import("../../server/mcp/mcp-runtime.ts");
 const { MCP_STATUS_EVENT } = await jiti.import("../../server/mcp/mcp-adapter.ts");
 const { GET } = await jiti.import("../../app/api/mcp/status/route.ts");

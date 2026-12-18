@@ -23,9 +23,10 @@ userInfo: async () => ({subject:"test-user",name:"Test",permissions:[]})});
 await writeFile(path.join(fixtures, "headers.cjs"), "exports.cookies = async () => globalThis.__desktopAuthRouteTestCookies;");
 await writeFile(path.join(fixtures, "runtime.cjs"), "exports.writeRuntimeHazeSession = (session) => ({...session, runtimeId:'test-login'}); exports.clearRuntimeHazeSession = () => {};");
 await mkdir(path.join(fixtures, "lib/auth"), { recursive: true });
-for (const name of ["session", "session-value", "guest", "crypto", "desktop-login-store", "types"]) {
+for (const name of ["session", "session-value", "guest", "crypto", "desktop-login-store", "types", "desktop-access"]) {
   await writeFile(path.join(fixtures, `lib/auth/${name}.ts`), await readFile(`lib/auth/${name}.ts`));
 }
+await writeFile(path.join(fixtures, "lib/desktop-loopback.ts"), await readFile("lib/desktop-loopback.ts"));
 for (const [name, stub] of [["config", "config"], ["provider", "provider"], ["runtime-session", "runtime"]]) {
   await writeFile(path.join(fixtures, `lib/auth/${name}.ts`), await readFile(path.join(fixtures, `${stub}.cjs`)));
 }
@@ -101,4 +102,32 @@ test("web login still issues its normal browser cookie and canonical starts pres
   const destination = new URL(canonical.headers.get("location"));
   assert.equal(destination.origin, "http://127.0.0.1:8080");
   assert.equal(destination.searchParams.get("desktopRequest"), pending.requestId);
+});
+
+test("desktop-only OAuth denies ordinary web sign-in and returns the authorization to the desktop", async (t) => {
+  const ordinary = await oauthStart("http://127.0.0.1:8080/api/marketplace-auth/start");
+  const priorTransaction = readTransaction(ordinary.cookies);
+  assert.ok(priorTransaction);
+  const previous = process.env.EUREKA_DESKTOP_ACCESS_TOKEN;
+  process.env.EUREKA_DESKTOP_ACCESS_TOKEN = "a".repeat(64);
+  t.after(() => {
+    if (previous === undefined) delete process.env.EUREKA_DESKTOP_ACCESS_TOKEN;
+    else process.env.EUREKA_DESKTOP_ACCESS_TOKEN = previous;
+  });
+
+  assert.equal((await oauthStart("http://127.0.0.1:8080/api/marketplace-auth/start")).status, 400);
+  globalThis.__desktopAuthRouteTestCookies = ordinary.cookies;
+  const oldWebCallback = await callback(new NextRequest(`http://127.0.0.1:8080/api/marketplace-auth/callback/haze?code=fake-code&state=${priorTransaction.state}`));
+  assert.equal(oldWebCallback.status, 400);
+  assert.equal(oldWebCallback.cookies.get("eureka_marketplace_session"), undefined);
+
+  const pending = await (await post({ action: "start" })).json();
+  const tx = await browserFlow(pending);
+  const result = await callback(new NextRequest(`http://127.0.0.1:8080/api/marketplace-auth/callback/haze?code=fake-code&state=${tx.state}`));
+  assert.equal(result.status, 200);
+  assert.match(await result.text(), /Authorization complete/);
+  assert.equal(result.cookies.get("eureka_marketplace_session"), undefined);
+  const claimed = await post({ action: "poll", requestId: pending.requestId, claimToken: pending.claimToken });
+  assert.deepEqual(await claimed.json(), { status: "complete", returnTo: "/" });
+  assert.ok(claimed.cookies.get("eureka_marketplace_session"));
 });

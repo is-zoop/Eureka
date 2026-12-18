@@ -1,3 +1,4 @@
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 import { isToolPreset, type ToolPreset } from "./tool-presets";
 
 // Keep the new-session default separate from the former last-used session preset.
@@ -12,7 +13,7 @@ interface StorageLike {
 function getBrowserStorage(): StorageLike | null {
   if (typeof window === "undefined") return null;
   try {
-    return window.localStorage;
+    return browserPreferenceStorage;
   } catch {
     return null;
   }

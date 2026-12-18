@@ -6,8 +6,10 @@ import type { SessionInfo } from "@/lib/types";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import lockfile from "proper-lockfile";
+import { RECORDING_REPLAY_CLIENT_PATTERN } from "@/features/browser-recording/shared/recording-replay-bridge";
 import { readSubagentChat, type SubagentChat } from "../shared/subagent";
 import { ensureSubagentWorkspace } from "./subagent-workspace";
+import { claimScheduleChat, readScheduleChatOwner } from "./subagent-schedule-owner";
 
 async function createSubagentChat(cwd: string, subagent: SubagentChat, bind: (id: string) => void): Promise<SessionInfo> {
   const manager = SessionManager.create(cwd);
@@ -59,6 +61,7 @@ export async function openSubagentChat(
   agentDir: string,
   { id, name }: SubagentChat,
   create: boolean,
+  owner: string | null = null,
 ): Promise<{ session: SessionInfo | null; created: boolean }> {
   const directory = join(agentDir, "eureka-subagent-chats");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -69,8 +72,18 @@ export async function openSubagentChat(
     retries: { retries: 10, minTimeout: 25, maxTimeout: 250 },
   });
   try {
-    const pinnedId = readBinding(bindingPath);
-    const bind = (sessionId: string) => writePrivateFileAtomicSync(bindingPath, JSON.stringify({ version: 1, sessionId }));
+    const accountPath = owner ? join(directory, id + "." + owner + ".json") : undefined;
+    const accountSession = accountPath ? readBinding(accountPath) : null;
+    let pinnedId = accountSession ?? readBinding(bindingPath);
+    const pinnedOwner = pinnedId ? readScheduleChatOwner(agentDir, pinnedId) : null;
+    const belongsToAnotherAccount = Boolean(pinnedOwner && pinnedOwner !== owner);
+    if (belongsToAnotherAccount && !accountPath) return { session: null, created: false };
+    const useAccountBinding = Boolean(accountPath && (accountSession || belongsToAnotherAccount));
+    if (belongsToAnotherAccount) pinnedId = null;
+    const bind = (sessionId: string) => {
+      if (useAccountBinding) claimScheduleChat(agentDir, sessionId, owner!);
+      writePrivateFileAtomicSync(useAccountBinding ? accountPath! : bindingPath, JSON.stringify({ version: 1, sessionId }));
+    };
     const subagent = { id, name };
     if (pinnedId) {
       let pinned = (await listAllSessions()).find(session => session.id === pinnedId);
@@ -80,13 +93,17 @@ export async function openSubagentChat(
         return { session: { ...pinned, subagent, archivedAt: readSessionArchives().get(pinned.id)?.archivedAt }, created: false };
       }
       if (pinned && lstatSync(pinned.path, { throwIfNoEntry: false })) throw new Error("Subagent chat binding does not match the transcript");
-    } else {
+    } else if (!useAccountBinding) {
       const sessions = await listAllSessions({ force: true });
       const archives = readSessionArchives();
       const legacy = sessions
         .filter(session => session.messageCount > 0 && !archives.has(session.id))
         .sort((a, b) => b.modified.localeCompare(a.modified) || b.created.localeCompare(a.created))
-        .find(session => readChatIdentity(session)?.id === id);
+        .find(session => {
+          if (readChatIdentity(session)?.id !== id) return false;
+          const sessionOwner = readScheduleChatOwner(agentDir, session.id);
+          return !sessionOwner || sessionOwner === owner;
+        });
       if (legacy) {
         bind(legacy.id);
         return { session: { ...legacy, subagent }, created: false };
@@ -101,20 +118,43 @@ export async function openSubagentChat(
 
 const CHAT_COMMANDS = new Set([
   "prompt", "steer", "follow_up", "abort", "clear_queue", "get_state", "get_tools", "get_commands", "get_plan_mode",
-  "get_clarification", "get_session_stats", "get_last_assistant_text", "set_session_name", "compact", "abort_compaction", "navigate_tree",
+  "get_clarification", "answer_clarification", "retry_clarification", "cancel_clarification",
+  "get_session_stats", "get_last_assistant_text", "set_session_name", "compact", "abort_compaction", "navigate_tree",
   "extension_ui_response",
 ]);
 
 export function subagentChatCommand(command: Record<string, unknown>): Record<string, unknown> {
-  const { type, message, images, streamingBehavior } = command;
+  const { type, message, images, streamingBehavior, recordingReplayClient, clarificationEnabled } = command;
   if (typeof type !== "string" || !CHAT_COMMANDS.has(type)) throw new Error("子代理对话的模型和能力由子代理配置决定。");
+  const validClient = typeof recordingReplayClient === "string" && RECORDING_REPLAY_CLIENT_PATTERN.test(recordingReplayClient)
+    ? recordingReplayClient
+    : undefined;
   if (type === "prompt" || type === "steer" || type === "follow_up") {
     if (typeof message !== "string") throw new Error("请输入要发送给子代理的消息。");
-    return { type, message, images, streamingBehavior };
+    return {
+      type,
+      message,
+      images,
+      streamingBehavior,
+      ...(typeof clarificationEnabled === "boolean" ? { clarificationEnabled } : {}),
+      ...(validClient ? { recordingReplayClient: validClient } : {}),
+    };
+  }
+  if (type === "answer_clarification") {
+    if (typeof command.groupId !== "string" || !Array.isArray(command.responses)) throw new Error("无效的子代理澄清回答。");
+    return { type, groupId: command.groupId, responses: command.responses, ...(validClient ? { recordingReplayClient: validClient } : {}) };
+  }
+  if (type === "retry_clarification" || type === "cancel_clarification") {
+    if (typeof command.groupId !== "string") throw new Error("无效的子代理澄清操作。");
+    return { type, groupId: command.groupId, ...(validClient ? { recordingReplayClient: validClient } : {}) };
   }
   if (type === "extension_ui_response") {
-    if (typeof command.id !== "string" || typeof command.confirmed !== "boolean") throw new Error("无效的子代理确认响应。");
-    return { type, id: command.id, confirmed: command.confirmed };
+    if (typeof command.id !== "string") throw new Error("无效的子代理确认响应。");
+    if (typeof command.confirmed === "boolean") return { type, id: command.id, confirmed: command.confirmed };
+    if (command.acknowledged === true) return { type, id: command.id, acknowledged: true };
+    if (typeof command.value === "string") return { type, id: command.id, value: command.value };
+    if (command.cancelled === true) return { type, id: command.id, cancelled: true };
+    throw new Error("无效的子代理确认响应。");
   }
   return command;
 }

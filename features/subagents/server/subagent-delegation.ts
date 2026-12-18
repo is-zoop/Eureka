@@ -181,8 +181,8 @@ export function createSubagentDelegation(agentDir: string) {
           ({ session: child } = await createAgentSessionFromServices({
             services, sessionManager: SessionManager.inMemory(cwd),
             model: initial.model, thinkingLevel: initial.thinkingLevel, scopedModels: [...initial.scopedModels],
-            tools: [SUBAGENT_KNOWLEDGE_TOOL, SUBAGENT_SKILL_TOOL, SUBAGENT_MCP_TOOL],
-            customTools: [createSubagentKnowledgeTool(agentDir, bot.id, assertCurrent), ...capabilities.tools.filter(tool => tool.name !== SUBAGENT_SCRIPT_TOOL)],
+            tools: [SUBAGENT_KNOWLEDGE_TOOL, SUBAGENT_SKILL_TOOL, SUBAGENT_MCP_TOOL, SUBAGENT_SCRIPT_TOOL],
+            customTools: [createSubagentKnowledgeTool(agentDir, bot.id, assertCurrent), ...capabilities.tools],
           }));
           await child.bindExtensions({ mode: "rpc" });
           assertCurrent();

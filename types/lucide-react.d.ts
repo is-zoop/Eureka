@@ -31,11 +31,14 @@ declare module "lucide-react" {
   export const ChevronDownIcon: LucideIcon;
   export const ChevronRightIcon: LucideIcon;
   export const BotIcon: LucideIcon;
+  export const CatIcon: LucideIcon;
   export const ChartLineIcon: LucideIcon;
   export const ClockIcon: LucideIcon;
   export const CalendarIcon: LucideIcon;
   export const CpuIcon: LucideIcon;
   export const EyeIcon: LucideIcon;
+  export const EyeOffIcon: LucideIcon;
+  export const LockIcon: LucideIcon;
   export const FolderIcon: LucideIcon;
   export const FolderOpenIcon: LucideIcon;
   export const FolderGit2Icon: LucideIcon;

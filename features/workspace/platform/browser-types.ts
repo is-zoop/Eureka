@@ -1,8 +1,9 @@
 export const WORKSPACE_BROWSER_SESSION_ID = "workspace:manual";
 
 export interface BrowserTab { id: string; title: string; url: string; loading: boolean; zoomPercent?: number }
+export interface BrowserDownload { id: string; filename: string }
 export type BrowserPresentation = "window" | "embedded";
-export interface BrowserState { presentation?: BrowserPresentation; sessionId: string; tabs: BrowserTab[]; activeTabId: string | null; error?: string; openRevision?: number }
+export interface BrowserState { presentation?: BrowserPresentation; sessionId: string; tabs: BrowserTab[]; activeTabId: string | null; download?: BrowserDownload; error?: string; openRevision?: number }
 export type BrowserEvent = { type: "state"; state: BrowserState } | { type: "frame"; tabId: string; data: string; width: number; height: number };
 export type BrowserAction =
   | { action: "open"; url?: string }

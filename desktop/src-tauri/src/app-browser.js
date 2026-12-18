@@ -69,6 +69,7 @@
     }
     if (!inScope) throw new Error('当前页面超出网站或路径授权范围');
     if (request.expected && identity() !== request.expected.account) throw new Error('当前账号已变化，已停止操作，请重新连接');
+    if(request.method==='visual') return { ready: true };
     if(request.method==='observe') {
       const safe=value=>clean(value).replace(/https?:\/\/[^\s<>"']+/g,raw=>{try{const u=new URL(raw);return u.origin+u.pathname;}catch{return '[URL]';}}),safeText=el=>safe(el.innerText);
       const locator=el=>el.id&&el.id.length<120?{css:'#'+CSS.escape(el.id)}:el.getAttribute('data-testid')&&el.getAttribute('data-testid').length<150?{testId:el.getAttribute('data-testid')}:['button','link','textbox','combobox','checkbox','radio'].includes(role(el))&&label(el)&&label(el).length<=300&&!/https?:\/\//.test(label(el))?{role:role(el),name:label(el)}:{css:el.tagName.toLowerCase()+[...el.classList].filter(c=>c.length<80).slice(0,3).map(c=>'.'+CSS.escape(c)).join('')};

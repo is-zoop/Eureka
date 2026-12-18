@@ -32,9 +32,16 @@ const AWAKE = svgToIcon(
   "</svg>",
 );
 
-export function NavigationSubagentsIcon({ selected, className }: { selected: boolean; className?: string }) {
+export function NavigationSubagentsIcon({ selected, replayOnMount, className }: {
+  selected: boolean;
+  replayOnMount: boolean;
+  className?: string;
+}) {
   const [prevSelected, setPrevSelected] = useState(selected);
-  const [phase, setPhase] = useState<PartnerPhase>(selected ? "awake" : "sleeping");
+  const [phase, setPhase] = useState<PartnerPhase>(() => {
+    if (!selected) return "sleeping";
+    return replayOnMount ? "waking" : "awake";
+  });
 
   if (prevSelected !== selected) {
     setPrevSelected(selected);

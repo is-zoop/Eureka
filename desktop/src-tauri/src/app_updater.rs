@@ -81,12 +81,7 @@ impl UpdaterState {
 }
 
 fn caller(webview: &tauri::Webview) -> Result<tauri::AppHandle, String> {
-    let url = webview.url().map_err(|e| e.to_string())?;
-    if webview.label() != crate::CONTENT_LABEL
-        || url.scheme() != "http"
-        || url.host_str() != Some("127.0.0.1")
-        || url.port() != Some(8080)
-    {
+    if !crate::local_service::trusted_view(webview) {
         return Err("Updates require the bundled Eureka content view.".into());
     }
     Ok(webview.app_handle().clone())
@@ -388,6 +383,8 @@ pub async fn desktop_update_download(
 }
 
 async fn drain(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
+    let url = crate::local_service::origin(app).ok_or("Eureka local service is unavailable.")?
+        .join("api/desktop-update").map_err(|error| error.to_string())?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -395,7 +392,7 @@ async fn drain(app: &tauri::AppHandle, action: &str) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let response = client
-        .post("http://127.0.0.1:8080/api/desktop-update")
+        .post(url)
         .header("x-eureka-update-token", &app.state::<UpdaterState>().token)
         .json(&serde_json::json!({ "action": action }))
         .send()

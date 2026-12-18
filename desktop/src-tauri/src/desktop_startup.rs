@@ -1,18 +1,26 @@
 use std::{
     fs::{self, OpenOptions},
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, Url, Webview, Window};
 
-const BUNDLED_ORIGIN: &str = "http://127.0.0.1:8080/";
 const DEV_READY_ASSET: &str = "icons/icon-192.png";
 const POLL: Duration = Duration::from_millis(200);
 const PAGE_ATTEMPTS: usize = 2;
+
+pub fn rotate_log(path: &Path) {
+    if fs::metadata(path).is_ok_and(|file| file.len() >= 256 * 1024) {
+        let previous = path.with_extension("previous.log");
+        let _ = fs::remove_file(&previous);
+        let _ = fs::rename(path, previous);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -86,11 +94,7 @@ impl StartupState {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        if fs::metadata(path).is_ok_and(|file| file.len() >= 256 * 1024) {
-            let previous = path.with_extension("previous.log");
-            let _ = fs::remove_file(&previous);
-            let _ = fs::rename(path, previous);
-        }
+        rotate_log(path);
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -292,8 +296,14 @@ fn open_application(
 ) -> Result<(), &'static str> {
     let app = view.app_handle();
     let state = app.state::<StartupState>();
-    let timeout = Duration::from_secs(if bundled_id.is_none() { 25 } else { 12 });
-    for attempt in 1..=PAGE_ATTEMPTS {
+    // A cold Next dev route can spend more than one production page attempt compiling.
+    let (timeout, attempts) = if bundled_id.is_none() {
+        (Duration::from_secs(120), 1)
+    } else {
+        (Duration::from_secs(12), PAGE_ATTEMPTS)
+    };
+    for attempt in 1..=attempts {
+        let started = Instant::now();
         {
             let mut run = state.current.lock().unwrap();
             run.origin = Some(origin.clone());
@@ -304,7 +314,10 @@ fn open_application(
         if let Err(error) = view.navigate(origin.clone()) {
             record(
                 app,
-                &format!("navigation_dispatch_failed attempt={attempt} error={error}"),
+                &format!(
+                    "navigation_dispatch_failed attempt={attempt} duration_ms={} error={error}",
+                    started.elapsed().as_millis()
+                ),
             );
             continue;
         }
@@ -330,7 +343,13 @@ fn open_application(
                         Ok(Some(page)) => {
                             let run = state.current.lock().unwrap();
                             if run.navigation_loaded && run.navigation_id == Some(*id) {
-                                state.write(&run, &format!("page_ready page={page} navigation_id={id} attempt={attempt}"));
+                                state.write(
+                                    &run,
+                                    &format!(
+                                        "page_ready page={page} navigation_id={id} attempt={attempt} duration_ms={}",
+                                        started.elapsed().as_millis()
+                                    ),
+                                );
                                 return Ok(());
                             }
                             probe = None;
@@ -342,7 +361,10 @@ fn open_application(
             }
             thread::sleep(POLL);
         }
-        record(app, &format!("page_not_ready attempt={attempt}"));
+        record(
+            app,
+            &format!("page_not_ready attempt={attempt} duration_ms={}", started.elapsed().as_millis()),
+        );
     }
     Err("page")
 }
@@ -372,7 +394,7 @@ fn check_sidecar(app: &AppHandle, bundled_id: Option<&str>) -> Result<(), &'stat
         return Ok(());
     };
     match crate::running_sidecar(app) {
-        Ok(Some((_, id))) if id == expected => return Ok(()),
+        Ok(Some((_, id, _))) if id == expected => return Ok(()),
         Err(status) => record(app, &format!("sidecar_exited status={status}")),
         _ => record(app, "sidecar_missing"),
     }
@@ -383,6 +405,7 @@ fn wait_for_service(
     app: &AppHandle,
     base: &Url,
     bundled_id: Option<&str>,
+    dev_startup_id: Option<&str>,
 ) -> Result<(), &'static str> {
     let url = base
         .join(if bundled_id.is_some() {
@@ -391,17 +414,31 @@ fn wait_for_service(
             DEV_READY_ASSET
         })
         .unwrap();
-    let client = client().map_err(|_| "service")?;
-    let deadline = Instant::now() + Duration::from_secs(if bundled_id.is_some() { 30 } else { 60 });
+    let started = Instant::now();
+    let timeout = Duration::from_secs(if bundled_id.is_some() { 30 } else { 60 });
+    record(
+        app,
+        &format!("http_probe_started timeout_ms={}", timeout.as_millis()),
+    );
+    let client = client().map_err(|_| {
+        record(app, "http_probe_client_failed");
+        "service"
+    })?;
+    let deadline = started + timeout;
+    // Send only a digest to the unverified listener. It cannot echo the startup ID.
+    let startup_proof = bundled_id.map(|id| format!("{:x}", Sha256::digest(id.as_bytes())));
     let mut last_status = None;
+    let mut last_error = None;
+    let mut attempts = 0;
     while Instant::now() < deadline && app.get_webview(crate::CONTENT_LABEL).is_some() {
         check_sidecar(app, bundled_id)?;
+        attempts += 1;
         let remaining = deadline.saturating_duration_since(Instant::now());
         // Reqwest creates its request timeout when send is called. Create the
         // request inside Tokio, including when startup runs on a plain thread.
         let response = tauri::async_runtime::block_on(async {
-            let request = if bundled_id.is_some() {
-                client.get(url.clone())
+            let request = if let Some(proof) = startup_proof.as_deref() {
+                client.get(url.clone()).header("x-eureka-desktop-startup-proof", proof)
             } else {
                 // A static asset is served without compiling the login page.
                 client.head(url.clone())
@@ -428,11 +465,18 @@ fn wait_for_service(
                             .headers()
                             .get(reqwest::header::CONTENT_TYPE)
                             .is_some_and(|content_type| content_type == "image/png")
+                        && dev_startup_id.is_none_or(|id| response
+                            .headers()
+                            .get("x-eureka-dev-startup-id")
+                            .and_then(|value| value.to_str().ok()) == Some(id))
                 }
             };
             if ready {
                 check_sidecar(app, bundled_id)?;
-                record(app, "http_ready");
+                record(
+                    app,
+                    &format!("http_ready attempts={attempts} duration_ms={}", started.elapsed().as_millis()),
+                );
                 return Ok(());
             }
             let identity_mismatch =
@@ -441,16 +485,43 @@ fn wait_for_service(
                 record(
                     app,
                     &format!(
-                        "http_probe_not_ready status={} identity_mismatch={identity_mismatch}",
-                        status.as_u16()
+                        "http_probe_not_ready status={} identity_mismatch={identity_mismatch} attempt={attempts} duration_ms={}",
+                        status.as_u16(),
+                        started.elapsed().as_millis()
                     ),
                 );
                 last_status = Some(status);
             }
+        } else if let Err(error) = response {
+            let kind = if error.is_timeout() {
+                "request_timeout"
+            } else if error.is_connect() {
+                "connect_failed"
+            } else {
+                "request_failed"
+            };
+            if last_error != Some(kind) {
+                record(
+                    app,
+                    &format!(
+                        "http_probe_error kind={kind} attempt={attempts} duration_ms={}",
+                        started.elapsed().as_millis()
+                    ),
+                );
+                last_error = Some(kind);
+            }
         }
         thread::sleep(POLL);
     }
-    record(app, "http_ready_timeout");
+    let event = if Instant::now() >= deadline {
+        "http_ready_timeout"
+    } else {
+        "http_probe_cancelled"
+    };
+    record(
+        app,
+        &format!("{event} attempts={attempts} duration_ms={}", started.elapsed().as_millis()),
+    );
     Err("service")
 }
 
@@ -465,6 +536,8 @@ fn local_page(app: &AppHandle, name: &str) -> Result<Url, String> {
 
 fn start_application(app: &AppHandle, view: &Webview, launch_id: &str) -> Result<(), &'static str> {
     let dev_url = std::env::var_os("EUREKA_DEV_URL");
+    let mut dev_startup_id = None;
+    let access_token;
     let (base, sidecar_id) = if let Some(dev_url) = dev_url {
         record(app, "mode=developer");
         let url = Url::parse(&dev_url.to_string_lossy()).map_err(|_| "service")?;
@@ -479,30 +552,73 @@ fn start_application(app: &AppHandle, view: &Webview, launch_id: &str) -> Result
             record(app, "invalid_development_url");
             return Err("service");
         }
+        access_token = match std::env::var("EUREKA_DESKTOP_ACCESS_TOKEN") {
+            Ok(token) if crate::local_service::valid_access_token(&token) => {
+                dev_startup_id = Some(std::env::var("EUREKA_DESKTOP_DEV_STARTUP_ID").map_err(|_| "service")?);
+                Some(token)
+            }
+            Err(std::env::VarError::NotPresent) => None, // Preview attached to the standalone web server.
+            _ => return Err("service"),
+        };
         (url, None)
     } else {
         record(app, "mode=bundled");
-        let id = match crate::running_sidecar(app) {
-            Ok(Some((pid, id))) => {
-                record(app, &format!("sidecar_reused node_pid={pid}"));
-                id
+        access_token = Some(crate::local_service::access_token(app));
+        let (id, port) = match crate::running_sidecar(app) {
+            Ok(Some((pid, id, port))) => {
+                record(app, &format!("sidecar_reused node_pid={pid} sidecar_startup={id}"));
+                (id, port)
             }
             _ => {
                 crate::stop_sidecar(app);
-                let pid = crate::spawn_bundled_sidecar(app, launch_id).map_err(|error| {
-                    record(app, &format!("sidecar_spawn_failed error={error}"));
+                let port = match crate::local_service::origin(app).and_then(|url| url.port_or_known_default()) {
+                    Some(port) => port,
+                    None => crate::local_service::select_port(crate::local_service::DEFAULT_PORT).map_err(|error| {
+                        record(app, &format!("sidecar_port_unavailable error={error}"));
+                        "service"
+                    })?,
+                };
+                let started = Instant::now();
+                record(app, &format!("sidecar_spawn_started port={port}"));
+                let pid = crate::spawn_bundled_sidecar(app, launch_id, port).map_err(|error| {
+                    record(
+                        app,
+                        &format!("sidecar_spawn_failed duration_ms={} error={error}", started.elapsed().as_millis()),
+                    );
                     "service"
                 })?;
-                record(app, &format!("sidecar_spawned node_pid={pid}"));
-                launch_id.to_owned()
+                record(
+                    app,
+                    &format!("sidecar_spawned node_pid={pid} duration_ms={}", started.elapsed().as_millis()),
+                );
+                (launch_id.to_owned(), port)
             }
         };
-        (Url::parse(BUNDLED_ORIGIN).unwrap(), Some(id))
+        (crate::local_service::loopback_url(port), Some(id))
     };
-    let result = wait_for_service(app, &base, sidecar_id.as_deref())
+    let result = wait_for_service(app, &base, sidecar_id.as_deref(), dev_startup_id.as_deref())
+        .and_then(|()| {
+            if let Some(token) = access_token.as_deref() {
+                crate::local_service::authorize_window(view, token).map_err(|_| {
+                    record(app, "desktop_window_authorization_failed");
+                    "service"
+                })?;
+            }
+            Ok(())
+        })
+        .and_then(|()| crate::local_service::ready(app, &base).map_err(|error| {
+            record(app, &format!("service_capability_failed error={error}"));
+            "service"
+        }))
         .and_then(|()| open_application(view, &base, sidecar_id.as_deref()));
-    if result == Err("service") && sidecar_id.is_some() {
-        crate::stop_sidecar(app);
+    if let Some(id) = sidecar_id {
+        if result == Err("service") {
+            crate::stop_sidecar(app);
+        } else if crate::release_sidecar_schedulers(app, &id) {
+            // A healthy service can run schedules after the page attempts finish,
+            // including when only the WebView needs retrying.
+            record(app, "scheduler_gate_released");
+        }
     }
     result
 }

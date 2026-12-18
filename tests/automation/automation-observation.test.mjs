@@ -29,3 +29,12 @@ test("model text contains structure and limits, never duplicates screenshot byte
   assert.ok(text.includes('"screenshotIncluded": true'));
   assert.ok(!text.includes("/9j/AA=="));
 });
+test("observation keeps only allowlisted challenge metadata", () => {
+  const page = parsePageObservation({ ...sample(), challenge: { present: true, kind: "slider", signals: "private" } });
+  assert.deepEqual(page.challenge, { present: true, kind: "slider" });
+  assert.equal(JSON.stringify(page).includes("signals"), false);
+  assert.equal("challenge" in parsePageObservation(sample()), false);
+  assert.deepEqual(parsePageObservation({ ...sample(), challenge: { present: false, kind: null } }).challenge, { present: false, kind: null });
+  assert.throws(() => parsePageObservation({ ...sample(), challenge: { present: true, kind: "sms" } }));
+  assert.throws(() => parsePageObservation({ ...sample(), challenge: { present: "yes", kind: "slider" } }));
+});

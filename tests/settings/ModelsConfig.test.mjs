@@ -5,11 +5,12 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const {
-  getProvidersForSave,
   hasModelCostDraftValue,
   isLegacyCustomProviderDraft,
   modelCostToDraft,
+  needsCustomProviderBaseUrl,
   parseCompleteModelCost,
+  replaceProvider,
   serializeHeaderRows,
   setCompatBool,
   updateHeaderRow,
@@ -35,29 +36,20 @@ test("model settings messages are available in both languages", async () => {
 });
 
 test("new provider drafts stay out of saves until a Base URL is present", () => {
-  const saved = { builtin: { apiKey: "existing-credential", modelOverrides: { fixture: { name: "Fixture" } } } };
-  const draft = { api: "openai-completions" };
-  const addedProviders = new Set(["new-provider", "custom"]);
-
-  assert.deepEqual(getProvidersForSave({ ...saved, "new-provider": draft }, addedProviders, saved), saved);
-
-  const updated = { builtin: { ...saved.builtin, apiKey: "updated-credential" } };
-  const withModel = { ...draft, baseUrl: "  ", models: [{ id: "fixture" }] };
-  const ready = { ...withModel, baseUrl: "https://example.test/v1" };
-  assert.deepEqual(getProvidersForSave({ ...updated, custom: withModel }, addedProviders, saved), updated);
-  assert.deepEqual(getProvidersForSave({ ...updated, custom: ready }, addedProviders, saved), {
-    ...updated,
-    custom: ready,
-  });
+  assert.equal(needsCustomProviderBaseUrl({ api: "openai-completions" }, true), true);
+  assert.equal(needsCustomProviderBaseUrl({ baseUrl: "  " }, true), true);
+  assert.equal(needsCustomProviderBaseUrl({ baseUrl: "https://example.test/v1" }, true), false);
+  assert.equal(needsCustomProviderBaseUrl({}, false), false, "pre-existing overrides may omit a Base URL");
 });
 
-test("a new provider keeps its saved configuration while its Base URL is cleared", () => {
-  const ready = { api: "openai-completions", baseUrl: "https://example.test/v1", models: [{ id: "fixture" }] };
-  const addedProviders = new Set(["custom"]);
-  const saved = { custom: ready };
-
-  assert.deepEqual(getProvidersForSave({ custom: { ...ready, baseUrl: undefined } }, addedProviders, saved), saved);
-  assert.deepEqual(getProvidersForSave({}, addedProviders, saved), {});
+test("saving a provider rename keeps its model configuration and rejects duplicate names", () => {
+  const original = { api: "openai-completions", baseUrl: "https://example.test/v1", models: [{ id: "fixture" }] };
+  const other = { apiKey: "unchanged" };
+  const saved = { custom: original, other };
+  const edited = { ...original, apiKey: "new-key" };
+  assert.deepEqual(replaceProvider(saved, "custom", "renamed", edited), { renamed: edited, other });
+  assert.deepEqual(saved, { custom: original, other });
+  assert.throws(() => replaceProvider(saved, "custom", "other", edited), /already exists/);
 });
 
 test("only empty placeholders from the old provider form are recovered as drafts", () => {
@@ -74,10 +66,18 @@ test("only empty placeholders from the old provider form are recovered as drafts
 
   assert.deepEqual([...drafts], ["new-provider"]);
   assert.equal(isLegacyCustomProviderDraft("new-provider-3", emptyPlaceholder), true);
-  assert.deepEqual(getProvidersForSave(saved, drafts, saved), {
-    "new-provider-2": configuredProvider,
-    "renamed-provider": emptyPlaceholder,
-  });
+  assert.equal(needsCustomProviderBaseUrl(saved["new-provider"], drafts.has("new-provider")), true);
+});
+
+test("the provider form stages input changes and saves from the action to the right of Delete", () => {
+  const providerDetail = source.slice(source.indexOf("function ProviderDetail"), source.indexOf("// ── ThinkingLevelMap editor"));
+  assert.match(providerDetail, /<Button[^>]+onClick=\{onDelete\}[^>]*>[^<]*<\/Button>\s*\{saveAction\}/);
+  assert.doesNotMatch(providerDetail, /onRename|i18n\.rename/);
+  const settings = source.slice(source.indexOf("export function ModelsConfig"));
+  assert.match(settings, /onNameChange=\{\(n\) => setProviderNames/);
+  assert.match(settings, /onAutoDiscoveryChange=\{\(enabled\) => setDiscoveryDrafts/);
+  assert.match(settings, /onClick=\{\(\) => saveProvider\(name\)\}/);
+  assert.doesNotMatch(settings, /setTimeout\([^\n]*handleSave/);
 });
 
 test("custom model config exposes provider-level request headers", () => {
@@ -228,4 +228,24 @@ test("thinking level overrides keep explicit default, disabled, and custom contr
   assert.match(editor, /state === "omit"/);
   assert.match(editor, /state === "null"/);
   assert.match(editor, /state === "string"/);
+});
+
+test("custom provider and model helper hints render in field question-mark tooltips", () => {
+  const field = source.slice(source.indexOf("function Field("), source.indexOf("const inputStyle ="));
+  assert.match(field, /<LabelTooltip content=\{help\}/);
+  assert.match(field, /<CircleHelpIcon/);
+
+  const providerDetail = source.slice(source.indexOf("function ProviderDetail"), source.indexOf("// ── ThinkingLevelMap editor"));
+  assert.doesNotMatch(providerDetail, /models\.providerDraftNeedsBaseUrl/);
+  assert.match(providerDetail, /help=\{t\("models\.customApiKeyHelp"/);
+  assert.match(providerDetail, /help=\{t\("models\.providerHeadersHelp"/);
+  assert.match(providerDetail, /help=\{t\("models\.autoSyncHelp"\)\}/);
+
+  const modelDetail = source.slice(source.indexOf("function ModelDetail"), source.indexOf("// ── OAuth detail"));
+  assert.match(modelDetail, /help=\{t\("models\.headersHelp"\)\}/);
+});
+
+test("protocol and API override selectors use the themed UI Select component", () => {
+  assert.match(source, /from "@\/components\/ui\/select"/);
+  assert.doesNotMatch(source, /<select\b/);
 });

@@ -1,6 +1,6 @@
-//! A real child WebView: the OS renders and delivers input directly. No frames,
-//! input events travel through Eureka's Node server. Explicit observation uses
-//! a fixed read-only collector, and only sends its preview to a model on request.
+//! Native child WebView. Model observations and scoped input are explicit requests.
+#[path = "browser_visual.rs"]
+mod browser_visual;
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex}, time::{Duration, Instant}};
 use tauri::{webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder}, LogicalPosition, LogicalSize, Manager, Rect, WebviewUrl};
@@ -101,10 +101,7 @@ fn display_url(url: &tauri::Url) -> String {
     url.to_string()
 }
 pub(crate) fn trusted_caller(view: &tauri::Webview) -> bool {
-    view.url().is_ok_and(|url| caller_allowed(view.label(), &url))
-}
-fn caller_allowed(label: &str, url: &tauri::Url) -> bool {
-    label == crate::CONTENT_LABEL && url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(8080)
+    crate::local_service::trusted_view(view)
 }
 fn rect(bounds: &Bounds, width: f64, height: f64) -> Result<Rect, String> {
     let b = bounds;
@@ -129,6 +126,18 @@ fn update(app: &tauri::AppHandle, label: &str, change: impl FnOnce(&mut Snapshot
     drop(guard);
     let mut pages = state.parked.lock().unwrap();
     if let Some(session) = pages.iter_mut().find(|s| s.label == label) { session.revision += 1; change(&mut session.snapshot); }
+}
+pub(crate) fn manual_download_allowed(app: &tauri::AppHandle, label: &str) -> bool {
+    app.state::<BrowserState>().session.lock().unwrap().as_ref().is_some_and(|s| {
+        s.label == label && !s.id.is_empty() && s.snapshot.active && !s.snapshot.controlled
+            && !s.ui_blocked && s.touched.elapsed() < Duration::from_secs(30)
+    })
+}
+pub(crate) fn download_started(app: &tauri::AppHandle, label: &str, url: String) {
+    update(app, label, |s| { s.url = url; s.loading = false; s.notice = None; });
+}
+pub(crate) fn download_notice(app: &tauri::AppHandle, label: &str, message: &str) {
+    update(app, label, |s| s.notice = Some(message.into()));
 }
 fn dispose(app: &tauri::AppHandle, session: Session) {
     if let Some(view) = app.get_webview(&session.label) {
@@ -187,6 +196,23 @@ fn park(app: &tauri::AppHandle, mut session: Session) {
 pub fn release_current(app: &tauri::AppHandle) {
     let old = app.state::<BrowserState>().session.lock().unwrap().take();
     if let Some(session) = old { recording::interrupt(app, &session.label); park(app, session); }
+}
+
+pub fn release_content_pages(app: &tauri::AppHandle) {
+    release_current(app);
+    // The content document owns the manual tab list. Close its old pages on
+    // reload through the usual path so the profile keeps its session cookies.
+    let pages = app.state::<BrowserState>().parked.lock().unwrap().iter()
+        .filter(|session| session.id.starts_with("automation:workspace:"))
+        .map(|session| (session.owner.clone(), session.id.clone()))
+        .collect::<Vec<_>>();
+    if pages.is_empty() { return; }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<BrowserState>();
+        let _operation = state.operation.lock().await;
+        for (owner, id) in pages { close_page(&app, &owner, &id); }
+    });
 }
 fn close_current(app: &tauri::AppHandle) {
     let old = app.state::<BrowserState>().session.lock().unwrap().take();
@@ -385,7 +411,7 @@ pub async fn desktop_automation_browser(
             });
             let nav_app = app.clone(); let nav_label = label.clone();
             let popup_app = app.clone(); let popup_label = label.clone();
-            let first_page = if deferred { tauri::Url::parse("about:blank").expect("static URL") } else { target };
+            let first_page = tauri::Url::parse("about:blank").expect("static URL");
             let builder = WebviewBuilder::new(&label, WebviewUrl::External(first_page))
                 .data_directory(profile).incognito(account_id.is_none()).focused(false)
                 // Use browser defaults for site networking and verification.
@@ -404,7 +430,6 @@ pub async fn desktop_automation_browser(
                     if payload.event() == PageLoadEvent::Finished { recording::document_ready(&view, payload.url()); }
                 })
                 .on_document_title_changed(|view, title| update(view.app_handle(), view.label(), |s| s.title = title.chars().take(200).collect()))
-                .on_download(|view, _| { update(view.app_handle(), view.label(), |s| s.notice = Some("本阶段尚未开放网页文件下载".into())); false })
                 .on_new_window(move |url, _| {
                     // First iteration keeps HTTP links in the same native view.
                     // No standalone Chrome and no privilege-bearing app WebView.
@@ -422,8 +447,15 @@ pub async fn desktop_automation_browser(
                     } else { update(&popup_app, &popup_label, |s| s.notice = Some("该弹出页面暂不支持，请使用当前页完成操作".into())); }
                     NewWindowResponse::Deny
                 });
-            if window.add_child(builder, area.position, area.size).is_err() {
-                close_current(&app); return Err("原生网站视图创建失败，请检查 WebView2 运行时".into());
+            let view = match window.add_child(builder, area.position, area.size) {
+                Ok(view) => view,
+                Err(_) => { close_current(&app); return Err("原生网站视图创建失败，请检查 WebView2 运行时".into()); }
+            };
+            if let Err(error) = crate::browser_download::install_website(&view).await {
+                close_current(&app); return Err(error);
+            }
+            if !deferred && view.navigate(target).is_err() {
+                close_current(&app); return Err("无法打开网站地址".into());
             }
             }
             let enabled = account_id.as_deref().map(|id| accounts::active(&app, &owner, id).map(|(_, a)| a.password_autosave)).transpose()?.unwrap_or(false);
@@ -458,7 +490,14 @@ pub async fn desktop_automation_browser(
             view.show()
         }
         "zoom" => { sync_browser_zoom(&view, Some(zoom_percent.ok_or("缺少缩放比例")?)).await?; Ok(()) }
-        "hide" => { recording::interrupt(&app, &label); view.hide() }
+        "hide" => {
+            if let Some(session) = state.session.lock().unwrap().as_mut().filter(|s| s.label == label && !s.ui_blocked) {
+                session.ui_blocked = true;
+                session.revision += 1;
+            }
+            recording::interrupt(&app, &label);
+            view.hide()
+        }
         "navigate" => {
             let target = destination(&url.ok_or("缺少网站地址")?)?;
             recording::manual_navigation(&view, &target);
@@ -525,14 +564,14 @@ async fn evaluate_page(view: &tauri::Webview, script: String) -> Result<serde_js
     Ok(value)
 }
 
-fn consume_application_ticket(ticket: &str, payload: &str) -> Result<(), String> { application_ticket(ticket,payload,false) }
-fn application_ticket(ticket: &str, payload: &str, check_only:bool) -> Result<(), String> {
-    use std::{io::{ErrorKind, Write}, net::{SocketAddr, TcpStream}};
+fn consume_application_ticket(port: u16, ticket: &str, payload: &str) -> Result<(), String> { application_ticket(port,ticket,payload,false) }
+fn application_ticket(port: u16, ticket: &str, payload: &str, check_only:bool) -> Result<(), String> {
+    use std::{io::{ErrorKind, Write}, net::{Ipv4Addr, SocketAddr, TcpStream}};
     if ticket.len() != 64 || !ticket.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("网页派发凭证无效".into()); }
-    let address: SocketAddr = "127.0.0.1:8080".parse().map_err(|_| "本机地址无效")?;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|_| "本机网页授权服务未连接")?;
     stream.set_write_timeout(Some(Duration::from_secs(3))).map_err(|_| "网页授权写入失败")?;
-    let header = format!("POST /api/automation/browser-ticket HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Type: application/json\r\nX-Eureka-Browser-Ticket: {ticket}\r\nX-Eureka-Browser-Ticket-Check: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", if check_only {1}else{0}, payload.len());
+    let header = format!("POST /api/automation/browser-ticket HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nX-Eureka-Browser-Ticket: {ticket}\r\nX-Eureka-Browser-Ticket-Check: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", if check_only {1}else{0}, payload.len());
     stream.write_all(header.as_bytes()).and_then(|_| stream.write_all(payload.as_bytes())).map_err(|_| "网页授权发送失败")?;
     // A development route may compile on its first call after startup.
     let timeout = if !check_only && std::env::var_os("EUREKA_DEV_URL").is_some() { 20 } else { 6 };
@@ -560,7 +599,7 @@ pub async fn desktop_automation_app(webview: tauri::Webview, owner: String, sess
     if !trusted_caller(&webview) || !session_id.starts_with("automation:app:") || payload.len() > 100000 { return Err("应用网页请求无效".into()); }
     let request: serde_json::Value = serde_json::from_str(&payload).map_err(|_| "应用网页请求格式无效")?;
     let method = request.get("method").and_then(|v| v.as_str()).unwrap_or("");
-    if !matches!(method, "probe" | "observe" | "read" | "locate" | "extract" | "operation" | "navigate" | "request") { return Err("应用网页方法不支持".into()); }
+    if !matches!(method, "probe" | "observe" | "visual" | "read" | "locate" | "extract" | "operation" | "navigate" | "request") { return Err("应用网页方法不支持".into()); }
     let app = webview.app_handle().clone(); let state = app.state::<BrowserState>();
     let mut operation_guard = Some(state.operation.lock().await);
     validate_account_session(&app, method != "probe")?;
@@ -580,13 +619,21 @@ pub async fn desktop_automation_app(webview: tauri::Webview, owner: String, sess
     let before = evaluate_page(&view, script("preflight", "", &serde_json::Value::Null)).await?;
     if let Some(error) = before.get("error").and_then(|v| v.as_str()) { return Err(error.into()); }
     let gate_ticket = ticket.clone(); let gate_payload = payload.clone();
-    tauri::async_runtime::spawn_blocking(move || consume_application_ticket(&gate_ticket, &gate_payload)).await.map_err(|_| "网页授权核对失败")??;
+    let port = crate::local_service::port(&app)?;
+    tauri::async_runtime::spawn_blocking(move || consume_application_ticket(port, &gate_ticket, &gate_payload)).await.map_err(|_| "网页授权核对失败")??;
     {
         let guard = state.session.lock().unwrap(); let s = guard.as_ref().filter(|s| s.owner == owner && s.id == session_id && s.control_sequence == sequence).ok_or("网页控制已变化")?;
         if method != "probe" && s.control_token.as_deref() != Some(token.as_str()) { return Err("网页控制已暂停，结果未重复派发".into()); }
     }
     if method == "request" && (request.pointer("/args/stream").is_some() || request.pointer("/args/input/multipart").is_some() || request.pointer("/site/operations").and_then(|v|v.as_array()).is_some_and(|ops|ops.iter().any(|op|op.pointer("/request/auth").is_some()))) { drop(operation_guard.take()); }
-    let mut result = if method == "request" {
+    let mut result = if method == "visual" {
+        browser_visual::run(&app,&owner,&session_id,&request["args"],|| {
+            if !state.session.lock().unwrap().as_ref().is_some_and(|s| s.control_sequence == sequence && s.control_token.as_deref() == Some(token.as_str())) {
+                return Err("自动化网页控制已暂停".into());
+            }
+            Ok(())
+        }).await?
+    } else if method == "request" {
         let operation_id = request.pointer("/args/operationId").and_then(|v| v.as_str()).ok_or("API 操作引用缺失")?;
         let operation = request.pointer("/site/operations").and_then(|v| v.as_array()).and_then(|ops| ops.iter().find(|o| o.get("id").and_then(|v| v.as_str()) == Some(operation_id))).ok_or("API 操作未声明")?;
         let declaration = operation.get("request").cloned().ok_or("API 请求声明缺失")?;
@@ -599,7 +646,7 @@ pub async fn desktop_automation_app(webview: tauri::Webview, owner: String, sess
         let extended=declaration.get("auth").is_some()||input.get("multipart").is_some();
         let checked_at=std::sync::Mutex::new(Instant::now());
         crate::automation_session_request::execute_with_stream(&view, declaration, input, &origin, sink, Some((&app,&owner,app_id,request.pointer("/args/expectedCredentialRevision").and_then(|v|v.as_str()))), || {
-            if extended && checked_at.lock().unwrap().elapsed()>Duration::from_secs(1) {application_ticket(&ticket,&payload,true)?;*checked_at.lock().unwrap()=Instant::now();}
+            if extended && checked_at.lock().unwrap().elapsed()>Duration::from_secs(1) {application_ticket(port,&ticket,&payload,true)?;*checked_at.lock().unwrap()=Instant::now();}
             let guard=state.session.lock().map_err(|_|"Browser state unavailable")?;
             let current=guard.as_ref().filter(|s|s.owner==owner && s.id==session_id && s.control_sequence==sequence).ok_or("Download cancelled: browser session changed")?;
             if current.control_token.as_deref()!=Some(token.as_str()){return Err("Download cancelled: browser control revoked".into());} Ok(())
@@ -715,19 +762,34 @@ async fn capture_viewport(view: &tauri::Webview) -> Result<String, String> {
     value.get("data").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(String::from).ok_or("截图不可用".into())
 }
 
+#[tauri::command]
+pub async fn desktop_browser_visual(webview: tauri::Webview, owner: String, session_id: String, args: serde_json::Value) -> Result<serde_json::Value,String> {
+    if !trusted_caller(&webview) || !(session_id.starts_with("automation:browser:") || session_id.starts_with("automation:workspace:")) {
+        return Err("仅本机会话的当前网页支持视觉操作".into());
+    }
+    let app = webview.app_handle().clone();
+    let state = app.state::<BrowserState>();
+    let _lock = state.operation.lock().await;
+    browser_visual::run(&app,&owner,&session_id,&args,||Ok(())).await
+}
+
 /// Observation never exposes arbitrary JS, CDP methods, cookies or a debugging port.
 /// The website itself still has no Tauri capability. No operation lock is held
 /// while collecting: stop/close must remain responsive, and invalidate the reply.
 #[tauri::command]
 pub async fn desktop_automation_observe(webview: tauri::Webview, owner: String, session_id: String,
-    screenshot: Option<bool>, expected_id: Option<String>) -> Result<serde_json::Value, String> {
+    screenshot: Option<bool>, expected_id: Option<String>, read_document: Option<bool>) -> Result<serde_json::Value, String> {
     if !trusted_caller(&webview) { return Err("仅 Eureka 本机界面可读取网站视图".into()); }
     let app = webview.app_handle().clone();
     let (view, identity) = observation_identity(&app, &owner, &session_id)?;
     if let Some(expected) = expected_id {
         return if expected == identity { Ok(serde_json::json!({ "current": true })) } else { Err("页面已变化，请重新读取".into()) };
     }
-    let mut value = collect_page(&view).await?;
+    let mut value = if read_document == Some(true) {
+        evaluate_page(&view, include_str!("read-document.js").into()).await?
+    } else {
+        collect_page(&view).await?
+    };
     if screenshot.unwrap_or(false) {
         match capture_viewport(&view).await {
             Ok(data) => value["image"] = serde_json::json!({ "mimeType": "image/jpeg", "data": data }),
@@ -859,6 +921,610 @@ fn recording_cookie_store(caller: &tauri::Webview, owner: &str) -> Result<(tauri
 }
 
 #[tauri::command]
+pub async fn desktop_browser_cookies(
+    webview: tauri::Webview,
+    owner: String,
+    url: String,
+) -> Result<serde_json::Value, String> {
+    if !trusted_caller(&webview) {
+        return Err("仅 Eureka 本机界面可读取内置浏览器 Cookie".into());
+    }
+    if owner.len() != 64 || !owner.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("浏览器身份无效".into());
+    }
+    let target = destination(&url)?;
+    let app = webview.app_handle().clone();
+    let state = app.state::<BrowserState>();
+    let _operation = state.operation.lock().await;
+    let (view, _generation) = recording_cookie_store(&webview, &owner)?;
+    let raw_cookies = view
+        .cookies_for_url(target.clone())
+        .map_err(|_| "无法读取内置浏览器 Cookie")?;
+    let mut cookies = serde_json::Map::new();
+    let mut pairs = Vec::new();
+    for cookie in raw_cookies {
+        if target.scheme() != "https" && cookie.secure() == Some(true) {
+            continue;
+        }
+        let name = cookie.name().to_string();
+        let value = cookie.value().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        pairs.push(format!("{name}={value}"));
+        cookies.entry(name).or_insert_with(|| serde_json::Value::String(value));
+    }
+    let count = cookies.len();
+    let cookie_header = pairs.join("; ");
+    Ok(serde_json::json!({
+        "ok": true,
+        "url": target.as_str(),
+        "cookies": cookies,
+        "cookieHeader": cookie_header,
+        "count": count,
+    }))
+}
+
+fn is_login_like_url(raw: &str) -> bool {
+    let Ok(url) = tauri::Url::parse(raw) else {
+        return true;
+    };
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let path = url.path().to_ascii_lowercase();
+    let login_host = host.starts_with("login")
+        || host.starts_with("havanalogin")
+        || host.starts_with("passport.")
+        || host.starts_with("sso.")
+        || host.starts_with("auth.")
+        || host.starts_with("signin.")
+        || host.starts_with("sec.")
+        || host.starts_with("verify.");
+    let login_path = [
+        "/login",
+        "/signin",
+        "/sign-in",
+        "/passport",
+        "/mini_login",
+        "/verify",
+        "/captcha",
+        "/challenge",
+        "/punish",
+        "/security",
+    ]
+    .iter()
+    .any(|seg| path.contains(seg));
+    login_host || login_path
+}
+
+fn is_challenge_url(raw: &str) -> bool {
+    let Ok(url) = tauri::Url::parse(raw) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let path = url.path().to_ascii_lowercase();
+    host.starts_with("sec.")
+        || host.starts_with("verify.")
+        || ["/verify", "/captcha", "/challenge", "/punish", "/baxia", "/security/check"]
+            .iter()
+            .any(|seg| path.contains(seg))
+}
+
+fn build_login_state_inspect_expression() -> &'static str {
+    r#"(() => {
+  const collect = (root, out = []) => {
+    if (!root) return out;
+    const nodes = root.querySelectorAll ? root.querySelectorAll("*") : [];
+    for (const el of nodes) {
+      out.push(el);
+      if (el.shadowRoot) collect(el.shadowRoot, out);
+    }
+    return out;
+  };
+  const isVisible = (el) => {
+    if (!el || !el.isConnected) return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 8 && rect.height > 8;
+  };
+
+  const all = collect(document);
+  const hasPasswordForm = all.some(
+    (el) => el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password" && !el.disabled && isVisible(el),
+  );
+
+  const iframeChallenge = /(?:captcha|baxia|sufei|nc_|verifycenter|geetest|turnstile|recaptcha|hcaptcha|punish|secsdk|slider|challenge)/i;
+  const classChallenge = /(?:nc_wrapper|nc-container|baxia-dialog|captcha|slider-verify|verify-bar|geetest|secsdk-captcha|vc_captcha|sm-pop-inner|verify-modal|captcha_verify)/i;
+  const textChallenge = /(?:请按住滑块|拖动滑块|向右滑动|滑动验证|安全验证|人机验证|图形验证码|点选验证|短信验证|手机验证码|二次验证|身份验证|verify you are human|complete the captcha)/i;
+
+  let verificationHint = "";
+  for (const el of all) {
+    if (!isVisible(el)) continue;
+    if (el.tagName === "IFRAME") {
+      const src = el.getAttribute("src") || "";
+      if (iframeChallenge.test(src)) {
+        verificationHint = "页面弹出了安全验证或滑块验证码";
+        break;
+      }
+    }
+    const idClass = `${el.id || ""} ${typeof el.className === "string" ? el.className : ""}`;
+    if (classChallenge.test(idClass)) {
+      verificationHint = "页面出现了滑块或图形验证码";
+      break;
+    }
+    if (el.children.length === 0) {
+      const text = (el.textContent || "").trim();
+      if (text.length >= 4 && text.length <= 80 && textChallenge.test(text)) {
+        verificationHint = text;
+        break;
+      }
+    }
+  }
+
+  const errorPattern = /(?:密码错误|账号或密码|帐号或密码|用户名或密码|账号不存在|帐号不存在|密码不正确|登录失败|账号异常|账号已被|invalid password|wrong password|incorrect password)/i;
+  let loginError = "";
+  for (const el of all) {
+    if (!isVisible(el)) continue;
+    const role = el.getAttribute("role") || "";
+    const idClass = `${el.id || ""} ${typeof el.className === "string" ? el.className : ""}`;
+    if (role === "alert" || /error|err-msg|tip|warn|toast/i.test(idClass) || el.children.length === 0) {
+      const text = (el.textContent || "").trim();
+      if (text.length >= 4 && text.length <= 120 && errorPattern.test(text)) {
+        loginError = text;
+        break;
+      }
+    }
+  }
+
+  return {
+    hasPasswordForm,
+    hasVerification: Boolean(verificationHint),
+    verificationHint,
+    loginError,
+  };
+})()"#
+}
+
+fn collect_frame_targets(node: &serde_json::Value, out: &mut Vec<(String, String)>) {
+    if let (Some(id), Some(url)) = (
+        node.pointer("/frame/id").and_then(|v| v.as_str()),
+        node.pointer("/frame/url").and_then(|v| v.as_str()),
+    ) {
+        out.push((id.to_string(), url.to_string()));
+    }
+    if let Some(children) = node.get("childFrames").and_then(|v| v.as_array()) {
+        for child in children {
+            collect_frame_targets(child, out);
+        }
+    }
+}
+
+fn build_login_fill_expression(username: &str, password: &str, submit: bool, allow_tab_switch: bool) -> String {
+    let args = serde_json::json!({
+        "username": username,
+        "password": password,
+        "submit": submit,
+        "allowTabSwitch": allow_tab_switch,
+    });
+    format!(
+        r#"(async () => {{
+  const cfg = {args};
+  const collect = (root, out = []) => {{
+    if (!root) return out;
+    const nodes = root.querySelectorAll ? root.querySelectorAll("*") : [];
+    for (const el of nodes) {{
+      out.push(el);
+      if (el.shadowRoot) collect(el.shadowRoot, out);
+    }}
+    return out;
+  }};
+  const isVisible = (el) => {{
+    if (!el || !el.isConnected) return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 8 && rect.height > 8;
+  }};
+  const setNativeValue = (el, val) => {{
+    try {{ el.focus(); }} catch {{}}
+    const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    if (desc && typeof desc.set === "function") desc.set.call(el, val);
+    else el.value = val;
+    el.dispatchEvent(new Event("input", {{ bubbles: true, composed: true }}));
+    el.dispatchEvent(new Event("change", {{ bubbles: true, composed: true }}));
+  }};
+
+  const all = collect(document);
+  const inputs = all.filter((el) => el.tagName === "INPUT" && !el.disabled && !el.readOnly && isVisible(el));
+  const pwInput = inputs.find((el) => (el.type || "").toLowerCase() === "password");
+
+  if (!pwInput) {{
+    if (cfg.allowTabSwitch) {{
+      const tabPattern = /(?:密码登录|账号密码|帐号密码|账号登录|帐号登录|password\s*log\s*in)/i;
+      const tab = all.find((el) => {{
+        if (!isVisible(el)) return false;
+        const tag = el.tagName;
+        if (!["A", "BUTTON", "DIV", "SPAN", "LI"].includes(tag)) return false;
+        const text = (el.textContent || "").trim();
+        if (!text || text.length > 24) return false;
+        return tabPattern.test(text);
+      }});
+      if (tab) {{
+        tab.click();
+        return {{ status: "switched_tab" }};
+      }}
+    }}
+    return {{ status: "no_form" }};
+  }}
+
+  const formScope = pwInput.form || pwInput.closest("form") || document;
+  const scopeAll = formScope === document ? all : collect(formScope);
+  const scopeInputs = scopeAll.filter((el) => el.tagName === "INPUT" && !el.disabled && !el.readOnly && isVisible(el));
+  const textTypes = new Set(["", "text", "email", "tel", "search"]);
+  const excludePattern = /(?:captcha|verify|code|sms|otp|验证码|校验码|动态码|search|搜索)/i;
+  const preferPattern = /(?:user|login|account|email|phone|mobile|member|fm-login-id|账号|帐号|手机|邮箱|用户名)/i;
+  const textCandidates = (scopeInputs.length > 1 ? scopeInputs : inputs).filter((el) => {{
+    if (el === pwInput) return false;
+    const t = (el.type || "").toLowerCase();
+    if (!textTypes.has(t)) return false;
+    const meta = [el.name, el.id, el.placeholder, el.autocomplete, el.getAttribute("aria-label")].filter(Boolean).join(" ");
+    return !excludePattern.test(meta);
+  }});
+  const pwRect = pwInput.getBoundingClientRect();
+  const userInput =
+    textCandidates.find((el) => {{
+      const meta = [el.name, el.id, el.placeholder, el.autocomplete, el.getAttribute("aria-label")].filter(Boolean).join(" ");
+      return preferPattern.test(meta);
+    }})
+    || textCandidates.find((el) => el.getBoundingClientRect().top <= pwRect.top + 8)
+    || textCandidates[0]
+    || null;
+
+  if (userInput) setNativeValue(userInput, cfg.username);
+  setNativeValue(pwInput, cfg.password);
+
+  let submitted = false;
+  if (cfg.submit) {{
+    await new Promise((r) => setTimeout(r, 140));
+    const agreePattern = /(?:同意|已阅读|服务协议|隐私|条款|agree|terms|privacy)/i;
+    for (const box of scopeAll) {{
+      if (box.tagName === "INPUT" && (box.type || "").toLowerCase() === "checkbox" && !box.checked && !box.disabled && isVisible(box)) {{
+        const labelText = (box.closest("label")?.textContent || box.parentElement?.textContent || "").trim();
+        if (agreePattern.test(labelText)) box.click();
+      }}
+    }}
+    const submitInclude = /(?:^登\s*录$|立即登录|安全登录|确认登录|账号登录|登\s*录|sign\s*in|log\s*in)/i;
+    const submitExclude = /(?:短信|验证码|扫码|二维码|忘记|注册|切换|密码登录|账号密码|帐号密码)/i;
+    const buttons = scopeAll.filter((el) => {{
+      if (!isVisible(el) || el.disabled) return false;
+      const tag = el.tagName;
+      if (tag === "BUTTON") return true;
+      if (tag === "INPUT" && ["submit", "button"].includes((el.type || "").toLowerCase())) return true;
+      if (el.getAttribute("role") === "button") return true;
+      return false;
+    }});
+    const submitBtn =
+      buttons.find((el) => (el.type || "").toLowerCase() === "submit")
+      || buttons.find((el) => {{
+        const text = (el.textContent || el.value || "").trim();
+        return text.length > 0 && text.length <= 20 && submitInclude.test(text) && !submitExclude.test(text);
+      }});
+    if (submitBtn) {{
+      submitBtn.click();
+      submitted = true;
+    }}
+  }}
+  return {{ status: "filled", filledUsername: Boolean(userInput), submitted }};
+}})()"#
+    )
+}
+
+#[tauri::command]
+pub async fn desktop_browser_login(
+    webview: tauri::Webview,
+    owner: String,
+    session_id: String,
+    username: Option<String>,
+    submit: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    if !trusted_caller(&webview) {
+        return Err("仅 Eureka 本机界面可调用自动登录".into());
+    }
+    if owner.len() != 64 || !owner.bytes().all(|c| c.is_ascii_hexdigit()) || !session_id.starts_with("automation:browser:") || session_id.len() > 100 {
+        return Err("内置浏览器会话无效".into());
+    }
+    let app = webview.app_handle().clone();
+    let state = app.state::<BrowserState>();
+    let _operation = state.operation.lock().await;
+
+    let (view, env_id, initial_url) = {
+        let guard = state.session.lock().unwrap();
+        let session = guard
+            .as_ref()
+            .filter(|s| s.owner == owner && s.id == session_id)
+            .ok_or("内置浏览器尚未打开，请先打开登录页面")?;
+        let env_id = session
+            .account_id
+            .clone()
+            .unwrap_or_else(|| accounts::DEFAULT_ID.into());
+        let view = app
+            .get_webview(&session.label)
+            .ok_or("内置浏览器视图不可用")?;
+        (view, env_id, session.snapshot.url.clone())
+    };
+
+    if !initial_url.starts_with("http://") && !initial_url.starts_with("https://") {
+        return Err("内置浏览器尚未加载有效网页".into());
+    }
+
+    let lookup = crate::browser_passwords::resolve_credential_for_domain(
+        &app,
+        &owner,
+        &env_id,
+        &initial_url,
+        username.as_deref(),
+    )?;
+
+    let cred = match lookup {
+        crate::browser_passwords::CredentialLookup::NotFound { domain } => {
+            return Ok(serde_json::json!({
+                "ok": false,
+                "status": "not_found",
+                "domain": domain,
+                "error": format!("未在已保存的账号密码中找到 {domain} 对应的账号。"),
+            }));
+        }
+        crate::browser_passwords::CredentialLookup::Multiple { domain, usernames } => {
+            return Ok(serde_json::json!({
+                "ok": false,
+                "status": "multiple_accounts",
+                "domain": domain,
+                "usernames": usernames,
+                "error": format!("{domain} 下保存了多个账号，请指定要使用的账号名。"),
+            }));
+        }
+        crate::browser_passwords::CredentialLookup::Found(c) => c,
+    };
+
+    let target_domain = crate::browser_passwords::registrable_domain(&cred.origin);
+    let do_submit = submit.unwrap_or(true);
+    let _ = page_protocol(&view, "Page.enable", serde_json::json!({})).await;
+
+    let mut filled = false;
+    let mut filled_username = false;
+    let mut submitted = false;
+    let mut matched_frame_url = initial_url.clone();
+    let mut tab_switched = false;
+
+    for _attempt in 0..16 {
+        let mut frames: Vec<(String, String)> = Vec::new();
+        if let Ok(tree) = page_protocol(&view, "Page.getFrameTree", serde_json::json!({})).await {
+            if let Some(root) = tree.get("frameTree") {
+                collect_frame_targets(root, &mut frames);
+            }
+        }
+        let matching_frames: Vec<(String, String)> = frames
+            .into_iter()
+            .filter(|(_, url)| {
+                (url.starts_with("http://") || url.starts_with("https://"))
+                    && crate::browser_passwords::registrable_domain(url) == target_domain
+            })
+            .collect();
+
+        let mut switched_this_round = false;
+        for (frame_id, frame_url) in matching_frames {
+            let Ok(world) = page_protocol(
+                &view,
+                "Page.createIsolatedWorld",
+                serde_json::json!({
+                    "frameId": frame_id,
+                    "worldName": "eureka-browser-login",
+                    "grantUniveralAccess": false,
+                }),
+            )
+            .await
+            else {
+                continue;
+            };
+            let Some(context_id) = world.get("executionContextId").and_then(|v| v.as_i64()) else {
+                continue;
+            };
+
+            let mut expr = build_login_fill_expression(
+                &cred.username,
+                &cred.password,
+                do_submit,
+                !tab_switched,
+            );
+            let eval = page_protocol(
+                &view,
+                "Runtime.evaluate",
+                serde_json::json!({
+                    "contextId": context_id,
+                    "expression": expr,
+                    "awaitPromise": true,
+                    "returnByValue": true,
+                }),
+            )
+            .await;
+            unsafe {
+                let bytes = expr.as_bytes_mut();
+                std::ptr::write_bytes(bytes.as_mut_ptr(), 0, bytes.len());
+            }
+
+            if let Ok(reply) = eval {
+                let value = reply.pointer("/result/value");
+                let status = value.and_then(|v| v.get("status")).and_then(|v| v.as_str());
+                if status == Some("filled") {
+                    filled = true;
+                    filled_username = value.and_then(|v| v.get("filledUsername")).and_then(|v| v.as_bool()).unwrap_or(false);
+                    submitted = value.and_then(|v| v.get("submitted")).and_then(|v| v.as_bool()).unwrap_or(false);
+                    matched_frame_url = frame_url;
+                    break;
+                }
+                if status == Some("switched_tab") {
+                    tab_switched = true;
+                    switched_this_round = true;
+                    break;
+                }
+            }
+        }
+        if filled {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(if switched_this_round { 500 } else { 400 })).await;
+    }
+
+    let matched_username = cred.username.clone();
+    drop(cred);
+
+    if !filled {
+        return Ok(serde_json::json!({
+            "ok": false,
+            "status": "no_login_form",
+            "username": matched_username,
+            "domain": target_domain,
+            "url": initial_url,
+            "error": "未在当前页面检测到可填写的账号密码输入框（可能已登录、处于扫码/短信界面或登录框由跨域安全控件隔离）。",
+        }));
+    }
+
+    let mut final_url = initial_url.clone();
+    let mut navigated = false;
+    let mut login_status = if !do_submit { "filled_only" } else { "pending_verification" };
+    let mut verification_hint = String::new();
+    let mut login_error = String::new();
+
+    if submitted {
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            let current_url = state
+                .session
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|s| s.owner == owner && s.id == session_id)
+                .map(|s| s.snapshot.url.clone())
+                .unwrap_or_else(|| final_url.clone());
+            final_url = current_url;
+            if final_url != initial_url {
+                navigated = true;
+            }
+
+            if is_challenge_url(&final_url) {
+                login_status = "verification_required";
+                verification_hint = "页面已跳转到安全验证页".into();
+                break;
+            }
+
+            let mut frames: Vec<(String, String)> = Vec::new();
+            if let Ok(tree) = page_protocol(&view, "Page.getFrameTree", serde_json::json!({})).await {
+                if let Some(root) = tree.get("frameTree") {
+                    collect_frame_targets(root, &mut frames);
+                }
+            }
+
+            let mut any_password_form = false;
+            let mut found_verification = String::new();
+            let mut found_error = String::new();
+
+            for (frame_id, frame_url) in frames {
+                if is_challenge_url(&frame_url) {
+                    found_verification = "页面加载了验证码或安全验证框".into();
+                    break;
+                }
+                if !(frame_url.starts_with("http://") || frame_url.starts_with("https://"))
+                    || crate::browser_passwords::registrable_domain(&frame_url) != target_domain
+                {
+                    continue;
+                }
+                let Ok(world) = page_protocol(
+                    &view,
+                    "Page.createIsolatedWorld",
+                    serde_json::json!({
+                        "frameId": frame_id,
+                        "worldName": "eureka-browser-login-check",
+                        "grantUniveralAccess": false,
+                    }),
+                )
+                .await
+                else {
+                    continue;
+                };
+                let Some(context_id) = world.get("executionContextId").and_then(|v| v.as_i64()) else {
+                    continue;
+                };
+                if let Ok(reply) = page_protocol(
+                    &view,
+                    "Runtime.evaluate",
+                    serde_json::json!({
+                        "contextId": context_id,
+                        "expression": build_login_state_inspect_expression(),
+                        "returnByValue": true,
+                    }),
+                )
+                .await
+                {
+                    let val = reply.pointer("/result/value");
+                    if val.and_then(|v| v.get("hasPasswordForm")).and_then(|v| v.as_bool()) == Some(true) {
+                        any_password_form = true;
+                    }
+                    if found_verification.is_empty()
+                        && val.and_then(|v| v.get("hasVerification")).and_then(|v| v.as_bool()) == Some(true)
+                    {
+                        found_verification = val
+                            .and_then(|v| v.get("verificationHint"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("页面需要人工完成验证码")
+                            .to_string();
+                    }
+                    if found_error.is_empty() {
+                        if let Some(err) = val
+                            .and_then(|v| v.get("loginError"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                        {
+                            found_error = err.to_string();
+                        }
+                    }
+                }
+            }
+
+            if !found_verification.is_empty() {
+                login_status = "verification_required";
+                verification_hint = found_verification;
+                break;
+            }
+            if !found_error.is_empty() {
+                login_status = "login_failed";
+                login_error = found_error;
+                break;
+            }
+            if navigated && !is_login_like_url(&final_url) && !any_password_form {
+                login_status = "logged_in";
+                break;
+            }
+        }
+    }
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "status": "filled",
+        "loginStatus": login_status,
+        "filled": true,
+        "filledUsername": filled_username,
+        "submitted": submitted,
+        "navigated": navigated,
+        "username": matched_username,
+        "domain": target_domain,
+        "url": final_url,
+        "frameUrl": matched_frame_url,
+        "verificationHint": if verification_hint.is_empty() { serde_json::Value::Null } else { serde_json::json!(verification_hint) },
+        "loginError": if login_error.is_empty() { serde_json::Value::Null } else { serde_json::json!(login_error) },
+    }))
+}
+
+#[tauri::command]
 pub async fn desktop_automation_accounts(webview: tauri::Webview, owner: String, action: String,
     id: Option<String>, name: Option<String>, origin: Option<String>, enabled: Option<bool>) -> Result<serde_json::Value, String> {
     if !trusted_caller(&webview) { return Err("accountInvalid".into()); }
@@ -925,6 +1591,9 @@ pub async fn desktop_automation_accounts(webview: tauri::Webview, owner: String,
             accounts::write(&dir, &account)?;
             drop(lease);
             accounts::schedule_cleanup(dir);
+            if action == "delete" {
+                crate::browser_passwords::delete_for_env(&app, &owner, &id);
+            }
         } else if action == "cleanup" {
             if current_label.is_some() { return Err("accountBusy".into()); }
             if parked_label.is_some() { accounts::cleanup_leased(&dir)?; } else { accounts::cleanup(&dir)?; }
@@ -964,14 +1633,6 @@ mod tests {
         for raw in ["file:///C:/secret", "javascript:alert(1)", "https://a:b@example.com", "not a URL"] { assert!(destination(raw).is_err()); }
         assert!(destination("https://myseller.taobao.com/home.htm?q=1").is_ok());
         assert_eq!(display_url(&destination("https://example.com/a?page=2#/refunds").unwrap()), "https://example.com/a?page=2#/refunds");
-    }
-    #[test]
-    fn website_views_never_receive_host_command_access() {
-        let local = tauri::Url::parse("http://127.0.0.1:8080/").unwrap();
-        assert!(caller_allowed(crate::CONTENT_LABEL, &local));
-        assert!(!caller_allowed("automation-browser-1", &local));
-        assert!(!caller_allowed(crate::CONTENT_LABEL, &tauri::Url::parse("https://example.com/").unwrap()));
-        assert!(!caller_allowed(crate::CONTENT_LABEL, &tauri::Url::parse("http://127.0.0.1:9999/").unwrap()));
     }
     #[test]
     fn native_bounds_account_for_zoom_and_titlebar_and_reject_overflow() {

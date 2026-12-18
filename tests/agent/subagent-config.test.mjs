@@ -17,6 +17,7 @@ const capabilities = await jiti.import("../../app/api/subagents/capabilities/rou
 const modelsCache = await jiti.import("../../server/models/models-cache.ts");
 const avatarFile = await jiti.import("../../app/api/subagents/[id]/avatar/route.ts");
 const { SUBAGENT_AVATAR_PRESETS } = await jiti.import("../../features/subagents/shared/subagent-avatar.ts");
+const { SUBAGENT_TOOL_PRESETS, subagentToolPreset, subagentToolPermissions } = await jiti.import("../../features/subagents/shared/subagent-capabilities.ts");
 
 function api(path = "", method = "GET", body, origin = "http://localhost") {
   return new Request(`http://localhost/api/subagents${path}`, {
@@ -97,12 +98,17 @@ test("local subagent creation, edit and resource selections survive separate req
   const badReasoning = await collection.POST(api("", "POST", { ...input, thinkingLevel: "max" }));
   assert.equal(badReasoning.status, 400);
   assert.deepEqual(await badReasoning.json(), { error: "invalidThinkingLevel" });
-  const created = await collection.POST(api("", "POST", { ...input, thinkingLevel: "medium", connectorIds: [connectorId] }));
+  const toolPermissions = { knowledge: false, skills: true, mcpRead: true, mcpOther: false, scripts: true };
+  const invalidPermissions = await collection.POST(api("", "POST", { ...input, toolPermissions: { ...toolPermissions, scripts: "true" } }));
+  assert.equal(invalidPermissions.status, 400);
+  const created = await collection.POST(api("", "POST", { ...input, thinkingLevel: "medium", connectorIds: [connectorId], toolPermissions }));
   assert.equal(created.status, 201);
   const { subagent } = await created.json();
   const context = { params: Promise.resolve({ id: subagent.id }) };
   const readStored = () => JSON.parse(readFileSync(join(root, "eureka-subagents", `${subagent.id}.json`), "utf8"));
   assert.deepEqual(readStored(), subagent);
+  assert.deepEqual(subagent.toolPermissions, toolPermissions);
+  assert.equal(subagentToolPreset(subagent.toolPermissions), undefined);
   assert.equal(subagent.name, "分析助手");
   assert.equal(subagent.systemPrompt, input.systemPrompt);
   assert.deepEqual(subagent.model, model);
@@ -116,6 +122,8 @@ test("local subagent creation, edit and resource selections survive separate req
   assert.deepEqual([defaultSubagent.model, defaultSubagent.skills], [null, []]);
   assert.equal(defaultSubagent.thinkingLevel, undefined);
   assert.deepEqual(defaultSubagent.connectorIds, []);
+  assert.deepEqual(defaultSubagent.toolPermissions, SUBAGENT_TOOL_PRESETS.default);
+  assert.equal(subagentToolPreset(subagentToolPermissions({ capabilities: [{ kind: "mcp" }] })), "default");
 
   // A removed skill and model can remain selected while other fields are edited.
   writeFileSync(join(skillRoot, "subagent-fixture-one", "SKILL.md"), "---\nname: subagent-fixture-one\ndescription: disabled\ndisable-model-invocation: true\n---\n");
@@ -129,6 +137,7 @@ test("local subagent creation, edit and resource selections survive separate req
   assert.deepEqual(changed.skills, subagent.skills);
   assert.equal(changed.thinkingLevel, "medium");
   assert.deepEqual(changed.connectorIds, [connectorId]);
+  assert.deepEqual(changed.toolPermissions, toolPermissions);
   assert.deepEqual(await (await item.GET(api(`/${subagent.id}`), context)).json(), { subagent: changed });
   assert.deepEqual(readStored(), changed);
   const { subagents } = await (await collection.GET(api())).json();

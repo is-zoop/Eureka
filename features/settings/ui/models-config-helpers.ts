@@ -14,17 +14,16 @@ export function isLegacyCustomProviderDraft(name: string, provider: { api?: stri
     && Object.keys(provider).length === 1;
 }
 
-export function getProvidersForSave<T extends { baseUrl?: string }>(
-  providers: Record<string, T>,
-  addedProviders: ReadonlySet<string>,
-  savedProviders: Record<string, T> = {},
-): Record<string, T> {
-  return Object.fromEntries(Object.entries(providers).flatMap(([name, provider]) => {
-    if (!addedProviders.has(name) || provider.baseUrl?.trim()) return [[name, provider]];
-    const saved = Object.hasOwn(savedProviders, name) ? savedProviders[name] : undefined;
-    if (saved?.baseUrl?.trim()) return [[name, saved]];
-    return [];
-  }));
+export function needsCustomProviderBaseUrl(provider: { baseUrl?: string }, isDraft: boolean): boolean {
+  return isDraft && !provider.baseUrl?.trim();
+}
+
+export function replaceProvider<T>(providers: Record<string, T>, name: string, nextName: string, provider: T): Record<string, T> {
+  if (name !== nextName && Object.hasOwn(providers, nextName)) {
+    throw new Error("Provider name already exists");
+  }
+  if (!Object.hasOwn(providers, name)) return { ...providers, [nextName]: provider };
+  return Object.fromEntries(Object.entries(providers).map((entry) => entry[0] === name ? [nextName, provider] : entry));
 }
 
 export const MODEL_COST_KEYS = ["input", "output", "cacheRead", "cacheWrite"] as const;

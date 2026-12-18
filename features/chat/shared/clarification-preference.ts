@@ -1,3 +1,4 @@
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 const KEY = "eureka-clarification-enabled";
 const EVENT = "eureka-clarification-preference-changed";
 // Like composer drafts, failed submissions live only in browser memory. Editing
@@ -12,11 +13,11 @@ export function rememberClarificationSubmission(key: string | undefined, text: s
 }
 export function forgetClarificationSubmission(key: string | undefined): void { if (key) retries.delete(key); }
 export function getClarificationPreference(): boolean {
-  try { return typeof window !== "undefined" && window.localStorage.getItem(KEY) === "true"; } catch { return false; }
+  try { return typeof window !== "undefined" && browserPreferenceStorage.getItem(KEY) === "true"; } catch { return false; }
 }
 export function setClarificationPreference(enabled: boolean): void {
   if (typeof window === "undefined") return;
-  try { window.localStorage.setItem(KEY, String(enabled)); window.dispatchEvent(new Event(EVENT)); } catch { /* best effort */ }
+  try { browserPreferenceStorage.setItem(KEY, String(enabled)); window.dispatchEvent(new Event(EVENT)); } catch { /* best effort */ }
 }
 export function subscribeClarificationPreference(listener: () => void): () => void {
   if (typeof window === "undefined") return () => {};

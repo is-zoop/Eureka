@@ -8,7 +8,7 @@ import { SettingsRow } from "../../../components/SettingsLayout";
 export function ClarificationSettings() {
   const { t } = useI18n();
   const enabled = useSyncExternalStore(subscribeClarificationPreference, getClarificationPreference, () => false);
-  return <SettingsRow label={t("clarification.title")} description={t("clarification.settingDescription")} htmlFor="clarification-enabled">
+  return <SettingsRow label={t("clarification.title")} description={t("clarification.settingDescription")} help={t("clarification.settingHelp")} htmlFor="clarification-enabled">
     <Switch id="clarification-enabled" checked={enabled} onCheckedChange={setClarificationPreference} />
   </SettingsRow>;
 }

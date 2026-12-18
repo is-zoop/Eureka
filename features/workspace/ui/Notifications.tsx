@@ -10,6 +10,11 @@ import { useI18n } from "@/hooks/useI18n";
 
 const empty: NotificationItem[] = [];
 const AUTO_DISMISS_MS = 3_000;
+const COUNTDOWN_REFILL_MS = 450;
+const COUNTDOWN_RING_SIZE = 20;
+const COUNTDOWN_RING_STROKE = 1.5;
+const COUNTDOWN_RING_RADIUS = (COUNTDOWN_RING_SIZE - COUNTDOWN_RING_STROKE) / 2;
+const COUNTDOWN_RING_CIRCUMFERENCE = 2 * Math.PI * COUNTDOWN_RING_RADIUS;
 const tones = {
   // Keep the container neutral; severity is conveyed by the icon and copy,
   // matching the shadcn Alert examples supplied for this screen.
@@ -99,21 +104,41 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
 function NotificationCard({ item }: { item: NotificationItem }) {
   const { t } = useI18n();
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ringRef = useRef<SVGCircleElement | null>(null);
   const detailsOpenRef = useRef(false);
   const tone = tones[item.type];
   const title = item.title || t(`notifications.${item.type}`);
   const Icon = tone.icon;
-  const clearTimer = useCallback(() => {
+  const stopTimeout = useCallback(() => {
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
   }, []);
+  const clearTimer = useCallback(() => {
+    stopTimeout();
+    const ring = ringRef.current;
+    if (ring) {
+      ring.style.transition = `stroke-dashoffset ${COUNTDOWN_REFILL_MS}ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease`;
+      ring.style.strokeDashoffset = "0px";
+      ring.style.opacity = "1";
+    }
+  }, [stopTimeout]);
   const startTimer = useCallback(() => {
-    clearTimer();
-    if (detailsOpenRef.current) return;
+    stopTimeout();
+    if (detailsOpenRef.current) {
+      clearTimer();
+      return;
+    }
     timerRef.current = setTimeout(() => dismiss(item.id), AUTO_DISMISS_MS);
-  }, [clearTimer, item.id]);
+    const ring = ringRef.current;
+    if (ring) {
+      void getComputedStyle(ring).strokeDashoffset;
+      ring.style.transition = `stroke-dashoffset ${AUTO_DISMISS_MS}ms linear, opacity 90ms linear ${AUTO_DISMISS_MS - 90}ms`;
+      ring.style.strokeDashoffset = `${(-COUNTDOWN_RING_CIRCUMFERENCE).toFixed(2)}px`;
+      ring.style.opacity = "0";
+    }
+  }, [clearTimer, item.id, stopTimeout]);
 
   useEffect(() => {
     startTimer();
@@ -144,7 +169,44 @@ function NotificationCard({ item }: { item: NotificationItem }) {
         </details>
       )}
     </AlertDescription>
-    <AlertAction>
+    <AlertAction className={item.action ? "row-span-2 flex-col items-end gap-2" : undefined}>
+      <button
+        type="button"
+        data-slot="notification-close"
+        className="relative flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-transparent transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+        style={{ color: "var(--notification-close-color)" }}
+        aria-label={t("notifications.close", { title })}
+        onClick={() => dismiss(item.id)}
+      >
+        <svg
+          aria-hidden="true"
+          viewBox={`0 0 ${COUNTDOWN_RING_SIZE} ${COUNTDOWN_RING_SIZE}`}
+          className="pointer-events-none absolute inset-0 size-full -rotate-90 overflow-visible"
+        >
+          <circle
+            cx={COUNTDOWN_RING_SIZE / 2}
+            cy={COUNTDOWN_RING_SIZE / 2}
+            r={COUNTDOWN_RING_RADIUS}
+            fill="none"
+            stroke="var(--notification-close-track)"
+            strokeWidth={COUNTDOWN_RING_STROKE}
+          />
+          <circle
+            ref={ringRef}
+            data-slot="notification-countdown-ring"
+            cx={COUNTDOWN_RING_SIZE / 2}
+            cy={COUNTDOWN_RING_SIZE / 2}
+            r={COUNTDOWN_RING_RADIUS}
+            fill="none"
+            stroke="var(--notification-close-color)"
+            strokeWidth={COUNTDOWN_RING_STROKE}
+            strokeLinecap="round"
+            strokeDasharray={COUNTDOWN_RING_CIRCUMFERENCE}
+            className="notification-countdown-ring"
+          />
+        </svg>
+        <XIcon className="relative size-3" aria-hidden="true" />
+      </button>
       {item.action && (
         <Button type="button" size="sm"
           className="h-auto min-h-6 min-w-0 cursor-pointer px-2 py-1 text-center leading-4 [overflow-wrap:anywhere]"
@@ -152,10 +214,6 @@ function NotificationCard({ item }: { item: NotificationItem }) {
           {item.action.label}
         </Button>
       )}
-      <Button type="button" variant="ghost" size="icon" className="size-6 shrink-0 cursor-pointer"
-        style={{ color: tone.color }} aria-label={t("notifications.close", { title })} onClick={() => dismiss(item.id)}>
-        <XIcon className="size-4" aria-hidden="true" />
-      </Button>
     </AlertAction>
   </Alert>;
 }

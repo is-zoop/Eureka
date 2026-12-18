@@ -82,3 +82,18 @@ export function writeModelsConfig(
   writePrivateFileAtomicSync(modelsPath, JSON.stringify(normalized, null, 2));
   invalidateModelsCache();
 }
+
+export function updateModelsConfigProvider(
+  name: string,
+  nextName: string,
+  provider: Record<string, unknown> | null,
+  modelsPath = getModelsConfigPath(),
+): boolean {
+  const config = readModelsConfig(modelsPath);
+  const providers = new Map(Object.entries(isRecord(config.providers) ? config.providers : {}));
+  if (provider && name !== nextName && providers.has(nextName)) return false;
+  providers.delete(name);
+  if (provider) providers.set(nextName, provider);
+  writeModelsConfig({ ...config, providers: Object.fromEntries(providers) }, modelsPath);
+  return true;
+}

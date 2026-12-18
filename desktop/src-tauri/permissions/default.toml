@@ -21,7 +21,7 @@ commands.allow = ["open_external_url"]
 [[permission]]
 identifier = "allow-desktop-automation-browser"
 description = "Allows only the Eureka content view to manage an isolated native website view."
-commands.allow = ["desktop_automation_browser", "desktop_automation_observe", "desktop_automation_control", "desktop_automation_app", "desktop_automation_accounts", "desktop_automation_credentials", "desktop_browser_recording"]
+commands.allow = ["desktop_automation_browser", "desktop_browser_cookies", "desktop_browser_login", "desktop_automation_observe", "desktop_browser_visual", "desktop_automation_control", "desktop_automation_app", "desktop_automation_accounts", "desktop_automation_credentials", "desktop_browser_recording", "desktop_browser_passwords"]
 
 [[permission]]
 identifier = "allow-desktop-clipboard-files"
@@ -52,6 +52,21 @@ commands.allow = ["desktop_file_action"]
 identifier = "allow-desktop-window-action"
 description = "Allows the isolated local titlebar to control its own desktop window."
 commands.allow = ["desktop_window_action"]
+
+[[permission]]
+identifier = "allow-desktop-pet-visibility"
+description = "Allows the Eureka content view to control pet visibility and preferences."
+commands.allow = ["desktop_pet_visibility", "desktop_pet_settings"]
+
+[[permission]]
+identifier = "allow-desktop-pet-activity"
+description = "Allows the Eureka content view to forward task activity to the pet."
+commands.allow = ["desktop_pet_activity"]
+
+[[permission]]
+identifier = "allow-desktop-pet-surface"
+description = "Allows the local titlebar to submit frames for the owned Windows pet and sample the cursor while perched."
+commands.allow = ["desktop_pet_ready", "desktop_pet_frame"]
 
 [[permission]]
 identifier = "allow-set-desktop-theme"

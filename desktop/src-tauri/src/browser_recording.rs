@@ -1712,14 +1712,15 @@ async fn execute_recorded_api(
     }
 }
 
-async fn authorized_archive_command(owner: &str, session_id: &str, payload: Option<String>, ticket: Option<String>, operation: &str) -> Result<Value, String> {
+async fn authorized_archive_command(app: &tauri::AppHandle, owner: &str, session_id: &str, payload: Option<String>, ticket: Option<String>, operation: &str) -> Result<Value, String> {
     let payload = payload.filter(|value| value.len() <= 100_000).ok_or("录制授权载荷无效")?;
     let ticket = ticket.ok_or("录制操作缺少授权")?;
     let request: Value = serde_json::from_str(&payload).map_err(|_| "录制授权格式无效")?;
     if request["kind"] != "recording-archive" || request["operation"] != operation || request["owner"] != owner || request["browserId"] != session_id {
         return Err("录制授权与当前浏览环境不匹配".into());
     }
-    tauri::async_runtime::spawn_blocking(move || super::consume_application_ticket(&ticket, &payload))
+    let port = crate::local_service::port(app)?;
+    tauri::async_runtime::spawn_blocking(move || super::consume_application_ticket(port, &ticket, &payload))
         .await.map_err(|_| "录制授权读取失败")??;
     Ok(request)
 }
@@ -1752,8 +1753,9 @@ async fn execute_recorded_api_inner(
         .ok_or("录制入口无效")?;
     let origin = page.origin().ascii_serialization();
     failure.stage = "authorization";
+    let port = crate::local_service::port(caller.app_handle())?;
     tauri::async_runtime::spawn_blocking(move || {
-        super::consume_application_ticket(&ticket, &payload)
+        super::consume_application_ticket(port, &ticket, &payload)
     })
     .await
     .map_err(|_| "API 回放授权读取失败")??;
@@ -2086,7 +2088,7 @@ pub async fn desktop_browser_recording(
             .map(|s| s.label.clone()).ok_or("录制侧栏已关闭")?;
         let view = app.get_webview(&label).ok_or("录制侧栏已关闭")?;
         if action == "archive_start" {
-            let mut command = authorized_archive_command(&owner, &session_id, api_payload, api_ticket, "capture").await?;
+            let mut command = authorized_archive_command(app, &owner, &session_id, api_payload, api_ticket, "capture").await?;
             let page = command["page"].as_str().ok_or("缺少录制地址").and_then(|url| destination(url).map_err(|_| "录制地址无效"))?;
             let id = command["recordingId"].as_str().ok_or("录制编号无效")?.to_owned();
             let path = command["directory"].take().as_str().ok_or("录制暂存路径无效")?.to_owned();
@@ -2139,7 +2141,7 @@ pub async fn desktop_browser_recording(
         return Ok(execute_recorded_api(&webview, &owner, &session_id, api_payload, api_ticket).await);
     }
     if action == "archive_api" {
-        let package = authorized_archive_command(&owner, &session_id, api_payload, api_ticket, "replay").await;
+        let package = authorized_archive_command(app, &owner, &session_id, api_payload, api_ticket, "replay").await;
         let package = match package {
             Ok(package) => package,
             Err(message) => { let mut failure = crate::automation_session_request::ReplayFailure::new(); failure.stage = "authorization"; return Ok(json!({"error":message,"failure":failure})); }
@@ -2154,7 +2156,7 @@ pub async fn desktop_browser_recording(
     }
     validate_account_session(app, true)?;
     let page_command = if action == "archive_page" && (api_payload.is_some() || api_ticket.is_some()) {
-        Some(authorized_archive_command(&owner, &session_id, api_payload, api_ticket, "page-replay").await?)
+        Some(authorized_archive_command(app, &owner, &session_id, api_payload, api_ticket, "page-replay").await?)
     } else { None };
     let view = if let Some(command) = &page_command {
         let page = command["page"].as_str().ok_or("网页回放缺少入口")?;

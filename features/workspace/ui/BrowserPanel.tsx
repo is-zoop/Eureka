@@ -4,7 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeftIcon as ArrowLeft, ArrowRightIcon as ArrowRight, GlobeIcon as Globe, PlusIcon as Plus, RefreshCwIcon as RefreshCw, XIcon as X } from "lucide-react";
 import { useI18n } from "@/hooks/useI18n";
 import { Button } from "@/components/ui/button";
+import { saveStreamAs } from "@/features/files/shared/save-artifact";
 import { BrowserZoomControls } from "./BrowserZoomControls";
+import { isDesktopBrowserHost } from "../platform/native-browser";
 import type { BrowserAction, BrowserEvent, BrowserState } from "@/features/workspace/platform/browser-types";
 import type { AutomationTaskState } from "@/features/automation/shared/automation-task-state";
 
@@ -15,6 +17,8 @@ export function BrowserPanel({ sessionId, onHide, automation = false, onTaskStat
   const [error, setError] = useState("");
   const [ready, setReady] = useState<boolean | null>(null);
   const [zoomPending, setZoomPending] = useState(false);
+  const [choosingDownload, setChoosingDownload] = useState(false);
+  const lastDesktopDownload = useRef<string | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -29,6 +33,50 @@ export function BrowserPanel({ sessionId, onHide, automation = false, onTaskStat
   const activeTabId = workspaceTabId ?? state.activeTabId;
   active.current = activeTabId;
   const directWindow = state.presentation === "window";
+  const desktop = isDesktopBrowserHost();
+  const pendingDownload = state.download;
+  const downloadUrl = pendingDownload && `/api/browser/download?${new URLSearchParams({ sessionId, id: pendingDownload.id })}`;
+
+  useEffect(() => {
+    if (!desktop || !pendingDownload || !downloadUrl || lastDesktopDownload.current === pendingDownload.id) return;
+    lastDesktopDownload.current = pendingDownload.id;
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = pendingDownload.filename;
+    link.hidden = true;
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }, [desktop, downloadUrl, pendingDownload]);
+
+  useEffect(() => {
+    if (!desktop) return;
+    let disposed = false;
+    const subscription = import("@tauri-apps/api/event").then(({ listen }) => listen<string>("desktop-browser-download-error", ({ payload }) => {
+      if (!disposed) setError(payload);
+    }));
+    return () => { disposed = true; void subscription.then((unlisten) => unlisten()).catch(() => {}); };
+  }, [desktop]);
+
+  const cancelDownload = async (url: string) => {
+    const response = await fetch(url, { method: "DELETE", cache: "no-store" });
+    if (!response.ok && response.status !== 404) throw new Error(t("browserDownload.failed"));
+  };
+  const downloadPrompt = !desktop && pendingDownload && downloadUrl && (
+    <div className="browser-notice flex items-center gap-2">
+      <span className="min-w-0 flex-1 truncate" title={pendingDownload.filename}>{pendingDownload.filename}</span>
+      <Button size="sm" variant="outline" disabled={choosingDownload} onClick={async () => {
+        setChoosingDownload(true);
+        try {
+          if (!await saveStreamAs(pendingDownload.filename, downloadUrl, () => alive.current, t("browserDownload.failed"))) await cancelDownload(downloadUrl);
+        } catch (error) { if (alive.current) setError(error instanceof Error ? error.message : t("browserDownload.failed")); }
+        finally { if (alive.current) setChoosingDownload(false); }
+      }}>{t("browserDownload.chooseLocation")}</Button>
+      <Button size="sm" variant="ghost" disabled={choosingDownload} onClick={() => {
+        void cancelDownload(downloadUrl).catch(() => { if (alive.current) setError(t("browserDownload.failed")); });
+      }}>{t("files.cancel")}</Button>
+    </div>
+  );
 
   const command = useCallback((action: BrowserAction | { action: "close" }) => {
     const task = queue.current.catch(() => {}).then(async () => {
@@ -127,6 +175,7 @@ export function BrowserPanel({ sessionId, onHide, automation = false, onTaskStat
       <LabelTooltip content={t("automation.closeWindow")}><button aria-label={t("automation.closeWindow")} onClick={() => { void command({ action: "close" }).then(onHide).catch(() => {}); }}><X size={16} /></button></LabelTooltip>
       <button onClick={onHide}>{t("automation.hidePanel")}</button>
     </header>
+    {downloadPrompt}
     <div style={{ padding: 20, overflowY: "auto", fontSize: 13, lineHeight: 1.8 }}>
       <p>{t(state.tabs.length ? "automation.directWindowHint" : "automation.windowClosed")}</p>
       {state.activeTabId && <Button variant="outline" size="sm" onClick={() => { void command({ action: "show-panel", tabId: state.activeTabId! }).catch(() => {}); }}>{t("automation.returnToPanel")}</Button>}
@@ -170,6 +219,7 @@ export function BrowserPanel({ sessionId, onHide, automation = false, onTaskStat
     </form>
     {ready === false && <div className="browser-notice">未安装浏览器运行时。请在 Eureka 服务端运行 <code>npm run browser:install</code>，然后重试。</div>}
     {error && <div className="browser-notice" role="status">{error}<button onClick={() => setError("")}>×</button></div>}
+    {downloadPrompt}
     <div ref={viewport} className="browser-viewport">
       {!activeTabId ? <div className="browser-empty">输入地址打开网页，或让插件打开选数页面。<br />网页登录状态仅在当前浏览器会话期间保留。</div> : <>
         <canvas ref={canvas} className="browser-canvas" />

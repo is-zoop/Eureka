@@ -12,13 +12,14 @@ import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTi
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../../components/ui/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../components/ui/select";
 import { SettingsCard, SettingsLayout, SettingsRow, SettingsSection } from "../../../components/SettingsLayout";
+import { BrowserPasswordVault } from "./BrowserPasswordVault";
 
 type AccountAction = Parameters<typeof accountCommand>[1];
 type AccountOptions = NonNullable<Parameters<typeof accountCommand>[2]>;
 type Confirmation = { action: "reset" | "delete"; account: WebsiteAccount; owner: string };
 
 async function readOwner() {
-  const response = await fetch("/api/automation/identity", { cache: "no-store", signal: AbortSignal.timeout(8000) });
+  const response = await fetch("/api/automation/identity", { cache: "no-store", signal: AbortSignal.timeout(20000) });
   const identity = await response.json();
   if (!response.ok || typeof identity.ownerKey !== "string") throw new Error(response.status === 401 ? "authenticationRequired" : "identityUnavailable");
   return identity.ownerKey as string;
@@ -34,6 +35,7 @@ export function BrowserSettings({ embedded = false }: { embedded?: boolean }) {
   const [createOpen, setCreateOpen] = useState(false), [name, setName] = useState(""), [website, setWebsite] = useState("");
   const [editing, setEditing] = useState<{ id: string; owner: string } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [vaultRefresh, setVaultRefresh] = useState(0);
   const alive = useRef(false), reading = useRef(false), acting = useRef(false), generation = useRef(0);
   const loadedOwner = useRef<string | null>(null);
 
@@ -55,6 +57,7 @@ export function BrowserSettings({ embedded = false }: { embedded?: boolean }) {
       if (alive.current && token === generation.current) {
         if (loadedOwner.current && loadedOwner.current !== currentOwner) { setCreateOpen(false); setEditing(null); setConfirmation(null); setName(""); setWebsite(""); }
         loadedOwner.current = currentOwner; setOwner(currentOwner); setAccounts(data.accounts);
+        setVaultRefresh(n => n + 1);
       }
     } catch (cause) {
       if (alive.current && token === generation.current) { setOwner(null); setAccounts([]); setCreateOpen(false); setEditing(null); setConfirmation(null); setName(""); setWebsite(""); setError(errorMessage(cause)); }
@@ -80,6 +83,7 @@ export function BrowserSettings({ embedded = false }: { embedded?: boolean }) {
       if (await readOwner() !== expectedOwner) throw new Error("authenticationRequired");
       if (!alive.current || token !== generation.current) return false;
       setAccounts(data.accounts);
+      if (action === "delete") setVaultRefresh(n => n + 1);
       window.dispatchEvent(new Event("eureka:browser-environments-changed"));
       return true;
     } catch (cause) {
@@ -111,7 +115,7 @@ export function BrowserSettings({ embedded = false }: { embedded?: boolean }) {
   const accountName = (account: WebsiteAccount) => account.id === DEFAULT_BROWSER_ID ? t("browserSettings.default") : account.name;
 
   function passwordRow(account: WebsiteAccount) {
-    return <SettingsRow label={t("browserSettings.passwordSaving")} description={t("browserSettings.passwordDescription")} htmlFor={`browser-password-${account.id}`}>
+    return <SettingsRow label={t("browserSettings.passwordSaving")} description={t("browserSettings.passwordDescription")} help={t("browserSettings.passwordHelp")} htmlFor={`browser-password-${account.id}`}>
       <Switch id={`browser-password-${account.id}`} checked={account.passwordAutosave} disabled={disabled} onCheckedChange={enabled => void change("passwords", { id: account.id, enabled })} />
     </SettingsRow>;
   }
@@ -131,7 +135,7 @@ export function BrowserSettings({ embedded = false }: { embedded?: boolean }) {
     {error && !createOpen && !confirmation && <p role="alert" className="m-0 text-sm text-[var(--danger,#b42318)]">{error}</p>}
     {desktop === null || loading && !accounts.length ? <p role="status" className="text-sm text-[var(--text-muted)]">{t("browserSettings.loading")}</p> : !desktop ? <SettingsCard className="px-4"><SettingsRow label={t("browserSettings.desktopOnly")} description={t("browserSettings.desktopDescription")}><span /></SettingsRow></SettingsCard> : <>
       {owner && <SettingsCard className="divide-y divide-[var(--border)] px-4">
-        <SettingsRow label={t("browserSettings.selectEnvironment")} description={t("browserSettings.environmentsDescription")} htmlFor="managed-browser-environment">
+        <SettingsRow label={t("browserSettings.selectEnvironment")} description={t("browserSettings.environmentsDescription")} help={t("browserSettings.environmentsHelp")} htmlFor="managed-browser-environment">
           <Select items={available.map(account => ({ value: account.id, label: accountName(account) }))} value={selectedAccount?.id ?? null} disabled={disabled || !available.length} onValueChange={value => { if (value) setSelectedId(value); }}>
             <SelectTrigger id="managed-browser-environment" className="h-9 w-[220px] max-w-[65vw]"><SelectValue placeholder={t("browserSettings.empty")}/></SelectTrigger>
             <SelectContent>{available.map(account => <SelectItem key={account.id} value={account.id}>{accountName(account)}</SelectItem>)}</SelectContent>
@@ -139,6 +143,7 @@ export function BrowserSettings({ embedded = false }: { embedded?: boolean }) {
         </SettingsRow>
         {selectedAccount ? <><SettingsRow label={accountName(selectedAccount)} description={selectedAccount.id === DEFAULT_BROWSER_ID ? t(selectedAccount.inUse ? "browserSettings.inUseHint" : "browserSettings.defaultDescription") : `${selectedAccount.origin}${selectedAccount.inUse ? ` · ${t("browserSettings.inUseHint")}` : ""}`}>{management(selectedAccount)}</SettingsRow>{passwordRow(selectedAccount)}</> : <SettingsRow label={t("browserSettings.empty")} description={t("browserSettings.emptyDescription")}><span /></SettingsRow>}
       </SettingsCard>}
+      {owner && <BrowserPasswordVault owner={owner} accounts={available} selectedEnvId={selectedAccount?.id ?? DEFAULT_BROWSER_ID} refreshToken={vaultRefresh} />}
       {pending.length > 0 && <SettingsSection title={t("browserSettings.pendingCleanup")} description={t("browserSettings.cleanupDescription")}>
         <SettingsCard className="divide-y divide-[var(--border)] px-4">{pending.map(account => <SettingsRow key={account.id} label={accountName(account)} description={account.deleted ? t("browserSettings.deletedPending") : t("browserSettings.retiredPending")}>
           <Button variant="outline" size="sm" disabled={disabled || account.inUse} onClick={() => void change("cleanup", { id: account.id })}>{t("browserSettings.retryCleanup")}</Button>

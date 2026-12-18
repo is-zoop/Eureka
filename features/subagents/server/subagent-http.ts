@@ -14,7 +14,7 @@ export async function respondToSubagentRequest(request: Request, action: () => u
     }
     return Response.json(result, { status, headers });
   } catch (error) {
-    return error instanceof SubagentError
+    return SubagentError.is(error)
       ? Response.json({ error: error.code }, { status: error.status, headers })
       : Response.json({ error: "storageError" }, { status: 500, headers });
   }
@@ -41,7 +41,7 @@ export async function readSubagentRequest(request: Request, maxBytes = 256 * 102
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new SubagentError("invalidInput", 400);
     return value;
   } catch (error) {
-    if (error instanceof SubagentError) throw error;
+    if (SubagentError.is(error)) throw error;
     throw new SubagentError("invalidInput", 400);
   } finally {
     reader.releaseLock();

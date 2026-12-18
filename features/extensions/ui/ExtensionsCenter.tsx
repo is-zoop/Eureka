@@ -1,5 +1,6 @@
 "use client";
 
+import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 import { describeExtensionError } from "@/features/extensions/shared/extension-errors";
 import { useLocalAutomationPlugins } from "@/features/extensions/client/use-local-automation-plugins";
 import { useInstalledCapabilities } from "@/features/extensions/client/use-installed-capabilities";
@@ -217,7 +218,7 @@ function OrganizationExtensionsPage({ kind, scope, onManage, cwd, sessionId, vie
   const [items, setItems] = useState<OrganizationExtension[]>(() => cached?.items ?? []);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>({ kind: "all" });
-  const [viewMode, setViewMode] = useState<ViewMode>(() => typeof window !== "undefined" && window.localStorage.getItem("eureka-organization-extensions-view") === "table" ? "table" : "cards");
+  const [viewMode, setViewMode] = useState<ViewMode>(() => typeof window !== "undefined" && browserPreferenceStorage.getItem("eureka-organization-extensions-view") === "table" ? "table" : "cards");
   const [installBusyId, setInstallBusyId] = useState<string | null>(null);
   const [installSuccessId, setInstallSuccessId] = useState<string | null>(null);
   const [installedActionBusyId, setInstalledActionBusyId] = useState<string | null>(null);
@@ -358,7 +359,7 @@ function OrganizationExtensionsPage({ kind, scope, onManage, cwd, sessionId, vie
     return () => controller.abort();
   }, [load]);
   useEffect(() => { if (cached) setItems(cached.items); }, [cached]);
-  useEffect(() => { window.localStorage.setItem("eureka-organization-extensions-view", viewMode); }, [viewMode]);
+  useEffect(() => { browserPreferenceStorage.setItem("eureka-organization-extensions-view", viewMode); }, [viewMode]);
   useEffect(() => {
     if (categories) return;
     const controller = new AbortController();

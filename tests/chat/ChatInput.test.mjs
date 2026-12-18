@@ -320,6 +320,16 @@ test("selected built-in commands have a removable row above the message text", (
   }
 });
 
+test("the subagent composer places its add button and original send action around the named input", () => {
+  const html = renderToStaticMarkup(React.createElement(I18nProvider, null,
+    React.createElement(ChatInput, { onSend() {}, onAbort() {}, isStreaming: false, subagentChat: true, subagentName: "Duck" }),
+  ));
+  const composer = html.slice(html.indexOf('data-subagent-composer="true"'));
+  assert.match(composer, /class="composer-add-button [^"]*"[^>]*data-subagent="true"[\s\S]*?<textarea[^>]*placeholder="Message Duck"[\s\S]*?data-composer-actions="true"[\s\S]*?class="eureka-composer-action"[^>]*>.*?Send/s);
+  assert.equal((composer.match(/class="composer-add-button /g) ?? []).length, 1);
+  assert.doesNotMatch(composer, /microphone|voice input/i);
+});
+
 test("text uses the full composer width during both idle and streaming runs", () => {
   const draftKey = "composer-width-regression";
   setDraft(draftKey, { value: "筛选条件固定显示两个条件，多的条件使用滚动条滚动展示", images: [] });

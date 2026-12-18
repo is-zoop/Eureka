@@ -39,6 +39,12 @@ OAuth 刷新已收到旋转令牌时，即使原工具调用被取消，也会�
 
 Haze 服务当前采用 `direct` 曝光：连接完成后可直接调用原生工具。新原生配置也可以使用 `deferred` 或 `codemode`，相应 SDK 工具已加载；设置页新建服务默认采用 `direct`。
 
+## 运行时维护约束
+
+- 常规会话先安装 `installHazeManagedMcpRuntime`，再安装 `installNativeMcpRuntime`。宿主通过 `haze-native-mcp-bindings.ts` 绑定服务身份与地址，直接调用、资源读取和 Codemode 都在 HTTP 边界校验。工具名前缀不能证明服务身份。
+- 浏览器交接必须同时清除文本和结构化结果中的临时链接，覆盖 `details` 之外的数据及 Codemode 嵌套调用。
+- `server/agent/rpc-manager.ts` 的 `shutdown()` 会显式触发 `session_shutdown`。直接调用 SDK 的 `dispose()` 不会触发该事件，因此 `destroy()` 必须在 SDK 释放前调用 `disposeNativeMcpRuntime()`，关闭传输并按返回的原会话 ID 清理绑定、状态和插件快照。分叉流程见[会话分支](session-history.md#session-files-and-branches)。
+
 ## 新配置约定
 
 - 用户配置：`~/.pi/agent/mcp.json`；设置了 `PI_CODING_AGENT_DIR` 时使用该目录。

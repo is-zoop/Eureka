@@ -12,7 +12,7 @@ const render = (element) => renderToStaticMarkup(React.createElement(I18nProvide
 test("settings distinguish new-session defaults from existing session permissions", () => {
   const html = render(React.createElement(DefaultToolPermissionsSettings));
   assert.match(html, /Default tool permissions for new sessions/);
-  assert.match(html, /Existing sessions keep their permissions/);
+  assert.match(html, /Applies to new sessions only; existing sessions are unchanged\./);
   assert.match(html, /<button[^>]+aria-label="Default tool permissions for new sessions"/);
   assert.match(html, />Default<\/span>/);
   assert.doesNotMatch(html, /type="radio"|<fieldset/);

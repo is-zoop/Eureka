@@ -8,6 +8,7 @@
     "core:event:allow-unlisten",
     "core:window:allow-start-resize-dragging",
     "allow-desktop-window-action",
+    "allow-desktop-pet-surface",
     "allow-desktop-menu-titlebar"
   ]
 }

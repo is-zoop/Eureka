@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import { createJiti } from "jiti";
@@ -21,7 +21,11 @@ test("a recording creates and updates a dormant session with real history entrie
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
   });
-  const { POST } = await createJiti(import.meta.url, { tsconfigPaths: true }).import("../../app/api/browser-recordings/route.ts");
+  const routeJiti = createJiti(import.meta.url, {
+    tsconfigPaths: true,
+    alias: { "server-only": resolve("node_modules/next/dist/compiled/server-only/empty.js") },
+  });
+  const { POST } = await routeJiti.import("../../app/api/browser-recordings/route.ts");
   const response = await POST(new Request("http://127.0.0.1:8080/api/browser-recordings", {
     method: "POST",
     headers: { host: "127.0.0.1:8080", "Content-Type": "application/json" },
