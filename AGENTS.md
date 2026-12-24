@@ -3,6 +3,12 @@
 Eureka runs Pi AgentSession in a Next.js server with a Tauri desktop shell.
 Keep changes scoped to the requested behavior. Preserve unrelated working-tree edits.
 
+## Git and GitHub
+
+- Use `origin/codex/desktop-release` as the standing branch for pushes. Reuse it for future changes unless the user specifies another branch.
+- Open pull requests from `codex/desktop-release` to `main`. After a squash merge, fetch and merge `origin/main` into `codex/desktop-release` before opening the next pull request so the comparison starts from the latest `main`.
+- Pushes to `codex/desktop-release` trigger the desktop release workflow. Keep both `main` and `codex/desktop-release` when cleaning up merged topic branches.
+
 ## Development and verification
 
 - Web dev server: `npm run dev` on `127.0.0.1:8080`. Desktop: `npm run desktop:dev` (see [desktop setup](desktop/README.md)).

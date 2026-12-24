@@ -169,7 +169,8 @@ export function getSubagentAvatar(agentDir: string, id: string, revision: string
 
 type SavedFields = Pick<SubagentDefinition, "name" | "description" | "systemPrompt" | "model" | "thinkingLevel" | "skills" | "connectorIds" | "capabilities" | "toolPermissions">;
 
-export function writeSubagent(agentDir: string, fields: SavedFields, previous?: SubagentDefinition, avatar?: SubagentAvatarInput) {
+export function writeSubagent(agentDir: string, fields: SavedFields, previous?: SubagentDefinition, avatar?: SubagentAvatarInput,
+  commitBindings?: (id: string) => () => void) {
   const directory = join(agentDir, "eureka-subagents");
   if (!directoryExists(directory)) mkdirSync(directory, { recursive: true, mode: 0o700 });
   const record = previous ? getSubagentRecord(agentDir, previous.id) : undefined;
@@ -191,6 +192,12 @@ export function writeSubagent(agentDir: string, fields: SavedFields, previous?: 
     ...(storedAvatar ? { avatar: summarizeAvatar(storedAvatar) } : {}),
   };
   // Keep the image and its profile in the same atomic write.
-  writePrivateFileAtomicSync(join(directory, `${subagent.id}.json`), `${JSON.stringify({ ...subagent, avatar: storedAvatar ?? undefined }, null, 2)}\n`);
+  const rollback = commitBindings?.(subagent.id);
+  try {
+    writePrivateFileAtomicSync(join(directory, `${subagent.id}.json`), `${JSON.stringify({ ...subagent, avatar: storedAvatar ?? undefined }, null, 2)}\n`);
+  } catch (error) {
+    rollback?.();
+    throw error;
+  }
   return subagent;
 }

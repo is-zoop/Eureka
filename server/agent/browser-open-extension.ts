@@ -12,6 +12,7 @@ import { browserOwner, getBrowserCookies, openBrowser } from "../browser/browser
 import { isSessionPromptSuppressed } from "./session-prompt-policy";
 import { BROWSER_OPEN_TOOLS, GET_BROWSER_COOKIES_TOOL, LOGIN_BROWSER_TOOL, OPEN_BROWSER_TOOL, READ_BROWSER_TOOL } from "./browser-open-tools";
 import { VISUAL_BROWSER_TOOL } from "./browser-open-tools";
+import { chatDownload, chatVisualParameters, downloadGuide } from "./chat-download";
 import { executeVisual, visualGuide, visualParameters } from "./browser-visual";
 
 export { BROWSER_OPEN_TOOLS, GET_BROWSER_COOKIES_TOOL, LOGIN_BROWSER_TOOL, OPEN_BROWSER_TOOL, READ_BROWSER_TOOL };
@@ -128,7 +129,7 @@ export function createBrowserOpenExtension(dependencies: {
         ];
         pi.setActiveTools([...active, ...enabledTools]);
         if (typeof event.systemPrompt === "string" && event.systemPrompt.trim() && (subagentMode || client?.readBrowser || client?.visualBrowser)) {
-          return { systemPrompt: [event.systemPrompt, subagentMode && SUBAGENT_BROWSER_INSTRUCTIONS, client?.readBrowser && READ_GUIDANCE, client?.visualBrowser && VISUAL_BROWSER_TOOL + ": " + visualGuide].filter(Boolean).join("\n\n") };
+          return { systemPrompt: [event.systemPrompt, subagentMode && SUBAGENT_BROWSER_INSTRUCTIONS, client?.readBrowser && READ_GUIDANCE, client?.visualBrowser && VISUAL_BROWSER_TOOL + ": " + visualGuide, !subagentMode && client?.visualBrowser && downloadGuide].filter(Boolean).join("\n\n") };
         }
       });
 
@@ -152,15 +153,22 @@ export function createBrowserOpenExtension(dependencies: {
       pi.registerTool({
         name: VISUAL_BROWSER_TOOL, label: "观察和操作网页", defaultActive: false, executionMode: "sequential",
         description: "Observe or operate the current desktop sidebar website. " + visualGuide,
-        parameters: visualParameters,
+        parameters: subagentMode ? visualParameters : chatVisualParameters,
         async execute(_id, input, signal, _update, ctx) {
           const manager = ctx.sessionManager;
           const client = recordingReplayClient(manager);
           const valid = () => isToolAuthorized(VISUAL_BROWSER_TOOL, manager) && client === recordingReplayClient(manager);
           if (!valid() || !client?.visualBrowser) return result({error:"视觉操作不可用，请检查权限；如为短信/扫码/人脸等验证，请由用户手动完成。"},true);
           const canInput = subagentMode || pi.getActiveTools().some(name => ["write","edit","bash","powershell"].includes(name));
-          return executeVisual(client,input,async args => {
+          const clean = { ...input } as Record<string, unknown>;
+          const { downloadDirectory, downloadName } = clean;
+          delete clean.downloadDirectory;
+          delete clean.downloadName;
+          delete clean.chatDownload;
+          return executeVisual(client,clean,async args => {
             signal?.throwIfAborted();
+            const target = !subagentMode && canInput ? chatDownload(client.prompt, args, downloadDirectory, downloadName) : undefined;
+            if (target) args.chatDownload = target;
             const reply = await client.visualBrowser!(chatBrowserId(manager.getSessionId()), args, signal);
             signal?.throwIfAborted();
             if (blockedLoginState && verificationPending() && verificationResolved(reply, args.action)) blockedLoginState = null;

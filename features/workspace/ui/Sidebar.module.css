@@ -359,32 +359,67 @@
   font-weight: 400;
 }
 
-.treeList { padding: 8px 12px 12px; }
+.treeList { padding: 6px 8px 12px; }
 .treeNode { min-width: 0; }
-.treeRow { display: flex; align-items: center; min-height: 28px; border-radius: 8px; transition: background-color 100ms ease; }
+.treeRow { display: flex; align-items: center; min-height: 24px; border-radius: 6px; transition: background-color 100ms ease; }
 .treeRow:hover { background: color-mix(in srgb, var(--text) 3.8%, var(--sidebar-bg)); }
 .treeRow[data-selected="true"] { background: var(--bg-panel); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.045), inset 0 0 0 1px var(--border); }
 :global(html.dark) .treeRow[data-selected="true"] { background: var(--bg-selected); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.055), inset 0 0 0 1px rgba(255, 255, 255, 0.085); }
 .treeRow:active { background: color-mix(in srgb, var(--text) 8%, var(--sidebar-bg)); }
 .treeRow:focus-within { outline: none; }
 .treeRow:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
-.treeButton { flex: 1; justify-content: flex-start; width: 100%; min-width: 0; height: 28px; gap: 6px; padding: 4px 8px; border-radius: inherit; color: var(--text); font: 400 13px/20px var(--font-ui); text-align: left; user-select: none; cursor: pointer; }
+.treeButton { flex: 1; justify-content: flex-start; width: 100%; min-width: 0; height: 24px; gap: 6px; padding: 0 8px; border-radius: inherit; color: var(--text); font: 400 13px/20px var(--font-ui); text-align: left; user-select: none; cursor: pointer; }
 .treeButton:hover { background: transparent; }
 .treeButton:focus-visible { outline: none; }
 .treeChevron { flex-shrink: 0; margin-inline-end: -4px; transform: rotate(0); transition: transform 150ms ease; }
 .treeChevron[data-open="true"] { transform: rotate(90deg); }
-.treeName { flex: 1; min-width: 0; overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
-.treeChildren { margin-inline-start: 16px; }
+.treeChevronSpacer { width: 14px; flex-shrink: 0; margin-inline-end: -4px; }
+.treeName { flex: 1; min-width: 0; overflow: hidden; color: color-mix(in srgb, var(--text) 78%, var(--text-muted)); text-overflow: ellipsis; white-space: nowrap; transition: color 120ms ease; }
+.treeRow:hover .treeName,
+.treeRow:focus-within .treeName,
+.treeRow[data-selected="true"] .treeName { color: var(--text); }
+.treeRow[data-selected="true"] .treeName { font-weight: 500; }
+.treeChildren { margin-inline-start: 14px; }
 .treeContent { height: var(--collapsible-panel-height); overflow: hidden; transition: height 180ms ease, opacity 150ms ease; }
 .treeContent[data-starting-style], .treeContent[data-ending-style] { height: 0; opacity: 0; }
-.treeActions { display: flex; flex-shrink: 0; align-items: center; gap: 4px; padding-right: 8px; }
+.treeActions { display: flex; flex-shrink: 0; align-items: center; gap: 4px; padding-right: 6px; }
 .treeAction { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; gap: 4px; height: 20px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-panel); color: var(--text-muted); font-size: 11px; font-weight: 500; text-decoration: none; white-space: nowrap; cursor: pointer; }
 .treeAction:hover { background: var(--bg-selected); }
 .treeMention { padding-inline: 8px; color: var(--accent); }
-.treeEmpty { display: flex; align-items: center; height: 28px; padding-left: 8px; color: var(--text-muted); font-size: 12px; }
+.treeEmpty { display: flex; align-items: center; height: 24px; padding-left: 24px; color: var(--text-muted); font-size: 12px; }
+
+.changesPanel { padding: 0 8px 8px; }
+.changesStickyHeader { position: sticky; top: 0; z-index: 2; padding: 6px 0 4px; background: var(--sidebar-bg); }
+.changesToolbar { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.changesFilterBox { display: flex; flex: 1; min-width: 0; align-items: center; gap: 5px; height: 26px; padding: 0 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-panel); transition: border-color 120ms ease; }
+.changesFilterBox:focus-within { border-color: var(--input-focus-border); }
+.changesFilterIcon { flex-shrink: 0; color: var(--text-dim); }
+.changesFilterInput { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: var(--text); font: 400 12px/18px var(--font-ui); }
+.changesFilterInput::placeholder { color: var(--text-placeholder); }
+.changesFilterClear { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-dim); cursor: pointer; }
+.changesFilterClear:hover { background: var(--bg-hover); color: var(--text); }
+.changesViewToggle { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-panel); color: var(--text-muted); cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
+.changesViewToggle:hover { background: var(--bg-hover); color: var(--text); }
+.changesViewToggle[aria-pressed="true"] { background: var(--bg-selected); color: var(--text); }
+.changesSummary { display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.changeFolderRow { display: flex; width: 100%; align-items: center; gap: 5px; height: 24px; padding-right: 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font: 400 13px/20px var(--font-ui); text-align: left; cursor: pointer; transition: background-color 100ms ease, color 120ms ease; }
+.changeFolderRow:hover { background: color-mix(in srgb, var(--text) 3.8%, var(--sidebar-bg)); color: var(--text); }
+.changeFolderChevron { flex-shrink: 0; color: var(--text-muted); transform: rotate(-90deg); transition: transform 150ms ease; }
+.changeFolderChevron[data-open="true"] { transform: rotate(0); }
+.changeFolderLabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.changeFolderCount { flex-shrink: 0; color: var(--text-dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+.changeRow { display: flex; width: 100%; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; font: 400 13px/20px var(--font-ui); cursor: pointer; user-select: none; transition: background-color 100ms ease; }
+.changeRow:hover, .changeRow:focus-visible { background: color-mix(in srgb, var(--text) 3.8%, var(--sidebar-bg)); }
+.changeRow:focus-visible, .changeFolderRow:focus-visible, .changesViewToggle:focus-visible, .changesFilterClear:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.changeName { display: flex; flex: 1; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; line-height: 20px; }
+.changeBaseName { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: color-mix(in srgb, var(--text) 78%, var(--text-muted)); transition: color 120ms ease; }
+.changeRow:hover .changeBaseName, .changeRow:focus-visible .changeBaseName { color: var(--text); }
+.changeDirectory { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); font-size: 11px; }
+.changeStats { display: inline-flex; flex-shrink: 0; gap: 5px; font-size: 11px; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.changesEmpty { padding: 18px 10px; text-align: center; color: var(--text-muted); font-size: 12px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .agentTitle, .panelTabIndicator, .treeRow, .treeChevron, .treeContent { transition: none; }
+  .agentTitle, .panelTabIndicator, .treeRow, .treeChevron, .treeName, .treeContent, .changeRow, .changeBaseName, .changeFolderChevron { transition: none; }
 }
 
 .accountFooter {

@@ -16,7 +16,8 @@ import type { PluginConfirmation } from "./OrganizationPluginDialog";
 import { ExtensionNotice as NotificationNotice } from "./ExtensionNotice";
 import { notify } from "@/features/workspace/shared/notification-store";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckIcon, ChevronDownIcon, ClockIcon, CpuIcon, EyeIcon, LayersIcon, LayoutGridIcon, LayoutListIcon, PackagePlusIcon, PlugIcon, RefreshCwIcon, SearchIcon, SlidersHorizontalIcon, StarIcon, Trash2Icon } from "lucide-react";
+import dynamic from "next/dynamic";
+import { LibraryIcon, CheckIcon, CpuIcon, EyeIcon, LayersIcon, PackagePlusIcon, PlugIcon, RefreshCwIcon, SearchIcon, SlidersHorizontalIcon, Trash2Icon } from "lucide-react";
 import { SkillsConfig } from "./SkillsConfig";
 import { InstalledCapabilitiesSidebar, type ExtensionSection } from "./InstalledCapabilitiesSidebar";
 import { LocalAutomationPluginDetails } from "./LocalAutomationPluginDetails";
@@ -28,13 +29,18 @@ import { McpConfig } from "./McpConfig";
 import { Button } from "../../../components/ui/button";
 import { RemovalDialog } from "./RemovalDialog";
 import { Card, CardContent } from "../../../components/ui/card";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "../../../components/ui/dropdown-menu";
+import { FilterMenu, ViewToggle, type Filter, type ViewMode } from "./MarketControls";
+import { useKnowledgeCatalog } from "@/features/knowledge/client/use-knowledge-catalog";
+import { useKnowledgeMarket } from "@/features/knowledge/client/use-knowledge-market";
 import { Input } from "../../../components/ui/input";
 import { Switch } from "../../../components/ui/switch";
 import { HazeCapabilityInstallDialog, HazeMcpConfigDialog, type InstallScope, type McpRuntimeOptions } from "./HazeCapabilityDialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip";
 import type { OrganizationExtensionDetailItem } from "./OrganizationExtensionDetails";
 import { useI18n } from "@/hooks/useI18n";
+
+const KnowledgeMarket = dynamic(() => import("@/features/knowledge/ui/KnowledgeMarket").then(module => module.KnowledgeMarket));
+const KnowledgeCenter = dynamic(() => import("@/features/knowledge/ui/KnowledgeCenter").then(module => module.KnowledgeCenter));
 
 type OrganizationSection = ExtensionSection;
 type ExtensionView = "installed" | "market";
@@ -44,15 +50,13 @@ type InstalledSelection = {
   plugin?: { source: string; scope: InstallScope; requestId: number };
   mcp?: { name: string; scope: InstallScope; requestId: number };
 };
-type ViewMode = "cards" | "table";
-type Filter = { kind: "all" | "favorites" | "frequent" } | { kind: "category"; categoryId: number };
 type OrganizationExtension = OrganizationExtensionDetailItem & { categoryId: number | null };
 type OrganizationCategory = { id: number; name: string };
 type LoadState = "loading" | "ready" | "empty" | "unauthenticated" | "forbidden" | "error";
 type OrganizationCache = Partial<Record<OrganizationSection, { items: OrganizationExtension[] }>>;
 type InstalledCapability = { capabilityId: string; name: string; type: "Skill" | "MCP" | "Plugin"; version: string; scope: InstallScope; installedAt: string; disabled: boolean; plugin?: { state: string }; lifecycle?: McpRuntimeOptions["lifecycle"]; idleTimeout?: number; exposure?: McpRuntimeOptions["exposure"] };
 type ListedCapability = OrganizationExtension & { installation?: InstalledCapability; marketUnavailable?: boolean; installedAt?: string; disabled?: boolean; marketVersion?: string; plugin?: { state: string }; lifecycle?: McpRuntimeOptions["lifecycle"]; idleTimeout?: number; exposure?: McpRuntimeOptions["exposure"] };
-type Props = { active?: boolean; sidebarOpen?: boolean; installedRevision?: number; organizationPluginsRequest?: number; cwd: string; sessionId: string | null; guest?: boolean; workspaceIdentity?: string | null; onReloaded?: () => void; onInstalledChange?: () => void; onTrustProject?: () => void; onShowSidebar?: () => void; onCloseExtensionDetails?: () => void; onOpenExtensionDetails: (item: OrganizationExtensionDetailItem, onFavoriteChange: (id: string, isFavorite: boolean) => void) => void };
+type Props = { initialKnowledge?: boolean; active?: boolean; sidebarOpen?: boolean; installedRevision?: number; organizationPluginsRequest?: number; cwd: string; sessionId: string | null; guest?: boolean; workspaceIdentity?: string | null; onReloaded?: () => void; onInstalledChange?: () => void; onTrustProject?: () => void; onShowSidebar?: () => void; onCloseExtensionDetails?: () => void; onOpenExtensionDetails: (item: OrganizationExtensionDetailItem, onFavoriteChange: (id: string, isFavorite: boolean) => void) => void };
 
 function ExtensionIcon({ kind }: { kind: OrganizationSection }) {
   const common = { width: 16, height: 16, "aria-hidden": true };
@@ -82,31 +86,6 @@ function compareVersions(localVersion: string, remoteVersion: string) {
 function hasSkillUpdate(item: ListedCapability) {
   if (item.type === "MCP" || !item.marketVersion) return false;
   return compareVersions(item.version, item.marketVersion) < 0;
-}
-
-function getFilterLabel(filter: Filter, categories: OrganizationCategory[], t: (key: string) => string) {
-  if (filter.kind === "favorites") return t("extensions.favorites");
-  if (filter.kind === "frequent") return t("extensions.frequent");
-  if (filter.kind === "category") return categories.find((category) => category.id === filter.categoryId)?.name ?? t("extensions.businessCategories");
-  return t("extensions.allCapabilities");
-}
-
-function ViewToggle({ viewMode, onChange }: { viewMode: ViewMode; onChange: (viewMode: ViewMode) => void }) {
-  const { t } = useI18n();
-  const buttonClass = (active: boolean) => `grid h-7 w-7 place-items-center rounded-[calc(var(--radius-control)-2px)] transition-colors ${active ? "bg-[var(--bg-selected)] text-[var(--text)] shadow-sm" : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"}`;
-  return <div className="flex items-center rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--bg-hover)] p-0.5">
-    <Tooltip><TooltipTrigger render={<button type="button" aria-label={t("extensions.cardView")} className={buttonClass(viewMode === "cards")} onClick={() => onChange("cards")}><LayoutGridIcon className="h-4 w-4" /></button>} /><TooltipContent>{t("extensions.cardView")}</TooltipContent></Tooltip>
-    <Tooltip><TooltipTrigger render={<button type="button" aria-label={t("extensions.tableView")} className={buttonClass(viewMode === "table")} onClick={() => onChange("table")}><LayoutListIcon className="h-4 w-4" /></button>} /><TooltipContent>{t("extensions.tableView")}</TooltipContent></Tooltip>
-  </div>;
-}
-
-function FilterMenu({ filter, categories, items, onChange }: { filter: Filter; categories: OrganizationCategory[]; items: OrganizationExtension[]; onChange: (filter: Filter) => void }) {
-  const { t } = useI18n();
-  const active = (next: Filter) => next.kind === filter.kind && (next.kind !== "category" || filter.kind === "category" && next.categoryId === filter.categoryId);
-  const countFor = (categoryId: number) => items.filter((item) => item.categoryId === categoryId).length;
-  const itemClass = (selected: boolean) => `min-w-48 cursor-pointer text-[13px] text-[var(--text)] ${selected ? "font-medium" : "hover:bg-[var(--bg-hover)]"}`;
-  const option = (label: string, next: Filter, icon?: React.ReactNode, count?: number) => <DropdownMenuItem key={label} className={itemClass(active(next))} style={active(next) ? { backgroundColor: "var(--bg-selected)" } : undefined} onClick={() => onChange(next)}>{icon}{label}{typeof count === "number" && <span className="ml-auto rounded-full bg-[var(--bg-hover)] px-1.5 py-0.5 text-[11px] tabular-nums text-[var(--text-muted)]">{count}</span>}</DropdownMenuItem>;
-  return <DropdownMenu><DropdownMenuTrigger render={<button type="button" className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--bg-panel)] px-3 text-[13px] font-medium text-[var(--text)] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"><SlidersHorizontalIcon className="h-3.5 w-3.5" />{getFilterLabel(filter, categories, t)}<ChevronDownIcon className="h-3.5 w-3.5 text-[var(--text-muted)]" /></button>} /><DropdownMenuContent className="w-56"><DropdownMenuGroup>{option(t("extensions.allCapabilities"), { kind: "all" }, undefined, items.length)}{option(t("extensions.favorites"), { kind: "favorites" }, <StarIcon className="h-3.5 w-3.5" />, items.filter((item) => item.isFavorite).length)}{option(t("extensions.frequent"), { kind: "frequent" }, <ClockIcon className="h-3.5 w-3.5" />, items.filter((item) => item.calls >= 1000).length)}</DropdownMenuGroup><DropdownMenuSeparator /><DropdownMenuGroup><DropdownMenuLabel className="px-2 py-1.5 text-[13px] text-[var(--text-muted)]">{t("extensions.businessCategories")}</DropdownMenuLabel>{categories.map((category) => option(category.name, { kind: "category", categoryId: category.id }, undefined, countFor(category.id)))}</DropdownMenuGroup></DropdownMenuContent></DropdownMenu>;
 }
 
 function InstallMenu({ item, state, disabled, onInstall }: { item: OrganizationExtension; state: "idle" | "installing" | "installed"; disabled: boolean; onInstall: (item: OrganizationExtension) => void }) {
@@ -414,14 +393,22 @@ function OrganizationExtensionsPage({ kind, scope, onManage, cwd, sessionId, vie
 
   return <><div className="flex h-full min-h-0 flex-col bg-[var(--chat-bg)]">{!showInstalled && <div className="shrink-0 border-b border-[var(--border)] bg-[var(--bg-panel)] px-4 py-3"><div className="flex flex-col gap-3 sm:flex-row sm:items-center">{!showInstalled && <><FilterMenu filter={filter} categories={availableCategories} items={items} onChange={setFilter} /><div className="relative min-w-0 flex-1 sm:max-w-md"><SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" /><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("extensions.search")} className="h-8 bg-[var(--bg-panel)] pl-9 pr-3 text-[13px] text-[var(--text)] placeholder:text-[13px] focus-visible:border-[var(--border)]" /></div></>}<div className="flex items-center gap-2 sm:ml-auto"><ViewToggle viewMode={viewMode} onChange={setViewMode} /></div></div></div>}<div className={`min-h-0 flex-1 overflow-y-auto px-4 pt-4 ${showInstalled ? "pb-6" : "pb-4"}`}>{!showInstalled && installedState === "error" ? <div role="alert" className="mb-4 flex items-center gap-3"><p className="text-sm text-[var(--text-muted)]">{t("extensions.installedLoadFailed")}</p><Button variant="outline" size="sm" onClick={() => setInstallationRevision(current => current + 1)}>{t("context.retry")}</Button></div> : null}{showInstalled && installedState === "loading" ? <div className="grid min-h-72 place-items-center text-sm text-[var(--text-muted)]">{t("extensions.installedLoading")}</div> : showInstalled && installedState === "error" ? <NotificationNotice type="error" message={t("extensions.installedLoadFailed")} />  : showInstalled ? visibleItems[0] ? <InstalledCapabilityManagement item={visibleItems[0]} scope={installedScope} busy={installedActionBusyId === visibleItems[0].id || toggleBusyId === visibleItems[0].id || installBusyId === visibleItems[0].id} onAction={handleInstalledAction} onSetDisabled={setDisabled} /> : <div className="grid min-h-72 place-items-center text-sm text-[var(--text-muted)]">{emptyText}</div> : viewMode === "cards" ? <CapabilityCards items={visibleItems} onOpenDetails={item => onOpenDetails({ ...item, installScope: installedScope, ...(showInstalled ? { installedScope, isInstalled: true } : {}) })} installBusyId={installBusyId} installSuccessId={installSuccessId} onInstall={beginInstall} installationsReady={installedState === "ready"} onManage={onManage} /> : <CapabilityTable items={visibleItems} onOpenDetails={item => onOpenDetails({ ...item, installScope: installedScope, ...(showInstalled ? { installedScope, isInstalled: true } : {}) })} installBusyId={installBusyId} installSuccessId={installSuccessId} onInstall={beginInstall} installationsReady={installedState === "ready"} onManage={onManage} />}</div></div><RemovalDialog open={Boolean(uninstallTarget)} name={uninstallTarget?.item.name ?? ""} allowDeleteData={uninstallTarget?.item.type === "Plugin"} busy={Boolean(installedActionBusyId)} error={uninstallError} onClose={() => { setUninstallTarget(null); setUninstallError(""); }} onConfirm={async deleteData => uninstallTarget ? Boolean(await runInstalledAction(uninstallTarget.item, "uninstall", deleteData, uninstallTarget.scope)) : false} />{installTarget ? <HazeCapabilityInstallDialog operation={pluginOperation} fixedScope={installTargetScope} item={installTarget} cwd={cwd} busy={installBusyId === installTarget.id} onClose={() => setInstallTarget(null)} onConfirm={async (scope, runtime, plugin) => { const installed = await install(installTarget, scope, runtime, plugin); if (installed) setInstallTarget(null); return Boolean(installed); }} /> : null}{mcpConfigTarget ? <HazeMcpConfigDialog item={mcpConfigTarget} initial={{ exposure: mcpConfigTarget.exposure }} busy={installedActionBusyId === mcpConfigTarget.id} onClose={() => setMcpConfigTarget(null)} onConfirm={async (runtime) => { const configured = await configureMcp(mcpConfigTarget, runtime); if (configured) setMcpConfigTarget(null); return configured; }} /> : null}</>;
 }
-export function ExtensionsCenter({ active = true, sidebarOpen = true, installedRevision = 0, cwd, sessionId, guest = false, workspaceIdentity, organizationPluginsRequest = 0, onReloaded, onInstalledChange, onTrustProject, onShowSidebar, onCloseExtensionDetails, onOpenExtensionDetails }: Props) {
+export function ExtensionsCenter({ initialKnowledge = false, active = true, sidebarOpen = true, installedRevision = 0, cwd, sessionId, guest = false, workspaceIdentity, organizationPluginsRequest = 0, onReloaded, onInstalledChange, onTrustProject, onShowSidebar, onCloseExtensionDetails, onOpenExtensionDetails }: Props) {
   const { t } = useI18n();
-  const [group, setGroup] = useState<ExtensionGroup>(guest ? "market" : "organization");
+  const [group, setGroup] = useState<ExtensionGroup>(initialKnowledge ? "local" : guest ? "market" : "organization");
+  const [showKnowledge, setShowKnowledge] = useState(initialKnowledge);
+  const knowledgeEnabled = !guest && Boolean(workspaceIdentity);
+  const knowledgeOpen = knowledgeEnabled && group !== "market" && showKnowledge;
+  const marketOpen = knowledgeOpen && group === "organization";
+  const localKnowledgeOpen = knowledgeOpen && group === "local";
+  const market = useKnowledgeMarket(marketOpen && active ? workspaceIdentity : null);
+  const knowledgeCatalog = useKnowledgeCatalog(localKnowledgeOpen && active ? workspaceIdentity ?? null : null);
+  const [kbHeaderSlot, setKbHeaderSlot] = useState<HTMLDivElement | null>(null);
   const activeGroup = guest && group === "organization" ? "market" : group;
   const [sections, setSections] = useState<Record<ExtensionGroup, ExtensionSection>>({ organization: "skills", market: "skills", local: "skills" });
   const [view, setView] = useState<ExtensionView>("market");
   const [selectedScope, setSelectedScope] = useState<InstallScope>("global");
-  const [localSkillScope, setLocalSkillScope] = useState<InstallScope | null>(null);
+  const [localSkillScope, setLocalSkillScope] = useState<InstallScope>("global");
   const [installedRefresh, setInstalledRefresh] = useState(0);
   const [reloadBusy, setReloadBusy] = useState(false);
   const [reloadRevision, setReloadRevision] = useState(0);
@@ -431,11 +418,12 @@ export function ExtensionsCenter({ active = true, sidebarOpen = true, installedR
   useEffect(() => {
     if (guest || !organizationPluginsRequest || handledMarketRequest.current === organizationPluginsRequest) return;
     handledMarketRequest.current = organizationPluginsRequest;
+    setShowKnowledge(false);
     onCloseExtensionDetails?.(); setGroup("organization"); setSections(current => ({ ...current, organization: "plugins" })); setView("market");
   }, [organizationPluginsRequest, guest, onCloseExtensionDetails]);
   const section = sections[activeGroup];
   const browsingLocalSkills = activeGroup === "local" && section === "skills";
-  const installedScope = browsingLocalSkills ? localSkillScope ?? directory.localSkillScope : selectedScope;
+  const installedScope = browsingLocalSkills ? localSkillScope : selectedScope;
   const pageKey = `${activeGroup}:${section}:${view}${view === "installed" ? `:${installedScope}` : ""}`;
   // Keep visited content mounted so searches, configuration drafts and scroll positions survive navigation.
   const [visited, setVisited] = useState<string[]>([pageKey]);
@@ -445,7 +433,7 @@ export function ExtensionsCenter({ active = true, sidebarOpen = true, installedR
   const cacheOrganizationExtensions = useCallback((section: OrganizationSection, items: OrganizationExtension[]) => setOrganizationCache((current) => ({ ...current, [section]: { items } })), []);
   const updateFavorite = (id: string, isFavorite: boolean) => setOrganizationCache((current) => Object.fromEntries(Object.entries(current).map(([section, entry]) => [section, entry ? { items: entry.items.map((item) => item.id === id ? { ...item, isFavorite } : item) } : entry])) as OrganizationCache);
   const openExtensionDetails = (item: OrganizationExtension) => onOpenExtensionDetails(item, updateFavorite);
-  const browsingLocalPlugins = activeGroup === "local" && section === "plugins";
+  const browsingLocalPlugins = !knowledgeOpen && activeGroup === "local" && section === "plugins";
   const automationPlugins = useLocalAutomationPlugins(active && browsingLocalPlugins, installedListRevision);
   const reloadSession = async () => {
     if (!sessionId || reloadBusy) return;
@@ -499,21 +487,34 @@ export function ExtensionsCenter({ active = true, sidebarOpen = true, installedR
   };
   const changeSource = (source: ExtensionGroup) => {
     if (guest && source === "organization") return;
+    if (source !== activeGroup) setShowKnowledge(false);
+    if (source === "local") {
+      setSelectedScope("global");
+      setLocalSkillScope("global");
+    }
     onCloseExtensionDetails?.(); setView("market"); setGroup(source);
   };
   const changeSection = (next: ExtensionSection) => {
+    setShowKnowledge(false);
     onCloseExtensionDetails?.(); setView("market");
     setSections(current => ({ ...current, [activeGroup]: next }));
   };
   const title = t(`extensions.${section}`);
   return <main className={installedStyles.workspace}>
-    <div style={{ display: sidebarOpen ? "contents" : "none" }}><InstalledCapabilitiesSidebar cwd={cwd} directory={directory} scope={installedScope} onScopeChange={changeScope} selectedKey={view === "installed" ? selectedInstalledItem?.key : undefined} browsing={view === "market"} onSelect={openInstalled} source={activeGroup} section={section} guest={guest} onSourceChange={changeSource} onSectionChange={changeSection} automationPlugins={browsingLocalPlugins && installedScope === "global" ? automationPlugins : undefined} /></div>
+    <div style={{ display: sidebarOpen ? "contents" : "none" }}><InstalledCapabilitiesSidebar cwd={cwd} directory={directory} scope={installedScope} onScopeChange={changeScope} selectedKey={view === "installed" ? selectedInstalledItem?.key : undefined} browsing={!knowledgeOpen && view === "market"}
+      subscriptions={marketOpen ? market : undefined}
+      libraries={localKnowledgeOpen ? knowledgeCatalog : undefined}
+      knowledgeOpen={knowledgeOpen} onKnowledge={knowledgeEnabled ? () => { onCloseExtensionDetails?.(); market.openSubscribed(undefined); setShowKnowledge(true); setView("market"); } : undefined} onSelect={openInstalled} source={activeGroup} section={section} guest={guest} onSourceChange={changeSource} onSectionChange={changeSection} automationPlugins={browsingLocalPlugins && installedScope === "global" ? automationPlugins : undefined} /></div>
     <div data-notification-boundary="30" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="flex min-h-14 shrink-0 items-center gap-3 border-b border-[var(--border)] px-4">
         {onShowSidebar ? <Tooltip><TooltipTrigger render={<button type="button" onClick={onShowSidebar} aria-label={t("sidebar.show")} className="grid h-8 w-8 shrink-0 place-items-center rounded-[var(--radius-control)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18" /></svg></button>} /><TooltipContent>{t("sidebar.show")}</TooltipContent></Tooltip> : null}
-        <h1 className="mr-auto flex items-center gap-2 text-base font-semibold"><ExtensionIcon kind={section} />{title}</h1>
-        {(activeGroup !== "organization" || sessionId) ? <Tooltip><TooltipTrigger render={<span className="inline-flex shrink-0"><Button variant="outline" size="sm" className="shrink-0 gap-1.5" disabled={!sessionId || reloadBusy} aria-busy={reloadBusy} onClick={() => void reloadSession()}><RefreshCwIcon size={14} aria-hidden="true" className={reloadBusy ? "animate-spin" : undefined} />{t("extensions.reload")}</Button></span>} /><TooltipContent>{t(sessionId ? "i18n.reloadSession" : "i18n.openSessionToReload")}</TooltipContent></Tooltip> : null}
+        <h1 className="mr-auto flex items-center gap-2 text-base font-semibold">{knowledgeOpen ? <><LibraryIcon size={16} />{t("extensions.knowledge")}</> : <><ExtensionIcon kind={section} />{title}</>}</h1>
+        {localKnowledgeOpen ? <div ref={setKbHeaderSlot} className="flex shrink-0 items-center gap-2" /> : null}
+        {!knowledgeOpen && (activeGroup !== "organization" || sessionId) ? <Tooltip><TooltipTrigger render={<span className="inline-flex shrink-0"><Button variant="outline" size="sm" className="shrink-0 gap-1.5" disabled={!sessionId || reloadBusy} aria-busy={reloadBusy} onClick={() => void reloadSession()}><RefreshCwIcon size={14} aria-hidden="true" className={reloadBusy ? "animate-spin" : undefined} />{t("extensions.reload")}</Button></span>} /><TooltipContent>{t(sessionId ? "i18n.reloadSession" : "i18n.openSessionToReload")}</TooltipContent></Tooltip> : null}
       </header>
+      {knowledgeOpen && active && (marketOpen
+        ? <KnowledgeMarket key={workspaceIdentity} market={market} />
+        : <KnowledgeCenter key={workspaceIdentity} catalogState={knowledgeCatalog} headerSlot={kbHeaderSlot} />)}
       {visited.map(key => {
         const [source, kind, contentView, scope] = key.split(":") as [ExtensionGroup, OrganizationSection, ExtensionView, InstallScope?];
         const selection = contentView === "installed" ? installedSelections[`${source}:${kind}:${scope}`] : undefined;
@@ -521,17 +522,17 @@ export function ExtensionsCenter({ active = true, sidebarOpen = true, installedR
         const automationItem = automationSelected ? automationPlugins.items.find(item => item.key === selection.item.key) : undefined;
         const viewLabel = contentView === "installed" ? t("extensions.installed") : source === "local" ? null : t("extensions.browseMarket");
         if (source === "organization" && guest) return null;
-        return <div key={key} role="region" aria-label={[t(extensionGroupLabels[source]), t(`extensions.${kind}`), viewLabel].filter(Boolean).join(" · ")} hidden={key !== pageKey} className="min-h-0 flex-1 overflow-hidden" style={{ display: key === pageKey ? "block" : "none" }}>
+        return <div key={key} role="region" aria-label={[t(extensionGroupLabels[source]), t(`extensions.${kind}`), viewLabel].filter(Boolean).join(" · ")} hidden={knowledgeOpen || key !== pageKey} className="min-h-0 flex-1 overflow-hidden" style={{ display: !knowledgeOpen && key === pageKey ? "block" : "none" }}>
           {contentView === "installed" && !selection ? <div className="grid h-full place-items-center p-6 text-sm text-[var(--text-muted)]">{t("extensions.selectInstalled")}</div> : source === "organization" ? <OrganizationExtensionsPage kind={kind} scope={scope ?? installedScope} onManage={install => openInstalled({ key: `organization:${install.type}:${install.scope}:${install.capabilityId}`, name: install.name, kind: install.type, scope: install.scope, origin: "organization", disabled: install.disabled, target: { type: "organization", install } })} view={contentView} selection={selection?.item.target.type === "organization" ? selection.item.target.install : undefined} installedRevision={installedRevision + installedRefresh + reloadRevision} cwd={cwd} sessionId={sessionId} cached={organizationCache[kind]} categories={organizationCategories} onLoaded={cacheOrganizationExtensions} onCategoriesLoaded={setOrganizationCategories} onOpenDetails={openExtensionDetails} onInstalledChange={refreshInstalled} />
             : source === "local" && contentView === "market" && kind !== "mcp" ? <LocalExtensionEmptyState
               section={kind} scope={installedScope}
               items={kind === "plugins" ? [...directory.items, ...automationPlugins.items] : directory.items}
               loading={directory.loading || (kind === "plugins" && installedScope === "global" && automationPlugins.loading)}
               failed={kind === "skills" ? directory.skillsFailed : directory.pluginsFailed || (installedScope === "global" && automationPlugins.failed)} />
-            : kind === "skills" ? <SkillsConfig cwd={cwd} onTrustProject={onTrustProject} fixedInstallScope={scope ?? installedScope} embedded view={contentView} localManagement={source === "local"} active={active && key === pageKey} revision={installedRevision + installedRefresh + reloadRevision} selection={selection?.skill} onInstalledChange={refreshInstalled} onManageSkill={skill => { const item = mergeInstalledCapabilities({ skills: [skill] })[0]; if (item) openInstalled(item); }} onClose={() => undefined} />
+            : kind === "skills" ? <SkillsConfig cwd={cwd} onTrustProject={onTrustProject} fixedInstallScope={scope ?? installedScope} embedded view={contentView} localManagement={source === "local"} active={!knowledgeOpen && active && key === pageKey} revision={installedRevision + installedRefresh + reloadRevision} selection={selection?.skill} onInstalledChange={refreshInstalled} onManageSkill={skill => { const item = mergeInstalledCapabilities({ skills: [skill] })[0]; if (item) openInstalled(item); }} onClose={() => undefined} />
             : automationSelected ? automationItem?.target.type === "automation"
               ? <LocalAutomationPluginDetails key={`${automationItem.key}:${automationItem.target.identity.runtimeId}:${workspaceIdentity ?? ""}`} name={automationItem.name} disabled={automationItem.disabled} target={automationItem.target}
-                active={active && key === pageKey} onChanged={refreshInstalled} onUninstalled={() => setView("market")} />
+                active={!knowledgeOpen && active && key === pageKey} onChanged={refreshInstalled} onUninstalled={() => setView("market")} />
               : <div className="grid h-full place-items-center p-6 text-sm text-[var(--text-muted)]">{t("extensions.marketInstallationMissing")}</div>
             : kind === "plugins" ? <PluginsConfig cwd={cwd} sessionId={sessionId} onTrustProject={onTrustProject} fixedInstallScope={scope ?? installedScope} embedded view={contentView} revision={installedListRevision} selection={selection?.plugin} onInstalledChange={refreshInstalled} onClose={() => undefined} onReloaded={onReloaded} />
             : <McpConfig cwd={cwd} sessionId={sessionId} fixedInstallScope={scope ?? installedScope} view={contentView} revision={installedRevision + installedRefresh + reloadRevision} selection={selection?.mcp} onInstalledChange={refreshInstalled} onReloaded={onReloaded} />}

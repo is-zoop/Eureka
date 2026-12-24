@@ -1,4 +1,4 @@
-use super::{capture_viewport, collect_page, evaluate_page, observation_identity, page_protocol};
+use super::{capture_viewport_for_state, collect_page, evaluate_page, observation_identity, page_protocol};
 use serde_json::{json, Value};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -194,6 +194,7 @@ pub(super) async fn run(
     owner: &str,
     session: &str,
     args: &Value,
+    before_download: impl FnOnce(&str) -> Result<(), String>,
     check: impl Fn() -> Result<(), String>,
 ) -> Result<Value, String> {
     let (view, id) = observation_identity(app, owner, session)?;
@@ -221,7 +222,7 @@ pub(super) async fn run(
         let mut page = collect_page(&view).await?;
         if action == "screenshot" {
             let _ = evaluate_page(&view, include_str!("visual-grid-add.js").into()).await;
-            let shot = capture_viewport(&view).await;
+            let shot = capture_viewport_for_state(&view, &state).await;
             let _ = evaluate_page(&view, include_str!("visual-grid-remove.js").into()).await;
             page["image"] = json!({"mimeType":"image/jpeg","data":shot?});
         }
@@ -247,7 +248,7 @@ pub(super) async fn run(
     if relaxed && !matches!(action, "move" | "click" | "drag" | "scroll") {
         return Err("登录或验证处理仅支持观察、截图、点击、拖动或滚动。".into());
     }
-    let pointer_action = matches!(action, "click" | "drag");
+    let verification_action = action == "drag" || (action == "click" && verifying_kind == Some("click"));
     let mut seed = new_seed();
     match action {
         "move" | "click" | "drag" | "scroll" => {
@@ -280,7 +281,13 @@ pub(super) async fn run(
                         let duration = args["durationMs"]
                             .as_i64()
                             .map(|d| d.clamp(300, 2500) as u64)
-                            .unwrap_or_else(|| 650 + (next_unit(&mut seed) * 250.0) as u64);
+                            .unwrap_or_else(|| {
+                                if verifying {
+                                    900 + (next_unit(&mut seed) * 400.0) as u64
+                                } else {
+                                    650 + (next_unit(&mut seed) * 250.0) as u64
+                                }
+                            });
                         if relaxed || args["durationMs"].is_number() {
                             let limit = (
                                 state["width"].as_i64().unwrap_or(0),
@@ -307,6 +314,7 @@ pub(super) async fn run(
                             released?;
                         }
                     } else {
+                        if !relaxed { before_download(view.label())?; }
                         mouse(&view, "mousePressed", pos, true).await?;
                         if verifying {
                             tokio::time::sleep(Duration::from_millis(
@@ -342,13 +350,14 @@ pub(super) async fn run(
                 "Backspace" if state["editable"] == true => 8,
                 _ => return Err("按键不支持".into()),
             };
+            if key == "Enter" { before_download(view.label())?; }
             for kind in ["keyDown", "keyUp"] {
                 page_protocol(&view,"Input.dispatchKeyEvent",json!({"type":kind,"key":key,"code":key,"windowsVirtualKeyCode":code,"text":if key=="Enter" && kind=="keyDown"{"\r"}else{""}})).await?;
             }
         }
         _ => return Err("网页操作不支持".into()),
     }
-    if verifying && pointer_action {
+    if verifying && verification_action {
         let kind = verifying_kind.unwrap_or("unknown");
         let status = wait_challenge_resolved(&view, &id, kind).await;
         return Ok(json!({"dispatched":true,"verification":{"kind":kind,"status":status}}));

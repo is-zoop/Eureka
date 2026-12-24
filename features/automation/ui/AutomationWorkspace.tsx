@@ -96,8 +96,8 @@ export function AutomationWorkspace(props: Props) {
       <div className={sidebarStyles.header}>
         <h2 className={styles.sidebarTitle}>{t("automationUi.title")}</h2>
         <div role="group" aria-label={t("automationUi.create")} className="inline-flex shrink-0 items-center rounded-[var(--radius-control)] border border-[var(--border)]">
-          <LabelTooltip content={t("automationUi.create")}><Button type="button" variant="ghost" size="icon" className="h-7 w-7 rounded-r-none" aria-label={t("automationUi.create")} onClick={create}><PlusIcon size={15} aria-hidden="true" /></Button></LabelTooltip>
-          <DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="h-7 w-5 rounded-l-none border-l border-[var(--border)]" aria-label={t("automationSettings.menu")} />}><ChevronDownIcon size={13} aria-hidden="true" /></DropdownMenuTrigger><DropdownMenuContent align="end">
+          <LabelTooltip content={t("automationUi.create")}><Button type="button" variant="ghost" size="icon" className="h-7 w-7 rounded-r-none" aria-label={t("automationUi.create")} onClick={create}><PlusIcon size={16} strokeWidth={1.65} aria-hidden="true" /></Button></LabelTooltip>
+          <DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="h-7 w-5 rounded-l-none border-l border-[var(--border)]" aria-label={t("automationSettings.menu")} />}><ChevronDownIcon size={14} strokeWidth={1.65} aria-hidden="true" /></DropdownMenuTrigger><DropdownMenuContent align="end">
             <DropdownMenuItem disabled={!appIndex || importBusy || applicationBusy} onClick={() => importer.current?.open()}>{t("automationSettings.import")}</DropdownMenuItem>
             <DropdownMenuItem disabled={importBusy} onClick={() => setRefresh(n => n + 1)}>{t("automationUi.refreshApps")}</DropdownMenuItem>
           </DropdownMenuContent></DropdownMenu>
@@ -115,7 +115,7 @@ export function AutomationWorkspace(props: Props) {
         <LabelTooltip content={t("chat.close")}><button type="button" className={sidebarStyles.iconButton} aria-label={t("automationUi.closeSearch")} onClick={closeSearch}><XIcon size={14} aria-hidden="true" /></button></LabelTooltip>
       </> : <>
         <h2>{t("extensions.installed")}<span className={sidebarStyles.count}>{appIndex ? visibleApps.length : "…"}</span></h2>
-        <LabelTooltip content={t("automationUi.search")}><button type="button" className={sidebarStyles.iconButton} aria-label={t("automationUi.search")} aria-expanded={false} onClick={() => setSearchOpen(true)}><SearchIcon size={15} aria-hidden="true" /></button></LabelTooltip>
+        <LabelTooltip content={t("automationUi.search")}><button type="button" className={sidebarStyles.iconButton} aria-label={t("automationUi.search")} aria-expanded={false} onClick={() => setSearchOpen(true)}><SearchIcon size={16} strokeWidth={1.65} aria-hidden="true" /></button></LabelTooltip>
       </>}</div>
       <ul className={`${sidebarStyles.list} ${styles.toolList}`} aria-label={source === "local" ? t("automationUi.myApps") : t("automationUi.marketApps")}>{visibleApps.map(app => {
         const current = selectedAppId === app.id;
@@ -123,7 +123,7 @@ export function AutomationWorkspace(props: Props) {
         return <li className={styles.appEntry} key={app.id} data-selected={current}>
           <LabelTooltip content={app.displayName} side="right"><button type="button" className={`${sidebarStyles.item} ${styles.appSelect}`} aria-label={app.displayName} aria-current={current ? "page" : undefined} onClick={() => navigate(`app:${app.id}`)}><AutomationAppIcon app={app} identity={appIndex ?? undefined} size={17} /><span className={sidebarStyles.name}>{app.displayName}</span></button></LabelTooltip>
           <DropdownMenu onOpenChange={open => { if (open && !current) navigate(`app:${app.id}`); }}>
-            <DropdownMenuTrigger disabled={!props.active || importBusy || applicationBusy} render={<Button variant="ghost" size="icon" className={styles.appMenu} aria-label={t("automationUi.moreActions", { name: app.displayName })} />}><MoreHorizontalIcon size={15} /></DropdownMenuTrigger>
+            <DropdownMenuTrigger disabled={!props.active || importBusy || applicationBusy} render={<Button variant="ghost" size="icon" className={styles.appMenu} aria-label={t("automationUi.moreActions", { name: app.displayName })} />}><MoreHorizontalIcon size={16} strokeWidth={1.65} /></DropdownMenuTrigger>
             <DropdownMenuContent align="start" side="right">
               <DropdownMenuItem disabled={blocked} onClick={() => manager.current?.perform("history",app.id)}>{t("automationUi.history")}</DropdownMenuItem>
               <DropdownMenuItem disabled={blocked} onClick={() => manager.current?.perform("refresh",app.id)}>{t("automationUi.refreshHistory")}</DropdownMenuItem>

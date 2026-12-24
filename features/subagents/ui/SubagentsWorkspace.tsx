@@ -220,11 +220,11 @@ export function SubagentsWorkspace({ active, openRequest, homeSessionId, running
               disabled={subagents === null || openingId !== null}
               onClick={createSubagent}
             >
-              <PlusIcon size={15} aria-hidden="true" />
+              <PlusIcon size={16} strokeWidth={1.65} aria-hidden="true" />
             </Button>
           </LabelTooltip>
           <button type="button" className={sidebarStyles.toggle} aria-label={t(directoryExpanded ? "subagents.hideDirectory" : "subagents.showDirectory")} aria-expanded={directoryExpanded} aria-controls="local-subagent-directory" onClick={() => setDirectoryExpanded(open => !open)}>
-            <ChevronDownIcon size={15} aria-hidden="true" className={directoryExpanded ? "rotate-180" : undefined} />
+            <ChevronDownIcon size={16} strokeWidth={1.65} aria-hidden="true" className={directoryExpanded ? "rotate-180" : undefined} />
           </button>
         </div>
         <div id="local-subagent-directory" className={sidebarStyles.body}>
@@ -309,7 +309,7 @@ export function SubagentsWorkspace({ active, openRequest, homeSessionId, running
                       className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border-0 bg-transparent p-0 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
                       style={{ color: rightPanelOpen ? "var(--text)" : "var(--text-muted)" }}
                     >
-                      <PanelRightIcon size={16} strokeWidth={1.75} aria-hidden="true" />
+                      <PanelRightIcon size={16} strokeWidth={1.65} aria-hidden="true" />
                     </button>
                   </LabelTooltip>
                 )}

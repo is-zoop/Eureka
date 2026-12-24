@@ -5,7 +5,8 @@ import styles from "../../workspace/ui/Sidebar.module.css";
 import { NotificationNotice } from "@/features/workspace/ui/Notifications";
 
 
-import { forwardRef, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef, type ReactElement } from "react";
+import { forwardRef, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef, type ReactElement, type ReactNode } from "react";
+import { ChevronDownIcon, LayoutListIcon, ListTreeIcon, SearchIcon, XIcon } from "lucide-react";
 import { getFileIcon, FolderIcon } from "./FileIcons";
 import { FileListSkeleton } from "./FileListSkeleton";
 import {
@@ -16,6 +17,13 @@ import {
   joinFilePath,
   normalizeFilePathSlashes,
 } from "@/features/files/shared/file-paths";
+import {
+  buildCompactChangeTree,
+  filterChangedFiles,
+  formatTrailingDirectory,
+  splitRelativePath,
+  type CompactChangeTreeNode,
+} from "@/features/files/shared/file-change-tree";
 import type { GitFileStatus, GitFileStatusKind, GitStatusResponse } from "@/features/files/shared/git-types";
 import { useI18n } from "@/hooks/useI18n";
 import { LabelTooltip } from "../../workspace/ui/LabelTooltip";
@@ -284,17 +292,19 @@ function TreeNode({
     <Button variant="ghost" size="sm" className={styles.treeButton} aria-label={node.name}
       aria-current={selected ? "true" : undefined}
       onClick={node.isDir ? undefined : () => onOpenFile(node.fullPath, node.name)}>
-        {node.isDir && (
+        {node.isDir ? (
           <svg
-            width="16" height="16" viewBox="0 0 24 24" fill="none"
-            stroke="var(--text-muted)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"
+            width="14" height="14" viewBox="0 0 24 24" fill="none"
+            stroke="var(--text-muted)" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"
             className={styles.treeChevron} data-open={open} aria-hidden="true"
           >
             <polyline points="9 6 15 12 9 18" />
           </svg>
+        ) : (
+          <span className={styles.treeChevronSpacer} aria-hidden="true" />
         )}
         <span style={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
-          {node.isDir ? <FolderIcon size={18} open={open} /> : getFileIcon(node.name, 18)}
+          {node.isDir ? <FolderIcon size={16} open={open} /> : getFileIcon(node.name, 16)}
         </span>
         <FileTooltip content={node.fullPath}>
           <span className={styles.treeName}>
@@ -421,59 +431,45 @@ function ChangeRow({
   cwd,
   onOpenFile,
   t,
+  showDirectory = true,
+  depth = 0,
 }: {
   status: GitFileStatus;
   cwd: string;
   onOpenFile: OpenFileHandler;
   t: Translate;
+  showDirectory?: boolean;
+  depth?: number;
 }) {
-  const [hovered, setHovered] = useState(false);
   const name = getFileName(status.filePath);
   const rel = getRelativeFilePath(status.filePath, cwd);
+  const { baseName, directory } = splitRelativePath(rel);
+  const displayDir = showDirectory ? formatTrailingDirectory(directory) : "";
+  const paddingLeft = showDirectory ? 8 : 8 + depth * 14;
   return (
     <FileTooltip content={status.filePath}>
-    <div
-      className={styles.fileRow}
+    <button
+      type="button"
+      className={`${styles.fileRow} ${styles.changeRow}`}
+      style={{ paddingLeft }}
+      aria-label={rel}
       onClick={() => onOpenFile(status.filePath, name, { modeHint: "diff" })}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 6,
-        paddingLeft: 10,
-        paddingRight: 8,
-        height: 28,
-        cursor: "pointer",
-        background: hovered ? "var(--bg-hover)" : "transparent",
-        borderRadius: 6,
-        userSelect: "none",
-      }}
     >
       <GitStatusBadge status={status} t={t} />
-      <span style={{ flexShrink: 0, display: "flex", alignItems: "center", opacity: 0.85 }}>
-        {getFileIcon(name, 16)}
+      <span style={{ flexShrink: 0, display: "flex", alignItems: "center", opacity: 0.9 }}>
+        {getFileIcon(baseName, 16)}
       </span>
-      <span
-        style={{
-          fontSize: 13,
-          lineHeight: "20px",
-          color: "var(--text)",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
-          flex: 1,
-        }}
-      >
-        {rel}
+      <span className={styles.changeName}>
+        <span className={styles.changeBaseName}>{baseName}</span>
+        {displayDir && <span className={styles.changeDirectory}>{displayDir}</span>}
       </span>
       {typeof status.additions === "number" && typeof status.deletions === "number" && (
-        <span style={{ display: "inline-flex", flexShrink: 0, gap: 6, fontSize: 11, fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>
+        <span className={styles.changeStats}>
           <span style={{ color: GIT_STATUS_COLORS.added }}>+{status.additions}</span>
           <span style={{ color: GIT_STATUS_COLORS.deleted }}>-{status.deletions}</span>
         </span>
       )}
-    </div>
+    </button>
     </FileTooltip>
   );
 }
@@ -499,6 +495,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const [highlightedPaths, setHighlightedPaths] = useState<Set<string>>(new Set());
   const [gitFiles, setGitFiles] = useState<GitFileStatus[]>([]);
   const [gitLineStats, setGitLineStats] = useState({ additions: 0, deletions: 0 });
+  const [changeFilterQuery, setChangeFilterQuery] = useState("");
+  const [changeViewMode, setChangeViewMode] = useState<"flat" | "tree">("flat");
+  const [collapsedChangeFolders, setCollapsedChangeFolders] = useState<Set<string>>(() => new Set());
   const [uploadPhase, setUploadPhase] = useState<UploadPhase>("idle");
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -657,6 +656,8 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     if (cwdChanged) {
       setExpandedPaths(new Set());
       setHighlightedPaths(new Set());
+      setChangeFilterQuery("");
+      setCollapsedChangeFolders(new Set());
       setUploadSummary(null);
       setPendingConflict(null);
       setUploadError(null);
@@ -771,27 +772,133 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         </div>
       )}
 
-      {!changesCollapsed && gitFiles.length > 0 && (
-        <div style={{ padding: "2px 8px 8px" }}>
-          <div
-            aria-label={t("files.changeStats", {
-              count: gitFiles.length,
-              additions: gitLineStats.additions,
-              deletions: gitLineStats.deletions,
-            })}
-            style={{ display: "flex", alignItems: "center", gap: 6, height: 24, padding: "0 10px", fontSize: 12 }}
-          >
-            <span style={{ color: "var(--text-dim)" }}>
-              {t("files.changedCount", { count: gitFiles.length })}
-            </span>
-            <span style={{ color: GIT_STATUS_COLORS.added, fontFamily: "var(--font-mono)" }}>+{gitLineStats.additions}</span>
-            <span style={{ color: GIT_STATUS_COLORS.deleted, fontFamily: "var(--font-mono)" }}>-{gitLineStats.deletions}</span>
+      {!changesCollapsed && gitFiles.length > 0 && (() => {
+        const hasFilter = changeFilterQuery.trim().length > 0;
+        const visibleChanges = filterChangedFiles(
+          gitFiles,
+          changeFilterQuery,
+          (status) => getRelativeFilePath(status.filePath, cwd),
+        );
+        const displayStats = hasFilter
+          ? visibleChanges.reduce(
+              (acc, item) => ({
+                additions: acc.additions + (item.additions ?? 0),
+                deletions: acc.deletions + (item.deletions ?? 0),
+              }),
+              { additions: 0, deletions: 0 },
+            )
+          : gitLineStats;
+        const changeTree = changeViewMode === "tree"
+          ? buildCompactChangeTree(visibleChanges, (status) => getRelativeFilePath(status.filePath, cwd))
+          : null;
+        const toggleChangeFolder = (folderPath: string) => {
+          setCollapsedChangeFolders((current) => {
+            const next = new Set(current);
+            if (next.has(folderPath)) next.delete(folderPath);
+            else next.add(folderPath);
+            return next;
+          });
+        };
+        const renderChangeTreeNodes = (nodes: CompactChangeTreeNode<GitFileStatus>[], depth: number): ReactNode => (
+          nodes.map((node) => {
+            if (node.kind === "file") {
+              return <ChangeRow key={node.item.filePath} status={node.item} cwd={cwd} onOpenFile={onOpenFile} t={t} showDirectory={false} depth={depth} />;
+            }
+            const folderOpen = !collapsedChangeFolders.has(node.path);
+            return (
+              <div key={node.path}>
+                <button
+                  type="button"
+                  className={styles.changeFolderRow}
+                  style={{ paddingLeft: 8 + depth * 14 }}
+                  aria-expanded={folderOpen}
+                  onClick={() => toggleChangeFolder(node.path)}
+                >
+                  <ChevronDownIcon size={14} strokeWidth={1.65} className={styles.changeFolderChevron} data-open={folderOpen} aria-hidden="true" />
+                  <FolderIcon size={15} open={folderOpen} />
+                  <span className={styles.changeFolderLabel}>{node.label}</span>
+                  <span className={styles.changeFolderCount}>{node.fileCount}</span>
+                </button>
+                {folderOpen && renderChangeTreeNodes(node.children, depth + 1)}
+              </div>
+            );
+          })
+        );
+
+        return (
+          <div className={styles.changesPanel}>
+            <div className={styles.changesStickyHeader}>
+              <div className={styles.changesToolbar}>
+                <div className={styles.changesFilterBox}>
+                  <SearchIcon size={14} strokeWidth={1.65} className={styles.changesFilterIcon} aria-hidden="true" />
+                  <input
+                    type="text"
+                    className={styles.changesFilterInput}
+                    value={changeFilterQuery}
+                    onChange={(event) => setChangeFilterQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape" && changeFilterQuery) {
+                        event.stopPropagation();
+                        setChangeFilterQuery("");
+                      }
+                    }}
+                    placeholder={t("git.filterFiles")}
+                    aria-label={t("git.filterFiles")}
+                  />
+                  {changeFilterQuery && (
+                    <button
+                      type="button"
+                      className={styles.changesFilterClear}
+                      aria-label={t("git.clearFilter")}
+                      onClick={() => setChangeFilterQuery("")}
+                    >
+                      <XIcon size={14} strokeWidth={1.65} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                <LabelTooltip content={t(changeViewMode === "tree" ? "git.viewList" : "git.viewTree")} side="top">
+                  <button
+                    type="button"
+                    className={styles.changesViewToggle}
+                    aria-pressed={changeViewMode === "tree"}
+                    aria-label={t(changeViewMode === "tree" ? "git.viewList" : "git.viewTree")}
+                    onClick={() => setChangeViewMode((mode) => (mode === "flat" ? "tree" : "flat"))}
+                  >
+                    {changeViewMode === "tree"
+                      ? <LayoutListIcon size={14} strokeWidth={1.65} aria-hidden="true" />
+                      : <ListTreeIcon size={14} strokeWidth={1.65} aria-hidden="true" />}
+                  </button>
+                </LabelTooltip>
+              </div>
+              <div
+                aria-label={t("files.changeStats", {
+                  count: visibleChanges.length,
+                  additions: displayStats.additions,
+                  deletions: displayStats.deletions,
+                })}
+                className={styles.changesSummary}
+              >
+                <span style={{ color: "var(--text-dim)" }}>
+                  {hasFilter
+                    ? t("files.filteredChangedCount", { matched: visibleChanges.length, total: gitFiles.length })
+                    : t("files.changedCount", { count: gitFiles.length })}
+                </span>
+                <span style={{ color: GIT_STATUS_COLORS.added, fontFamily: "var(--font-mono)" }}>+{displayStats.additions}</span>
+                <span style={{ color: GIT_STATUS_COLORS.deleted, fontFamily: "var(--font-mono)" }}>-{displayStats.deletions}</span>
+              </div>
+            </div>
+            {visibleChanges.length === 0 ? (
+              <div className={styles.changesEmpty}>{t("git.noMatchingFiles")}</div>
+            ) : changeTree ? (
+              renderChangeTreeNodes(changeTree, 0)
+            ) : (
+              visibleChanges.map((status) => (
+                <ChangeRow key={status.filePath} status={status} cwd={cwd} onOpenFile={onOpenFile} t={t} />
+              ))
+            )}
           </div>
-          {gitFiles.map((status) => (
-            <ChangeRow key={status.filePath} status={status} cwd={cwd} onOpenFile={onOpenFile} t={t} />
-          ))}
-        </div>
-      )}
+        );
+      })()}
 
       {(changesCollapsed || gitFiles.length === 0) && (
         <div className={styles.treeList}>

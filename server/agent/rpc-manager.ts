@@ -1378,7 +1378,7 @@ export class AgentSessionWrapper {
                     }
                     return { error: "网页视觉响应无效或已取消。" };
                   },
-                  30_000, signal,
+                  args.chatDownload ? 130_000 : 30_000, signal,
                   { timeout: 15_000, value: { error: "桌面端未确认视觉操作。" } },
                 ),
                 openBrowser: ({ browserId, page }, signal) => this.requestExtensionUi(

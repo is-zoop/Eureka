@@ -13,6 +13,7 @@ export type AuthSession = {
   runtimeId?: string;
   /** Short-lived access tokens are intentionally not persisted in the cookie. */
   accessToken?: string;
+  scope?: string;
   refreshToken: string;
   expiresAt: number;
   principal: AuthPrincipal;
@@ -31,12 +32,14 @@ export type ProviderTokens = {
   accessToken: string;
   refreshToken: string;
   expiresIn: number;
+  scope?: string;
 };
 
 export interface IdentityProvider {
   readonly id: string;
   authorizationUrl(input: { state: string; codeChallenge: string }): string;
   exchangeCode(input: { code: string; verifier: string }): Promise<ProviderTokens>;
+  revoke?(token: string): Promise<void>;
   refresh(refreshToken: string): Promise<ProviderTokens>;
   userInfo(accessToken: string): Promise<AuthPrincipal>;
 }

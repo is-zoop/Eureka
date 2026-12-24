@@ -875,3 +875,67 @@ test("no_login_form keeps visual and webpage tools available for switching the l
   const click = await visual.execute("v2", { action: "click", x: 120, y: 80, snapshot: page.snapshot }, undefined, undefined, ctx);
   assert.equal(click.isError, undefined);
 });
+test("ordinary clicks on a login verification page do not consume verification attempts", async t => {
+  const manager = SessionManager.inMemory();
+  const ctx = { sessionManager: manager };
+  const harness = setupExtension({ isRemote: () => false, getHazeBrowserOwner: () => null });
+  const unbind = bindRecordingReplayClient(manager, {
+    prompt: "登录",
+    visualBrowser: async (_id, args) => {
+      if (args.action === "screenshot" || args.action === "observe") {
+        return {
+          id: "view:click:stamp", capturedAt: 1, title: "登录", url: "https://login.example.test/",
+          text: "登录", elements: [], limitations: [], viewport: { width: 1000, height: 800, scrollX: 0, scrollY: 0 },
+          challenge: { present: true, kind: "unknown" },
+          ...(args.action === "screenshot" ? { image: { mimeType: "image/jpeg", data: "/9j/2Q==" } } : {}),
+        };
+      }
+      return { dispatched: true, verification: { kind: "unknown", status: "passed" } };
+    },
+  });
+  t.after(unbind);
+  await harness.hooks.get("before_agent_start")({ messageType: "user", prompt: "登录" }, ctx);
+  const run = input => harness.tools.get("eureka_browser_visual").execute("visual", input, undefined, undefined, ctx);
+  const shot = await run({ action: "screenshot" });
+  const page = JSON.parse(shot.content[0].text);
+  const click = await run({ action: "click", x: 300, y: 200, snapshot: page.snapshot });
+  assert.match(click.content[0].text, /操作已派发/);
+  const again = await run({ action: "screenshot" });
+  const next = JSON.parse(again.content[0].text);
+  assert.equal(next.verification.attemptsLeft, 3);
+  assert.equal(next.verification.status, "auto_attempt_allowed");
+});
+
+test("desktop chat authorizes a download only from this prompt and reports the actual saved file", async t => {
+  const manager = SessionManager.inMemory();
+  const ctx = { sessionManager: manager };
+  const harness = setupExtension({ isRemote: () => false, getHazeBrowserOwner: () => null });
+  const directory = "D:\\运营 资料\\订单";
+  const prompt = '请把报表导出到 "' + directory + '"';
+  const calls = [];
+  const path = directory + "\\报表 (1).xlsx";
+  t.after(bindRecordingReplayClient(manager, {
+    prompt,
+    visualBrowser: async (_id, args) => {
+      if (args.action === "observe") return { id:"private", title:"test", url:"https://example.test/",
+        capturedAt:1, text:"", viewport:{width:500,height:300,scrollX:0,scrollY:0}, elements:[], limitations:[] };
+      calls.push(args);
+      return { dispatched:true, download:{ path, bytes:42 } };
+    },
+  }));
+  const start = await harness.hooks.get("before_agent_start")({messageType:"user", prompt, systemPrompt:"test"},ctx);
+  assert.match(start.systemPrompt,/downloadDirectory/);
+  const run = input => harness.tools.get("eureka_browser_visual").execute("visual",input,undefined,undefined,ctx);
+  const click = async extra => {
+    const shot = await run({action:"observe"});
+    return run({action:"click", x:10, y:20, snapshot:JSON.parse(shot.content[0].text).snapshot, ...extra});
+  };
+  await assert.rejects(click({downloadDirectory:"D:\\其他"}), /本轮/);
+  await assert.rejects(click({downloadDirectory:"D:\\运营"}), /本轮/);
+  await assert.rejects(click({downloadDirectory:directory,downloadName:"../escape.xlsx"}), /文件名/);
+  await click({chatDownload:{directory:"D:\\其他"}});
+  assert.equal(calls[0].chatDownload, undefined);
+  const result = await click({downloadDirectory:directory});
+  assert.deepEqual(calls[1].chatDownload, {directory});
+  assert.deepEqual(JSON.parse(result.content[0].text), {status:"downloaded",path,bytes:42});
+});

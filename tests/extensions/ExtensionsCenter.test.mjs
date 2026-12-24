@@ -52,6 +52,88 @@ test("logged-in accounts start with organization content and categories live in 
   assert.doesNotMatch(html.slice(html.indexOf("</aside>")), /role="tab"/, "catalog and management navigation belongs to the sidebar");
 });
 
+test("organization knowledge follows connectors and lists only subscribed books", () => {
+  const sidebar = source => renderToStaticMarkup(React.createElement(I18nProvider, null,
+    React.createElement(InstalledCapabilitiesSidebar, {
+      source, section: "skills", scope: "global", knowledgeOpen: true, browsing: false,
+      directory: { items: [], loading: false, failed: false }, onKnowledge() {},
+      subscriptions: {
+        items: [{ id: 1, name: "Handbook", subscribed: true }, { id: 2, name: "Unsubscribed", subscribed: false }],
+        opened: { id: 1, name: "Handbook", subscribed: true },
+        openSubscribed() {},
+      },
+    })));
+  const html = sidebar("organization");
+  assert.match(html, />MCP<\/button>[\s\S]*?>Knowledge bases<\/button>/);
+  assert.match(html, />Subscribed<span[^>]*>1<\/span>/);
+  assert.match(html, /aria-pressed="true"[^>]*>[\s\S]*?Handbook/);
+  assert.doesNotMatch(html, /Unsubscribed|>Installed</);
+  assert.doesNotMatch(render(true), />Knowledge bases<\/button>/);
+});
+
+test("my extensions knowledge lists synced libraries in collapsible groups and hides empty groups", () => {
+  const onlyOwned = renderToStaticMarkup(React.createElement(I18nProvider, null,
+    React.createElement(InstalledCapabilitiesSidebar, {
+      cwd: "E:/example",
+      source: "local",
+      section: "skills",
+      scope: "global",
+      knowledgeOpen: true,
+      browsing: false,
+      directory: { items: [], loading: false, failed: false },
+      onKnowledge() {},
+      libraries: {
+        items: [{ id: 7, name: "My Test KB", description: "Test library", owner_name: "Alice" }],
+        ownedItems: [{ id: 7, name: "My Test KB", description: "Test library", owner_name: "Alice" }],
+        sharedItems: [],
+        selected: { id: 7, name: "My Test KB" },
+        group: "owned",
+        ownedCount: 1,
+        sharedCount: 0,
+        loading: false,
+        error: "",
+        select() {},
+        selectGroup() {},
+      },
+    })));
+  assert.match(onlyOwned, />Synced<span[^>]*>1<\/span>/);
+  assert.match(onlyOwned, /aria-label="Search synced libraries"/);
+  assert.match(onlyOwned, /aria-expanded="true"[\s\S]*?>Created by me<\/span>/);
+  assert.doesNotMatch(onlyOwned, />Shared with me<\/span>/);
+  assert.doesNotMatch(onlyOwned, />Subscriptions</);
+  assert.match(onlyOwned, /My Test KB/);
+  assert.doesNotMatch(onlyOwned, />Installed</);
+
+  const bothGroups = renderToStaticMarkup(React.createElement(I18nProvider, null,
+    React.createElement(InstalledCapabilitiesSidebar, {
+      cwd: "E:/example",
+      source: "local",
+      section: "skills",
+      scope: "global",
+      knowledgeOpen: true,
+      browsing: false,
+      directory: { items: [], loading: false, failed: false },
+      onKnowledge() {},
+      libraries: {
+        items: [{ id: 7, name: "My Test KB", description: "Test library", owner_name: "Alice" }],
+        ownedItems: [{ id: 7, name: "My Test KB", description: "Test library", owner_name: "Alice" }],
+        sharedItems: [{ id: 9, name: "Team SOP", description: null, owner_name: "Bob" }],
+        selected: { id: 7, name: "My Test KB" },
+        group: "owned",
+        ownedCount: 1,
+        sharedCount: 1,
+        loading: false,
+        error: "",
+        select() {},
+        selectGroup() {},
+      },
+    })));
+  assert.match(bothGroups, />Synced<span[^>]*>2<\/span>/);
+  assert.match(bothGroups, />Created by me<\/span>/);
+  assert.match(bothGroups, />Shared with me<\/span>/);
+  assert.match(bothGroups, /Team SOP/);
+});
+
 test("marketplace plugin installation retains its labeled source input", () => {
   const props = { cwd: "E:/example", sessionId: null, embedded: true, fixedInstallScope: "global", onClose() {} };
   const html = renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(PluginsConfig, { ...props, view: "market" })));
@@ -68,7 +150,7 @@ const settledDirectory = { items: [], loading: false, failed: false };
 test("My extensions uses the existing Plugins category and Global scope", () => {
   const html = renderToStaticMarkup(React.createElement(I18nProvider, null,
     React.createElement(InstalledCapabilitiesSidebar, { cwd: "E:/example", directory: settledDirectory, source: "local", section: "plugins", scope: "global" })));
-  assert.match(html, /<nav[^>]*aria-label="Capability type"[\s\S]*?>Plugins<\/button>[\s\S]*?>Skills<\/button>\s*<\/nav>/);
+  assert.match(html, /<nav[^>]*aria-label="Capability type"[\s\S]*?>Plugins<\/button>[\s\S]*?>Skills<\/button>\s*<button[^>]*disabled[^>]*>[\s\S]*?>Knowledge bases<\/button>\s*<\/nav>/);
   assert.match(html, /aria-label="Installation scope"/);
 });
 

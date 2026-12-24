@@ -13,7 +13,8 @@ import type { SubagentAvatarInput } from "../shared/subagent-avatar";
 import { isToolPreset, TOOL_PRESET_VALUES } from "@/features/chat/shared/tool-presets";
 import { SUBAGENT_TOOL_PERMISSION_KEYS, SUBAGENT_TOOL_PRESETS, subagentToolPermissions, subagentToolPreset } from "../shared/subagent-capabilities";
 import { SubagentAvatarPicker } from "./SubagentAvatarPicker";
-import { SubagentKnowledge } from "./SubagentKnowledge";
+import { HazeLibraryBindings } from "./HazeLibraryBindings";
+import type { BindingChange } from "../shared/subagent-knowledge";
 import { SubagentCapabilities } from "./SubagentCapabilities";
 import { SubagentSettingsPage } from "./SubagentSettingsPage";
 import { SubagentModelSettings } from "./SubagentModelSettings";
@@ -45,27 +46,27 @@ export function SubagentEditor({ ref, initial, onCancel, onSaved }: {
   const [form, setForm] = useState(original);
   const [section, setSection] = useState("basics");
   const [saving, setSaving] = useState(false);
-  const [knowledgeBusy, setKnowledgeBusy] = useState(false);
+  const [knowledge, setKnowledge] = useState<BindingChange>();
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [discardAction, setDiscardAction] = useState<(() => void) | null>(null);
   const inFlight = useRef(false);
   const toolPreset = subagentToolPreset(subagentToolPermissions(form));
-  const isDirty = form.avatar !== undefined || form.name !== original.name || form.description !== original.description || form.systemPrompt !== original.systemPrompt
+  const isDirty = !!knowledge || form.avatar !== undefined || form.name !== original.name || form.description !== original.description || form.systemPrompt !== original.systemPrompt
     || !matchesSubagentModel(form.model, original.model) || form.thinkingLevel !== original.thinkingLevel || JSON.stringify(form.skillIds) !== JSON.stringify(original.skillIds)
     || JSON.stringify(form.capabilities) !== JSON.stringify(original.capabilities)
     || JSON.stringify(form.connectorIds) !== JSON.stringify(original.connectorIds)
     || SUBAGENT_TOOL_PERMISSION_KEYS.some(key => form.toolPermissions?.[key] !== original.toolPermissions?.[key]);
 
   const requestLeave = useCallback((next: () => void) => {
-    if (inFlight.current || knowledgeBusy || avatarBusy) return;
+    if (inFlight.current || avatarBusy) return;
     if (isDirty) setDiscardAction(() => next);
     else next();
-  }, [isDirty, knowledgeBusy, avatarBusy]);
+  }, [isDirty, avatarBusy]);
   useImperativeHandle(ref, () => ({ requestLeave }), [requestLeave]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || knowledgeBusy || avatarBusy) return;
+    if (inFlight.current || avatarBusy) return;
     if (!form.name.trim() || !form.description.trim() || !form.systemPrompt.trim()) {
       setSection("basics");
       notify({ type: "error", message: t("subagents.invalidInput") });
@@ -76,12 +77,13 @@ export function SubagentEditor({ ref, initial, onCancel, onSaved }: {
     try {
       const response = await fetch(initial ? `/api/subagents/${initial.id}` : "/api/subagents", {
         method: initial ? "PATCH" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, updatedAt: initial?.updatedAt }),
+        headers: { "Content-Type": "application/json", ...(knowledge ? { "x-knowledge-account": knowledge.account } : {}) },
+        body: JSON.stringify({ ...form, knowledge, updatedAt: initial?.updatedAt }),
       });
       const data = await response.json().catch(() => null);
       if (response.ok && data?.subagent) {
         const saved = getFormValues(data.subagent);
+        setKnowledge(undefined);
         setOriginal(saved);
         setForm(saved);
         notify({ type: "success", message: t("subagents.saved", { name: data.subagent.name }) });
@@ -107,7 +109,7 @@ export function SubagentEditor({ ref, initial, onCancel, onSaved }: {
   return (
     <>
       <SubagentSettingsPage section={section} onSectionChange={setSection} onSubmit={save} onCancel={() => requestLeave(onCancel)}
-        saving={saving} busy={knowledgeBusy || avatarBusy}>
+        saving={saving} busy={avatarBusy}>
         <div role="tabpanel" id="subagent-basics-settings" aria-labelledby="subagent-basics-tab" hidden={section !== "basics"}>
           <div className="flex flex-col gap-5">
             <div className="grid gap-2">
@@ -154,7 +156,10 @@ export function SubagentEditor({ ref, initial, onCancel, onSaved }: {
           onConnectorIdsChange={connectorIds => setForm(current => ({ ...current, connectorIds }))}
           onSkillIdsChange={skillIds => setForm(current => ({ ...current, skillIds }))} />
         <div role="tabpanel" id="subagent-knowledge-settings" aria-labelledby="subagent-knowledge-tab" hidden={section !== "knowledge"}>
-          <SubagentKnowledge subagentId={initial?.id} disabled={saving} onBusyChange={setKnowledgeBusy} />
+          {section === "knowledge" && <>
+            {toolPreset === "none" && <p className="mb-3 text-xs text-[var(--text-muted)]">{t("subagents.noToolsKnowledge")}</p>}
+            <HazeLibraryBindings key={initial?.id} id={initial?.id} disabled={saving} draft={knowledge} onChange={setKnowledge} />
+          </>}
         </div>
       </SubagentSettingsPage>
       <AlertDialog open={discardAction !== null} onOpenChange={open => { if (!open) setDiscardAction(null); }}>

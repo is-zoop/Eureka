@@ -170,6 +170,8 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   const [dedicatedChatId, setDedicatedChatId] = useState<string | null>(null);
   const [subagentSessionRevision, setSubagentSessionRevision] = useState(0);
   const [extensionsVisited, setExtensionsVisited] = useState(false);
+  const [initialKnowledge] = useState(() => searchParams.get("panel") === "knowledge");
+  const [restoreKnowledge, setRestoreKnowledge] = useState(initialKnowledge);
   const [organizationPluginsRequest, setOrganizationPluginsRequest] = useState(0);
   const [extensionPanelOpen, setExtensionPanelOpen] = useState(false);
   const [installedCapabilitiesRevision, setInstalledCapabilitiesRevision] = useState(0);
@@ -316,9 +318,9 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     ariaLabel: "调整详情侧边栏宽度",
     cssVariable: "--right-panel-width",
     defaultWidth: 360,
-    getMaxWidth: () => typeof window === "undefined" ? 720 : Math.max(300, Math.min(720, window.innerWidth - (isMobile ? 0 : NAVIGATION_WIDTH) - 32)),
+    getMaxWidth: () => typeof window === "undefined" ? 960 : Math.max(300, Math.min(960, window.innerWidth - (isMobile ? 0 : NAVIGATION_WIDTH) - 32)),
     growthDirection: "left",
-    maxWidth: 720,
+    maxWidth: 960,
     minWidth: 300,
     syncRefs: [extensionPanelHandleRef],
     storageKey: "pi-organization-extension-width",
@@ -1242,6 +1244,15 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   const titleSource = selectedSession ?? (pendingSessionTitle?.draftKey === newSessionDraftKey ? pendingSessionTitle : null);
   const sessionTitle = titleSource ? getSessionDisplayTitle(titleSource, translate("sidebar.new")) : null;
   const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
+  useEffect(() => {
+    if (!restoreKnowledge || !projectTrustCwd) return;
+    setExtensionsVisited(true);
+    setMainView("extensions");
+    setRestoreKnowledge(false);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("panel");
+    window.history.replaceState(window.history.state, "", url);
+  }, [restoreKnowledge, projectTrustCwd]);
   const projectTrust = projectTrustResult?.cwd === projectTrustCwd ? projectTrustResult.status : null;
   const projectRestricted = projectTrust?.requiresTrust === true && !projectTrust.trusted;
   const projectTrustDialogOpen = projectTrustCwd !== null && projectTrustDialogCwd === projectTrustCwd;
@@ -2405,7 +2416,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
         {extensionsVisited && projectTrustCwd && (
           <div data-app-page="extensions" inert={mainView !== "extensions"} style={{ display: mainView === "extensions" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
             <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-              <ExtensionsCenter
+              <ExtensionsCenter initialKnowledge={initialKnowledge}
                 key={projectTrustCwd}
                 cwd={projectTrustCwd}
                 guest={guest}
