@@ -2,8 +2,6 @@
 
 import { MorphIcon } from "morphicons/react";
 import { svgToIcon } from "morphicons/adapters";
-import { cn } from "@/lib/utils";
-import styles from "./AppNavigation.module.css";
 
 // Bootstrap rocket (16px, MIT) and Heroicons rocket-launch solid (24px, MIT).
 // Normalize the source grids once, preserving their original filled contours.
@@ -15,9 +13,9 @@ export function NavigationAutomationIcon({ selected, className }: { selected: bo
     <MorphIcon
       icon={selected ? SELECTED : IDLE}
       size={20}
-      strokeWidth={1.75}
+      strokeWidth={1.5}
       spring="snappy"
-      className={cn(className, !selected && styles.automationIdle)}
+      className={className}
       aria-hidden="true"
     />
   );

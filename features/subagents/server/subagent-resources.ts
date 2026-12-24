@@ -79,7 +79,8 @@ export async function listSubagentSkills(agentDir: string): Promise<SubagentSkil
   }));
 }
 
-export async function saveSubagent(agentDir: string, input: SubagentInput, previous?: SubagentDefinition) {
+export async function saveSubagent(agentDir: string, input: SubagentInput, previous?: SubagentDefinition,
+  bindings?: { request: Request; change: unknown }) {
   const { skillIds, model, thinkingLevel, connectorIds, capabilities, avatar, ...fields } = input;
   const addedConnectors = connectorIds?.filter(id => !previous?.connectorIds?.includes(id)) ?? [];
   if (addedConnectors.length) {
@@ -111,8 +112,10 @@ export async function saveSubagent(agentDir: string, input: SubagentInput, previ
   const approved = capabilities?.length
     ? await (await import("./subagent-capability-service")).validateSubagentCapabilities(agentDir, { capabilities, skills }, previous)
     : capabilities ?? previous?.capabilities;
+  const commitBindings = bindings ? await (await import("./subagent-haze"))
+    .prepareBindings(agentDir, bindings.request, bindings.change) : undefined;
   return writeSubagent(agentDir, { ...fields, model, skills, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     ...(!previous && !fields.toolPermissions ? { toolPermissions: subagentToolPermissions() } : {}),
     ...(connectorIds !== undefined || !previous ? { connectorIds: connectorIds ?? [] } : {}),
-    ...(approved ? { capabilities: approved } : {}) }, previous, avatar);
+    ...(approved ? { capabilities: approved } : {}) }, previous, avatar, commitBindings);
 }

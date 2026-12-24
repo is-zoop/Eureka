@@ -152,6 +152,8 @@
   --capability-connector-text: #1d4ed8;
   --capability-plugin-bg: #f5f3ff;
   --capability-plugin-text: #6d28d9;
+  --capability-knowledge-bg: #fffbeb;
+  --capability-knowledge-text: #b45309;
 }
 
 .capability-type-badge[data-capability-type="Skill"] {
@@ -167,6 +169,11 @@
 .capability-type-badge[data-capability-type="Plugin"] {
   background-color: var(--capability-plugin-bg);
   color: var(--capability-plugin-text);
+}
+
+.capability-type-badge[data-capability-type="Knowledge"] {
+  background-color: var(--capability-knowledge-bg);
+  color: var(--capability-knowledge-text);
 }
 
 .organization-extension-card {
@@ -294,6 +301,8 @@ html.dark {
   --capability-connector-text: #93c5fd;
   --capability-plugin-bg: #34264e;
   --capability-plugin-text: #c4b5fd;
+  --capability-knowledge-bg: #3d2b14;
+  --capability-knowledge-text: #fcd34d;
   --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.32), 0 6px 20px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --shadow-overlay: 0 2px 8px rgba(0, 0, 0, 0.38), 0 14px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --shadow-floating: 0 4px 12px rgba(0, 0, 0, 0.44), 0 22px 50px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
@@ -340,6 +349,13 @@ html.dark {
 
 * {
   box-sizing: border-box;
+}
+
+@layer base {
+  /* Keep default Lucide strokes crisp on 1x/1.25x displays without overriding explicit weights. */
+  svg.lucide[stroke-width="2"] {
+    stroke-width: 1.65;
+  }
 }
 
 html, body {
@@ -2426,6 +2442,9 @@ span.linenumber {
 .right-panel-resize-handle:is(:hover, .is-resizing) + #file-panel {
   --panel-divider-color: color-mix(in srgb, var(--text-muted) 30%, var(--border));
 }
+.organization-extension-resize-handle:is(:hover, .is-resizing, :focus-visible) + #extension-panel {
+  border-left-color: color-mix(in srgb, var(--text-muted) 30%, var(--border)) !important;
+}
 
 .panel-resize-handle {
   position: relative;
@@ -2530,7 +2549,7 @@ html.dark [data-slot="switch-thumb"] {
 
 /* Compact desktop file panel: overlay the chat instead of collapsing it. */
 @media (min-width: 641px) and (max-width: 959px) {
-  .right-panel-resize-handle {
+  .right-panel-resize-handle:not(.organization-extension-resize-handle) {
     display: none;
   }
   .right-panel-overlay-backdrop {
@@ -2558,6 +2577,18 @@ html.dark [data-slot="switch-thumb"] {
     overflow: hidden;
     box-shadow: -12px 0 32px rgba(0, 0, 0, 0.18);
     transition: transform 0.2s ease;
+  }
+  .right-panel-container.organization-extension-overlay {
+    top: var(--desktop-titlebar-height, 0px);
+    width: min(var(--right-panel-width, 360px), calc(100vw - 48px));
+  }
+  .organization-extension-resize-handle {
+    position: fixed;
+    top: var(--desktop-titlebar-height, 0px);
+    right: calc(env(safe-area-inset-right) + min(var(--right-panel-width, 360px), calc(100vw - 48px)) - 6px);
+    bottom: 0;
+    margin: 0;
+    z-index: 260;
   }
   .right-panel-container.right-panel-open {
     transform: translateX(0);

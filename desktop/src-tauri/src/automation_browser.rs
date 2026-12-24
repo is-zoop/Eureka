@@ -627,7 +627,7 @@ pub async fn desktop_automation_app(webview: tauri::Webview, owner: String, sess
     }
     if method == "request" && (request.pointer("/args/stream").is_some() || request.pointer("/args/input/multipart").is_some() || request.pointer("/site/operations").and_then(|v|v.as_array()).is_some_and(|ops|ops.iter().any(|op|op.pointer("/request/auth").is_some()))) { drop(operation_guard.take()); }
     let mut result = if method == "visual" {
-        browser_visual::run(&app,&owner,&session_id,&request["args"],|| {
+        browser_visual::run(&app,&owner,&session_id,&request["args"], |_| Ok(()), || {
             if !state.session.lock().unwrap().as_ref().is_some_and(|s| s.control_sequence == sequence && s.control_token.as_deref() == Some(token.as_str())) {
                 return Err("自动化网页控制已暂停".into());
             }
@@ -742,7 +742,7 @@ async fn set_password_autosave(view: &tauri::Webview, enabled: bool) -> Result<(
     if ok { Ok(()) } else { Err("accountPasswordUnavailable".into()) }
 }
 
-async fn capture_viewport(view: &tauri::Webview) -> Result<String, String> {
+async fn capture_viewport_with(view: &tauri::Webview, parameters: String) -> Result<String, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     view.with_webview(move |platform| unsafe {
         let completion = tx.clone();
@@ -750,9 +750,9 @@ async fn capture_viewport(view: &tauri::Webview) -> Result<String, String> {
             let _ = completion.send(if status.is_ok() { Ok(result) } else { Err(()) });
             Ok(())
         }));
-        let result = platform.controller().CoreWebView2().and_then(|core| core.CallDevToolsProtocolMethod(
-            windows::core::w!("Page.captureScreenshot"),
-            windows::core::w!("{\"format\":\"jpeg\",\"quality\":65,\"captureBeyondViewport\":false}"), &callback));
+        let method = windows::core::HSTRING::from("Page.captureScreenshot");
+        let parameters = windows::core::HSTRING::from(parameters);
+        let result = platform.controller().CoreWebView2().and_then(|core| core.CallDevToolsProtocolMethod(&method, &parameters, &callback));
         if result.is_err() { let _ = tx.send(Err(())); }
     }).map_err(|_| "截图不可用")?;
     let raw = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(6))).await
@@ -760,6 +760,40 @@ async fn capture_viewport(view: &tauri::Webview) -> Result<String, String> {
     if raw.len() > 4_000_000 { return Err("截图过大".into()); }
     let value: serde_json::Value = serde_json::from_str(&raw).map_err(|_| "截图不可用")?;
     value.get("data").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(String::from).ok_or("截图不可用".into())
+}
+
+async fn capture_viewport(view: &tauri::Webview) -> Result<String, String> {
+    capture_viewport_with(view, r#"{"format":"jpeg","quality":65,"captureBeyondViewport":false}"#.into()).await
+}
+
+/// Capture the current viewport at 1 image pixel per CSS pixel even when the
+/// page is zoomed out (window.devicePixelRatio < 1). CDP `clip` scaling pads
+/// the canvas under WebView2 page zoom, so temporarily pin the device scale to
+/// 1 for the capture and clear the override afterwards; the CSS viewport size
+/// is unchanged so layout and coordinates stay valid.
+pub(super) async fn capture_viewport_for_state(view: &tauri::Webview, state: &serde_json::Value) -> Result<String, String> {
+    let width = state["width"].as_f64().unwrap_or(0.0).ceil() as i64;
+    let height = state["height"].as_f64().unwrap_or(0.0).ceil() as i64;
+    let dpr = state["scale"].as_f64().unwrap_or(1.0);
+    if width <= 0 || height <= 0 || dpr >= 0.95 {
+        return capture_viewport(view).await;
+    }
+    let override_ok = page_protocol(view, "Emulation.setDeviceMetricsOverride", serde_json::json!({
+        "width": width,
+        "height": height,
+        "deviceScaleFactor": 1.0,
+        "mobile": false,
+        "screenWidth": width,
+        "screenHeight": height,
+    })).await.is_ok();
+    let shot = if override_ok { Some(capture_viewport(view).await) } else { None };
+    if override_ok {
+        let _ = page_protocol(view, "Emulation.clearDeviceMetricsOverride", serde_json::json!({})).await;
+    }
+    match shot {
+        Some(result) => result,
+        None => capture_viewport(view).await,
+    }
 }
 
 #[tauri::command]
@@ -770,7 +804,19 @@ pub async fn desktop_browser_visual(webview: tauri::Webview, owner: String, sess
     let app = webview.app_handle().clone();
     let state = app.state::<BrowserState>();
     let _lock = state.operation.lock().await;
-    browser_visual::run(&app,&owner,&session_id,&args,||Ok(())).await
+    let mut ticket = None;
+    let mut reply = browser_visual::run(&app,&owner,&session_id,&args,|label| {
+        if let Some(target) = args.get("chatDownload") {
+            if !manual_download_allowed(&app, label) { return Err("网页已切换或下载不可用".into()); }
+            ticket = Some(crate::browser_download::chat::Ticket::arm(label, target)?);
+        }
+        Ok(())
+    },||Ok(())).await?;
+    drop(_lock);
+    if let Some(ticket) = ticket {
+        reply["download"] = ticket.wait().await?;
+    }
+    Ok(reply)
 }
 
 /// Observation never exposes arbitrary JS, CDP methods, cookies or a debugging port.

@@ -1,16 +1,14 @@
 export const SUBAGENT_KNOWLEDGE_DIRECTORY = "eureka-subagent-knowledge";
 
 export const SUBAGENT_KNOWLEDGE_LIMITS = {
-  documents: 20,
-  bytesPerDocument: 128 * 1024,
   results: 5,
-  excerptLength: 800,
+  hazeLibraries: 100,
+  totalCharacters: 1500,
+  estimatedTokens: 1500,
   queryLength: 240,
 } as const;
 
-export interface SubagentKnowledgeDocument {
-  id: string;
-  name: string;
-  size: number;
-  importedAt: string;
-}
+// null means the entire library, including future documents. Never infer this from a count.
+export type LibraryScope = { id: number; documents: number[] | null };
+export type BindingChange = { account: string; scopes: LibraryScope[]; expected: LibraryScope[] };
+export type CatalogDocument = { knowledge_base_id: number; id: number; title: string };

@@ -1207,7 +1207,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 onMouseEnter={(event) => { event.currentTarget.style.background = "var(--bg-hover)"; }}
                 onMouseLeave={(event) => { if (!isCurrent) event.currentTarget.style.background = "transparent"; }}
               >
-                {isCurrent ? <CheckIcon size={14} color="var(--accent)" strokeWidth={2} /> : <span style={{ width: 14, flexShrink: 0 }} />}
+                {isCurrent ? <CheckIcon size={14} color="var(--accent)" strokeWidth={1.75} /> : <span style={{ width: 14, flexShrink: 0 }} />}
                 <PathLabel text={worktree.branch ?? displayCwd(worktree.path, homeDir)} style={{ flex: 1 }} />
                 {worktree.isMain && <span style={{ flexShrink: 0, color: "var(--text)", font: "12px var(--font-ui)" }}>{t("sidebar.main")}</span>}
               </button>
@@ -1221,7 +1221,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                   onMouseEnter={(event) => { event.currentTarget.style.color = "#ef4444"; event.currentTarget.style.background = "var(--danger-hover)"; }}
                   onMouseLeave={(event) => { event.currentTarget.style.color = "var(--text-dim)"; event.currentTarget.style.background = "transparent"; }}
                 >
-                  <Trash2Icon size={14} strokeWidth={1.7} />
+                  <Trash2Icon size={14} strokeWidth={1.65} />
                 </button>
               )}
             </div>
@@ -1244,7 +1244,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           onMouseEnter={(event) => { event.currentTarget.style.background = "var(--bg-hover)"; }}
           onMouseLeave={(event) => { event.currentTarget.style.background = "transparent"; }}
         >
-          <PlusIcon size={15} strokeWidth={1.7} />
+          <PlusIcon size={16} strokeWidth={1.65} />
           {t("sidebar.newWorktree")}
         </button>
       ) : (
@@ -1295,7 +1295,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         <AlertDialogContent>
           <div className="flex flex-col items-center px-6 pb-5 pt-6 text-center">
             <div className="mb-4 grid size-10 place-items-center rounded-lg bg-[var(--danger-hover)] text-[var(--danger)]">
-              <Trash2Icon size={20} strokeWidth={2} aria-hidden="true" />
+              <Trash2Icon size={20} strokeWidth={1.65} aria-hidden="true" />
             </div>
             <AlertDialogTitle>{t("sidebar.deleteProject")}？</AlertDialogTitle>
             <AlertDialogDescription className="mt-2 max-w-64">
@@ -1332,7 +1332,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             title={t("sidebar.hide")}
             color="var(--text-muted)"
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
               <rect x="3" y="3" width="18" height="18" rx="2" /><line x1="9" y1="3" x2="9" y2="21" />
             </svg>
           </ToolbarIconButton>
@@ -1367,7 +1367,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           >
             {selectedCwd ? (
               <>
-                <FolderGit2Icon size={16} strokeWidth={1.7} style={{ flexShrink: 0, marginRight: 7, color: "var(--text-muted)" }} />
+                <FolderGit2Icon size={16} strokeWidth={1.6} style={{ flexShrink: 0, marginRight: 7, color: "var(--text-muted)" }} />
                 <ProjectLabel
                   path={selectedProject ?? selectedCwd}
                   displayPath={displayCwd(selectedProject ?? selectedCwd, homeDir)}
@@ -1401,7 +1401,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 }}
               />
             )}
-            <ChevronDownIcon size={15} strokeWidth={1.7} style={{ flexShrink: 0, marginLeft: 6, color: "var(--text-dim)" }} />
+            <ChevronDownIcon size={14} strokeWidth={1.65} style={{ flexShrink: 0, marginLeft: 6, color: "var(--text-dim)" }} />
           </button>
             }
           />
@@ -1495,7 +1495,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                             }}
                           >
                             {project === selectedProject && (
-                              <CheckIcon size={15} color="var(--accent)" strokeWidth={2.2} style={{ flexShrink: 0 }} />
+                              <CheckIcon size={14} color="var(--accent)" strokeWidth={1.8} style={{ flexShrink: 0 }} />
                             )}
                             {project !== selectedProject && <span style={{ width: 15, flexShrink: 0 }} />}
                             <ProjectLabel path={project} displayPath={displayCwd(project, homeDir)} />
@@ -1536,7 +1536,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                                     event.currentTarget.style.background = "transparent";
                                   }}
                                 >
-                                  <Trash2Icon size={14} strokeWidth={1.8} />
+                                  <Trash2Icon size={14} strokeWidth={1.65} />
                                 </button>
                               }
                             />
@@ -1556,7 +1556,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                   <div aria-hidden="true" style={{ height: 1, margin: "4px 8px", background: "var(--border)" }} />
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger className="gap-2 px-2 py-2 text-[13px] text-[var(--text)] focus:bg-[var(--bg-hover)] focus:text-[var(--text)] data-popup-open:bg-[var(--bg-hover)] data-popup-open:text-[var(--text)]">
-                      <GitBranchIcon size={15} strokeWidth={1.7} />
+                      <GitBranchIcon size={16} strokeWidth={1.6} />
                       <span>{t("sidebar.branch")}</span>
                       <span className="ml-auto max-w-20 truncate font-mono text-[12px] text-[var(--text)]">
                         {currentWorktree ? (currentWorktree.branch ?? displayCwd(currentWorktree.path, homeDir)) : "…"}
@@ -1598,7 +1598,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                   onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-hover)"; }}
                   onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
                 >
-                  <FolderIcon size={15} strokeWidth={1.7} style={{ flexShrink: 0 }} />
+                  <FolderIcon size={16} strokeWidth={1.6} style={{ flexShrink: 0 }} />
                    <span>{t("sidebar.useDefaultDirectory")}</span>
                 </button>
               )}
@@ -1626,7 +1626,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 onMouseEnter={(e) => { e.currentTarget.style.background = "var(--bg-hover)"; }}
                 onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
               >
-                <FolderPlusIcon size={15} strokeWidth={1.7} style={{ flexShrink: 0 }} />
+                <FolderPlusIcon size={16} strokeWidth={1.6} style={{ flexShrink: 0 }} />
                 <span>{t("sidebar.customPath")}</span>
               </button>
           </DropdownMenuContent>
@@ -1661,7 +1661,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                   padding: 0, opacity: 0, pointerEvents: "none", border: "none",
                 }}
               >
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, color: currentWorktree && !currentWorktree.isMain ? "var(--accent)" : "var(--text-dim)" }}>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, color: currentWorktree && !currentWorktree.isMain ? "var(--accent)" : "var(--text-dim)" }}>
                   <line x1="6" y1="3" x2="6" y2="15" />
                   <circle cx="18" cy="6" r="3" />
                   <circle cx="6" cy="18" r="3" />
@@ -1809,7 +1809,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                               onMouseEnter={(e) => { e.currentTarget.style.color = "#ef4444"; e.currentTarget.style.background = "rgba(239,68,68,0.08)"; }}
                               onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; e.currentTarget.style.background = "none"; }}
                             >
-                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
                                 <polyline points="3 6 5 6 21 6" />
                                 <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
                                 <path d="M10 11v6M14 11v6" />
@@ -1958,7 +1958,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 e.currentTarget.style.background = "transparent";
               }}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, color: "var(--text-muted)" }}>
                 <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
                 <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4Z" />
               </svg>
@@ -1986,7 +1986,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 e.currentTarget.style.background = "transparent";
               }}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, color: "var(--text-muted)" }}>
                 <path d="M10 22V7a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5a1 1 0 0 0-1-1H2" />
                 <rect x="14" y="2" width="8" height="8" rx="1" />
               </svg>
@@ -2011,11 +2011,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         >
           <span className={styles.panelTabIndicator} aria-hidden="true" />
           <TabsTrigger value="tasks" id={`${sidebarId}-tasks-tab`} aria-controls={`${sidebarId}-tasks-panel`} tabIndex={sidebarPanel === "tasks" ? 0 : -1} className={styles.panelTab}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" /><path d="M8 12h.01" /><path d="M12 12h.01" /><path d="M16 12h.01" /></svg>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719" /><path d="M8 12h.01" /><path d="M12 12h.01" /><path d="M16 12h.01" /></svg>
             {t("sidebar.tasks")}
           </TabsTrigger>
           <TabsTrigger value="files" id={`${sidebarId}-files-tab`} aria-controls={`${sidebarId}-files-panel`} tabIndex={sidebarPanel === "files" ? 0 : -1} className={styles.panelTab}>
-            <FolderIcon size={14} aria-hidden="true" />
+            <FolderIcon size={14} strokeWidth={1.7} aria-hidden="true" />
             {t("sidebar.files")}
           </TabsTrigger>
         </TabsList>
@@ -2025,7 +2025,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       <div id={`${sidebarId}-tasks-panel`} role="tabpanel" aria-labelledby={`${sidebarId}-tasks-tab`} hidden={sidebarPanel !== "tasks"} className={styles.contentPanel}>
       <div className={`sidebar-task-list ${styles.taskList}`}>
         {sessionSearchOpen ? <div style={{ position: "sticky", top: 0, zIndex: 1, height: 36, display: "flex", alignItems: "center", overflow: "hidden", background: "var(--sidebar-bg)", padding: "0 12px" }}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ marginLeft: 2, flexShrink: 0, color: "var(--text)" }}><circle cx="11" cy="11" r="6" /><path d="m20 20-4-4" /></svg>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" style={{ marginLeft: 2, flexShrink: 0, color: "var(--text-muted)" }}><circle cx="11" cy="11" r="6" /><path d="m20 20-4-4" /></svg>
             <input
               ref={sessionSearchRef}
               value={sessionSearchQuery}
@@ -2035,13 +2035,13 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               aria-label={t("sidebar.searchTasks")}
               style={{ flex: 1, minWidth: 0, padding: "0 6px", border: "none", outline: "none", background: "transparent", color: "var(--text)", font: "400 13px/20px var(--font-ui)" }}
             />
-            <ToolbarIconButton onClick={() => { setSessionSearchOpen(false); setSessionSearchQuery(""); }} title={t("chat.close")} color="var(--text)" hoverColor="var(--text)">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
+            <ToolbarIconButton onClick={() => { setSessionSearchOpen(false); setSessionSearchQuery(""); }} title={t("chat.close")} color="var(--text-muted)" hoverColor="var(--text)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round"><path d="m6 6 12 12M18 6 6 18" /></svg>
             </ToolbarIconButton>
         </div> : <div style={{ position: "sticky", top: 0, zIndex: 1, boxSizing: "border-box", height: 36, padding: "0 12px", display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--sidebar-bg)" }}>
           <span className={styles.sectionLabel}>{t("sidebar.recentTasks")}</span>
-          <ToolbarIconButton onClick={() => setSessionSearchOpen(true)} title={t("sidebar.searchTasks")} color="var(--text)" hoverColor="var(--text)" ariaPressed={false}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="11" cy="11" r="6" /><path d="m20 20-4-4" /></svg>
+          <ToolbarIconButton onClick={() => setSessionSearchOpen(true)} title={t("sidebar.searchTasks")} color="var(--text-muted)" hoverColor="var(--text)" ariaPressed={false}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round"><circle cx="11" cy="11" r="6" /><path d="m20 20-4-4" /></svg>
           </ToolbarIconButton>
         </div>}
         {loading && (
@@ -2180,11 +2180,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 }}
                 title={t("sidebar.changedFiles", { count: changesCount })}
                 ariaPressed={changesViewActive}
-                color={changesViewActive ? "var(--accent)" : "var(--text)"}
+                color={changesViewActive ? "var(--accent)" : "var(--text-muted)"}
                 hoverColor={changesViewActive ? "var(--accent)" : "var(--text)"}
                 background={changesViewActive ? "var(--bg-selected)" : "none"}
               >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="m16 3 4 4-4 4" />
                   <path d="M20 7H4" />
                   <path d="m8 21-4-4 4-4" />
@@ -2199,10 +2199,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               }}
               disabled={explorerUploadBusy}
               title={t("sidebar.uploadFilesTitle")}
-              color="var(--text)"
+              color="var(--text-muted)"
               hoverColor="var(--text)"
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                 <path d="m17 8-5-5-5 5" />
                 <path d="M12 3v12" />
@@ -2218,16 +2218,16 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               }}
               title={t("sidebar.refreshExplorer")}
               skipHover={explorerRefreshDone}
-              color="var(--text)"
+              color="var(--text-muted)"
               hoverColor="var(--text)"
               marginRight={6}
             >
               {explorerRefreshDone ? (
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
                   <polyline points="20 6 9 17 4 12" />
                 </svg>
               ) : (
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M21 12a9 9 0 0 0-15.65-6.65L3 8" />
                   <path d="M3 3v5h5" />
                   <path d="M3 12a9 9 0 0 0 15.65 6.65L21 16" />
@@ -2684,7 +2684,7 @@ function SessionItem({
         <>
           {/* Fork indicator for child sessions */}
           {depth > 0 && (
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="var(--text-dim)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-dim)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
               <line x1="6" y1="3" x2="6" y2="15" />
               <circle cx="18" cy="6" r="3" />
               <circle cx="6" cy="18" r="3" />
@@ -2737,7 +2737,7 @@ function SessionItem({
                     onBlur={() => setMetaHovered(false)}
                     className={`flex size-6 cursor-pointer items-center justify-center rounded-[5px] border-0 bg-transparent p-0 hover:bg-[var(--bg-hover)] hover:text-[var(--text)] ${isPinned ? "text-[var(--text)]" : "text-[var(--text-muted)]"}`}
                   >
-                    {isPinned ? <PinOffIcon size={13} aria-hidden="true" /> : <PinIcon size={13} aria-hidden="true" />}
+                    {isPinned ? <PinOffIcon size={14} strokeWidth={1.65} aria-hidden="true" /> : <PinIcon size={14} strokeWidth={1.65} aria-hidden="true" />}
                   </button>
                 </SidebarActionTooltip>
               )}

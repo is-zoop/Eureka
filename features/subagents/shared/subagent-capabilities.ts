@@ -31,7 +31,8 @@ export function subagentToolPreset(permissions: SubagentToolPermissions): ToolPr
 }
 
 export function subagentLocalTools(permissions: SubagentToolPermissions, environment: CommandEnvironment): string[] {
-  const preset = subagentToolPreset(permissions);
+  // Disabling only knowledge must not change the command/file preset.
+  const preset = subagentToolPreset(permissions) ?? subagentToolPreset({ ...permissions, knowledge: true });
   if (preset === "none") return [];
   if (preset) return commandTools(getToolNamesForPreset(preset), environment);
   if (permissions.scripts || permissions.mcpOther) {
@@ -49,7 +50,11 @@ export function subagentToolPermissions(profile?: {
   connectorIds?: readonly string[];
 }): SubagentToolPermissions {
   if (!profile) return { ...SUBAGENT_TOOL_PRESETS.default };
-  if (profile.toolPermissions) return profile.toolPermissions;
+  if (profile.toolPermissions) {
+    const permissions = profile.toolPermissions;
+    // Preserve the explicit no-tools preset, including for existing profiles.
+    return Object.values(permissions).some(Boolean) ? { ...permissions, knowledge: true } : permissions;
+  }
   const hasExplicitMcp = profile.connectorIds?.length || profile.capabilities?.some(grant => grant.kind === "mcp");
   return { ...SUBAGENT_TOOL_PRESETS[hasExplicitMcp ? "default" : "read-only"] };
 }

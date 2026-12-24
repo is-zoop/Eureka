@@ -125,9 +125,29 @@ test("desktop-only OAuth denies ordinary web sign-in and returns the authorizati
   const tx = await browserFlow(pending);
   const result = await callback(new NextRequest(`http://127.0.0.1:8080/api/marketplace-auth/callback/haze?code=fake-code&state=${tx.state}`));
   assert.equal(result.status, 200);
-  assert.match(await result.text(), /Authorization complete/);
+  const html = await result.text();
+  assert.match(html, /Authorization complete/);
+  assert.match(html, /place-items: center/);
+  assert.match(html, /prefers-color-scheme: dark/);
+  assert.doesNotMatch(html, /fake-code|<script|<link/i);
+  assert.ok(!html.includes(tx.state));
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  assert.equal(result.headers.get("referrer-policy"), "no-referrer");
   assert.equal(result.cookies.get("eureka_marketplace_session"), undefined);
   const claimed = await post({ action: "poll", requestId: pending.requestId, claimToken: pending.claimToken });
   assert.deepEqual(await claimed.json(), { status: "complete", returnTo: "/" });
   assert.ok(claimed.cookies.get("eureka_marketplace_session"));
+});
+
+test("desktop authorization results use the Chinese login card for both outcomes", async () => {
+  const { desktopLoginResult } = await jiti.import("@/lib/auth/desktop-access");
+  const request = new Request("http://127.0.0.1:8080/", { headers: { "accept-language": "zh-CN,zh;q=0.9" } });
+  for (const success of [true, false]) {
+    const response = desktopLoginResult(request, success);
+    assert.equal(response.status, success ? 200 : 400);
+    const html = await response.text();
+    assert.match(html, success ? /Haze 授权已完成/ : /Haze 授权未完成/);
+    assert.match(html, /你可以关闭此浏览器页面/);
+    assert.match(html, /radial-gradient/);
+  }
 });

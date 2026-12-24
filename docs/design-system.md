@@ -41,10 +41,12 @@ for labels, accessible names and placeholders.
   Follow `--message-font-size` and `--message-line-height` for bubbles and
   `--message-code-font-size` for inline code. Markdown tables use transparent
   semibold headers, 7px by 12px cell padding and 1.45 body line height.
-- Prefer `lucide-react` with `strokeWidth={1.75}` for interface icons. Use
-  `tabular-nums` for counters, token rates, durations, timestamps, code gutters
-  and numeric columns. Keep font weight constant between horizontal tab and
-  segmented-control states to prevent layout shifts.
+- Prefer `lucide-react` at even pixel sizes (`14`, `16`, `20`) with a lighter
+  stroke (`1.65` default in `app/globals.css`, `1.5` on 20px navigation rail
+  icons without `vector-effect: non-scaling-stroke`) for crisp rendering on
+  1x/1.25x displays. Use `tabular-nums` for counters, token rates, durations,
+  timestamps, code gutters and numeric columns. Keep font weight constant
+  between horizontal tab and segmented-control states to prevent layout shifts.
 
 ## Motion and feedback
 

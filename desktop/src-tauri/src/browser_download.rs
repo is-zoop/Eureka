@@ -11,6 +11,9 @@ use webview2_com::{
 };
 use windows::core::{Interface, HSTRING, PWSTR};
 
+#[path = "chat_download.rs"]
+pub(crate) mod chat;
+
 #[derive(Clone, Copy)]
 pub(crate) enum Source {
     Website,
@@ -119,6 +122,9 @@ pub(crate) fn install(view: &Webview, source: Source) -> Result<mpsc::Receiver<b
                 let mut suggestion = PWSTR::null();
                 args.ResultFilePath(&mut suggestion)?;
                 let name = filename(&CoTaskMemPWSTR::from(suggestion).to_string());
+                if matches!(source, Source::Website) && chat::start(&label, &args, &name)? {
+                    return Ok(());
+                }
                 let deferral = args.GetDeferral()?;
                 CHOICE.with(|choice| choice.replace(Some(Choice { args, deferral })));
                 let dispatch = app.clone();

@@ -10,9 +10,11 @@ export function GET(request: Request) {
 
 export function POST(request: Request) {
   return respondToSubagentRequest(request, async () => {
-    const input = parseSubagentInput(await readSubagentRequest(request, SUBAGENT_PROFILE_REQUEST_BYTES));
+    const body = await readSubagentRequest(request, SUBAGENT_PROFILE_REQUEST_BYTES);
+    const input = parseSubagentInput(body);
     const { saveSubagent } = await import("@/features/subagents/server/subagent-resources");
-    const save = () => saveSubagent(getAgentDir(), input);
+    const save = () => saveSubagent(getAgentDir(), input, undefined,
+      body.knowledge === undefined ? undefined : { request, change: body.knowledge });
     if (!input.capabilities?.length) return { subagent: await save() };
     const { withSubagentIdentity } = await import("@/features/subagents/server/subagent-capability-identity");
     return { subagent: await withSubagentIdentity(await (await import("@/lib/auth/session")).readAuthSession(), save) };

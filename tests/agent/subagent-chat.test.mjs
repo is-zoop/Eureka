@@ -178,7 +178,7 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
             : ordinaryFollowUp
             ? [{ type: "text", text: "Ordinary main reply" }]
             : delegationResult
-            ? [{ type: "text", text: "Main agent summary (指标.md, lines 1–2)" }]
+            ? [{ type: "text", text: "Main agent summary (no documents)" }]
             : searchResults
             ? [{ type: "text", text: searchResults.stdout ?? searchResults.instructions ?? (excerpt ? "Subagent response (" + excerpt.name + ", lines " + excerpt.startLine + "–" + excerpt.endLine + ")" : "No matching document.") }]
             : [{ type: "toolCall", id: "tool-" + ++turns,
@@ -218,7 +218,6 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
   const { startRpcSession, sendSessionToolCommand } = await jiti.import("../../server/agent/rpc-manager.ts");
   const { listAllSessions } = await jiti.import("../../features/sessions/server/session-reader.ts");
   const { subscribeSessionCompletions } = await jiti.import("../../features/sessions/server/session-completions.ts");
-  const { importSubagentKnowledge, removeSubagentKnowledge } = await jiti.import("../../features/subagents/server/subagent-knowledge.ts");
   const { listRemoteSessions, openRemoteSession, commandRemoteSession } = await jiti.import("../../features/remote-access/server/sessions.ts");
   const { POST } = await jiti.import("../../app/api/subagents/[id]/chat/route.ts");
   const { GET } = await jiti.import("../../app/api/sessions/[id]/route.ts");
@@ -228,9 +227,6 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
   const model = { provider: "subagent-fixture", modelId: "fixture" };
   const fields = { name, description: "Analyze data", systemPrompt, model, thinkingLevel: "high", skills: [{ id: skill.id, name: skill.name }] };
   const subagent = writeSubagent(agentDir, fields);
-  const independent = writeSubagent(agentDir, { ...fields, name: "Other agent" });
-  const document = importSubagentKnowledge(agentDir, subagent.id, { name: "指标.md", content: Buffer.from("# 指标\n退款率按订单计算").toString("base64") });
-  importSubagentKnowledge(agentDir, independent.id, { name: "Private.txt", content: Buffer.from("退款率另有私有规则").toString("base64") });
   const open = (directory, origin = "http://localhost") => POST(new Request(`http://localhost/api/subagents/${subagent.id}/chat`, {
     method: "POST", headers: { Host: "localhost", Origin: origin, "Content-Type": "application/json" },
     body: JSON.stringify({ cwd: directory }),
@@ -304,25 +300,23 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
     assert.ok(promptText.includes(systemPrompt));
     assert.match(promptText, /Enabled Skills.*\n.*"name":"chosen"/);
     assert.doesNotMatch(promptText, /"name":"unselected"/);
-    assert.ok(promptText.includes("filename and the returned line range"));
+    assert.ok(promptText.includes("library, title, version, revision and line range"));
     assert.match(promptText, /Before the first tool call of a substantial task, send one short user-facing progress update/);
     assert.doesNotMatch(promptText, /instructions body|PROJECT INSTRUCTIONS|project-only|disabled-skill/);
     assert.deepEqual(getCurrentTools(context.messages).map(tool => tool.name).sort(), [
       "eureka_subagent_knowledge", "eureka_subagent_schedule", "eureka_subagent_schedule_results", "eureka_subagent_skill",
       "find", "grep", "ls", "read",
     ]);
-    assert.match(context.messages.at(-1).content[0].text, /退款率按订单计算/);
-    assert.doesNotMatch(context.messages.at(-1).content[0].text, /另有私有规则/);
+    assert.deepEqual(JSON.parse(context.messages.at(-1).content[0].text), { excerpts: [] });
     assert.equal(globalThis.__eurekaSubagentProjectFixture, undefined);
     assert.equal(apiKey, "fixture-key");
     const reloaded = await (await history()).json();
     assert.deepEqual(reloaded.info.subagent, identity);
-    assert.ok(reloaded.context.messages.some(message => message.role === "assistant" && message.content[0].text === "Subagent response (指标.md, lines 1–2)"));
+    assert.ok(reloaded.context.messages.some(message => message.role === "assistant" && message.content[0].text === "No matching document."));
     await sendPrompt("Load enabled skill");
     assert.match(JSON.parse(globalThis.__eurekaSubagentChatFixture.context.messages.at(-1).content[0].text).instructions, /chosen instructions body/);
     await sendPrompt("Load unselected skill");
     assert.match(globalThis.__eurekaSubagentChatFixture.context.messages.at(-1).content[0].text, /未启用或不可用/);
-    removeSubagentKnowledge(agentDir, subagent.id, document.id);
     await sendPrompt("Search again");
     assert.deepEqual(JSON.parse(globalThis.__eurekaSubagentChatFixture.context.messages.at(-1).content[0].text), { excerpts: [] });
     const options = await subagentCapabilityCatalog(agentDir);
@@ -351,7 +345,6 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
     writeSubagent(agentDir, { ...fields, skills: [], capabilities: [], toolPermissions: SUBAGENT_TOOL_PRESETS.default }, getSubagent(agentDir, subagent.id));
 
     await mkdir(join(root, "main-chat"), { recursive: true });
-    importSubagentKnowledge(agentDir, subagent.id, { name: "指标.md", content: Buffer.from("# 指标\n退款率按订单计算").toString("base64") });
     const { session: main } = await startRpcSession("new-main-chat", "", join(root, "main-chat"), { initialModel: model });
     const cards = [];
     let finished = Promise.withResolvers();
@@ -368,7 +361,7 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
       await finished.promise;
       assert.equal(cards[0]?.status, "running");
       assert.ok(cards.some(card => card.status === "running" && card.activity?.kind === "tool" && card.activity.toolName === "eureka_subagent_knowledge"));
-      assert.ok(cards.some(card => card.status === "running" && card.text.includes("指标.md")));
+      assert.ok(cards.some(card => card.status === "running" && card.text.includes("No matching document.")));
       const card = cards.at(-1);
       assert.equal(card?.status, "completed");
       assert.equal(card.activity, undefined);
@@ -382,11 +375,11 @@ test("local subagent chat uses its own prompt, skills, and live knowledge permis
       assert.deepEqual(branch[result].details, card);
       assert.deepEqual(branch[result].content, []);
       assert.ok(branch.slice(result + 1).some(entry => entry.type === "message" && entry.message.role === "assistant"
-        && entry.message.content.some(block => block.type === "text" && block.text === "Main agent summary (指标.md, lines 1–2)")));
+        && entry.message.content.some(block => block.type === "text" && block.text === "Main agent summary (no documents)")));
       const summaryContext = globalThis.__eurekaSubagentChatFixture.context.messages;
       assert.deepEqual(getCurrentTools(summaryContext), []);
       assert.match(getCurrentSystemPrompt(summaryContext), /Interpret questions about ‘you’.*as questions about that subagent/);
-      assert.match(JSON.stringify(summaryContext), /A local subagent finished.*指标\.md/);
+      assert.match(JSON.stringify(summaryContext), /A local subagent finished.*No matching document/);
       assert.deepEqual(await activeCodingTools(), originalTools);
       assert.equal(session.inner.sessionManager.getBranch().some(entry => entry.type === "custom_message" && entry.customType === "eureka-subagent-delegation"), false);
 

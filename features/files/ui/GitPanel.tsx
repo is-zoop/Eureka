@@ -2,17 +2,36 @@
 
 import { browserPreferenceStorage } from "../../settings/client/browser-preference-storage";
 import { LabelTooltip } from "@/features/workspace/ui/LabelTooltip";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { CheckIcon, ChevronDownIcon, GitBranchIcon, LoaderCircleIcon, XIcon } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  GitBranchIcon,
+  LayoutListIcon,
+  ListTreeIcon,
+  LoaderCircleIcon,
+  MinusIcon,
+  PlusIcon,
+  SearchIcon,
+  Undo2Icon,
+  XIcon,
+} from "lucide-react";
 import { Dialog } from "@base-ui/react/dialog";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { useI18n } from "@/hooks/useI18n";
 import { notify } from "@/features/workspace/shared/notification-store";
 import { NotificationNotice } from "../../workspace/ui/Notifications";
 import { getFileName } from "@/features/files/shared/file-paths";
+import {
+  buildCompactChangeTree,
+  filterChangedFiles,
+  formatTrailingDirectory,
+  splitRelativePath,
+  type CompactChangeTreeNode,
+} from "@/features/files/shared/file-change-tree";
 import type { GitDiffMode, GitMutation, GitWorkspace, GitWorkspaceFile } from "@/features/files/shared/git-types";
 import styles from "./GitPanel.module.css";
-import { getFileIcon } from "./FileIcons";
+import { FolderIcon, getFileIcon } from "./FileIcons";
 import { FileListSkeleton } from "./FileListSkeleton";
 import { Collapse } from "../../../components/content/Collapse";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -40,6 +59,9 @@ export function GitPanel({ cwd, refreshKey, onChanged, onOpenFile }: Props) {
   const [commitMode, setCommitMode] = useState<"commit" | "commitPush">("commit");
   const [showHistory, setShowHistory] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState({ staged: false, unstaged: false });
+  const [filterQuery, setFilterQuery] = useState("");
+  const [viewMode, setViewMode] = useState<"flat" | "tree">("flat");
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
   const groupId = useId();
   const [discard, setDiscard] = useState<{ file: GitWorkspaceFile; revision: string } | null>(null);
   const messageRef = useRef<HTMLTextAreaElement>(null);
@@ -79,6 +101,8 @@ export function GitPanel({ cwd, refreshKey, onChanged, onOpenFile }: Props) {
   useEffect(() => {
     mountedRef.current = true;
     setShowHistory(false);
+    setFilterQuery("");
+    setCollapsedFolders(new Set());
     try { setMessage(browserPreferenceStorage.getItem(draftKey) || ""); } catch { /* Storage is optional. */ }
     return () => { mountedRef.current = false; };
   }, [draftKey]);
@@ -168,8 +192,23 @@ export function GitPanel({ cwd, refreshKey, onChanged, onOpenFile }: Props) {
     }
   };
 
-  const staged = workspace?.files.filter((file) => file.indexStatus !== " " && file.indexStatus !== "?") ?? [];
-  const unstaged = workspace?.files.filter((file) => file.worktreeStatus !== " ") ?? [];
+  const staged = useMemo(
+    () => workspace?.files.filter((file) => file.indexStatus !== " " && file.indexStatus !== "?") ?? [],
+    [workspace],
+  );
+  const unstaged = useMemo(
+    () => workspace?.files.filter((file) => file.worktreeStatus !== " ") ?? [],
+    [workspace],
+  );
+  const hasFilter = filterQuery.trim().length > 0;
+  const visibleStaged = useMemo(
+    () => filterChangedFiles(staged, filterQuery, (file) => file.relativePath),
+    [staged, filterQuery],
+  );
+  const visibleUnstaged = useMemo(
+    () => filterChangedFiles(unstaged, filterQuery, (file) => file.relativePath),
+    [unstaged, filterQuery],
+  );
   const blocked = !!loadError || !workspace?.branch || workspace.operationInProgress || workspace.files.some((file) => file.status === "conflict");
   const commitCount = staged.length || workspace?.files.length || 0;
   const canCommit = !blocked && commitCount > 0;
@@ -180,73 +219,223 @@ export function GitPanel({ cwd, refreshKey, onChanged, onOpenFile }: Props) {
     setCommitOpen(true);
   };
 
-  const renderGroup = (files: GitWorkspaceFile[], selected: boolean) => {
-    if (selected && !files.length) return null;
+  const toggleFolder = (folderKey: string) => {
+    setCollapsedFolders((current) => {
+      const next = new Set(current);
+      if (next.has(folderKey)) next.delete(folderKey);
+      else next.add(folderKey);
+      return next;
+    });
+  };
+
+  const renderFileRow = (file: GitWorkspaceFile, selected: boolean, options: { showDirectory: boolean; depth?: number }) => {
+    const { baseName, directory } = splitRelativePath(file.relativePath);
+    const displayDir = options.showDirectory ? formatTrailingDirectory(directory) : "";
+    const statusCode = file.status === "conflict" ? "!"
+      : selected ? file.indexStatus : file.worktreeStatus === "?" ? "U" : file.worktreeStatus;
+    const canQuickStage = !busy && !loadError && file.canStage;
+    const canQuickDiscard = !busy && !blocked && file.canDiscard && !selected;
+    const hasQuickActions = canQuickStage || canQuickDiscard;
+    const paddingLeft = options.depth !== undefined ? 10 + options.depth * 14 : 10;
+
+    return <ContextMenu.Root key={file.relativePath}>
+      <ContextMenu.Trigger render={<div className={styles.fileRow} data-disabled={busy ? "true" : undefined} />}>
+        <Tooltip>
+          <TooltipTrigger render={
+            <button
+              type="button"
+              className={styles.fileRowMain}
+              style={{ paddingLeft }}
+              aria-label={file.relativePath}
+              disabled={!!busy}
+              onClick={() => {
+                onOpenFile?.(file.filePath, getFileName(file.filePath), {
+                  modeHint: "diff", gitDiffMode: selected ? "staged" : "unstaged",
+                });
+              }}
+            />
+          }>
+            {getFileIcon(baseName, 16)}
+            <span className={styles.fileName}>
+              <span className={styles.fileBaseName}>{baseName}</span>
+              {displayDir && <span className={styles.fileDirectory}>{displayDir}</span>}
+            </span>
+            <span className={styles.code} data-kind={file.status}>{statusCode}</span>
+          </TooltipTrigger>
+          <TooltipContent side="right" className="break-all">{file.relativePath}</TooltipContent>
+        </Tooltip>
+        {hasQuickActions && (
+          <div className={styles.rowActions}>
+            {canQuickDiscard && (
+              <LabelTooltip content={t("git.discard")} side="top">
+                <button
+                  type="button"
+                  className={styles.rowActionButton}
+                  data-variant="danger"
+                  aria-label={`${t("git.discard")}: ${file.relativePath}`}
+                  disabled={!!busy}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setError(null);
+                    setDiscard({ file, revision: workspace!.revision });
+                  }}
+                >
+                  <Undo2Icon size={14} strokeWidth={1.65} aria-hidden="true" />
+                </button>
+              </LabelTooltip>
+            )}
+            {canQuickStage && (
+              <LabelTooltip content={t(selected ? "git.unstage" : "git.stage")} side="top">
+                <button
+                  type="button"
+                  className={styles.rowActionButton}
+                  aria-label={t(selected ? "git.unstageFile" : "git.stageFile", { path: file.relativePath })}
+                  disabled={!!busy}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void mutate(selected ? "unstage" : "stage", [file.relativePath]);
+                  }}
+                >
+                  {selected
+                    ? <MinusIcon size={14} strokeWidth={1.65} aria-hidden="true" />
+                    : <PlusIcon size={14} strokeWidth={1.65} aria-hidden="true" />}
+                </button>
+              </LabelTooltip>
+            )}
+          </div>
+        )}
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Positioner className={styles.contextPositioner}>
+          <ContextMenu.Popup className={styles.contextMenu}>
+            <ContextMenu.Item className={styles.contextItem} disabled={!!busy || !!loadError || !file.canStage}
+              onClick={() => void mutate(selected ? "unstage" : "stage", [file.relativePath])}>
+              {t(selected ? "git.unstage" : "git.stage")}
+            </ContextMenu.Item>
+            <ContextMenu.Item className={styles.contextItem} disabled={!!busy || blocked || !file.canDiscard}
+              onClick={() => { setError(null); setDiscard({ file, revision: workspace!.revision }); }}>
+              {t("git.discard")}
+            </ContextMenu.Item>
+            <ContextMenu.Item className={styles.contextItem} disabled={!!busy || blocked || !file.canIgnore}
+              onClick={() => void mutate("ignore", [file.relativePath])}>
+              {t("git.ignore")}
+            </ContextMenu.Item>
+          </ContextMenu.Popup>
+        </ContextMenu.Positioner>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>;
+  };
+
+  const renderTreeNodes = (nodes: CompactChangeTreeNode<GitWorkspaceFile>[], selected: boolean, group: string, depth: number): React.ReactNode => (
+    nodes.map((node) => {
+      if (node.kind === "file") {
+        return renderFileRow(node.item, selected, { showDirectory: false, depth });
+      }
+      const folderKey = `${group}:${node.path}`;
+      const folderOpen = !collapsedFolders.has(folderKey);
+      return <div key={folderKey}>
+        <button
+          type="button"
+          className={styles.treeFolderRow}
+          style={{ paddingLeft: 10 + depth * 14 }}
+          aria-expanded={folderOpen}
+          onClick={() => toggleFolder(folderKey)}
+        >
+          <ChevronDownIcon size={14} strokeWidth={1.65} className={styles.groupChevron} data-open={folderOpen} aria-hidden="true" />
+          <FolderIcon size={15} open={folderOpen} />
+          <span className={styles.treeFolderLabel}>{node.label}</span>
+          <span className={styles.treeFolderCount}>{node.fileCount}</span>
+        </button>
+        {folderOpen && renderTreeNodes(node.children, selected, group, depth + 1)}
+      </div>;
+    })
+  );
+
+  const renderGroup = (allFiles: GitWorkspaceFile[], filteredFiles: GitWorkspaceFile[], selected: boolean) => {
+    if (selected && !allFiles.length) return null;
+    if (hasFilter && filteredFiles.length === 0) return null;
     const group = selected ? "staged" : "unstaged";
     const open = !collapsedGroups[group];
     const contentId = `${groupId}-${group}`;
+    const countLabel = hasFilter ? `${filteredFiles.length}/${allFiles.length}` : String(allFiles.length);
+    const treeNodes = viewMode === "tree"
+      ? buildCompactChangeTree(filteredFiles, (file) => file.relativePath)
+      : null;
+
     return <div className={styles.group}>
       <div className={styles.groupHeader}>
         <button type="button" className={styles.groupToggle} aria-expanded={open} aria-controls={contentId}
           onClick={() => setCollapsedGroups((current) => ({ ...current, [group]: !current[group] }))}>
-          <ChevronDownIcon size={14} className={styles.groupChevron} data-open={open} />
+          <ChevronDownIcon size={14} strokeWidth={1.65} className={styles.groupChevron} data-open={open} />
           <span>{t(selected ? "git.selected" : "git.other")}</span>
-          <span className={styles.groupCount}>{files.length}</span>
+          <span className={styles.groupCount}>{countLabel}</span>
         </button>
-        {files.length > 0 && <button type="button" className={styles.groupAction} disabled={!!busy || !!loadError || files.some((file) => !file.canStage)}
-          onClick={() => void mutate(selected ? "unstage" : "stage", files.map((file) => file.relativePath))}>
+        {filteredFiles.length > 0 && <button type="button" className={styles.groupAction} disabled={!!busy || !!loadError || filteredFiles.some((file) => !file.canStage)}
+          onClick={() => void mutate(selected ? "unstage" : "stage", filteredFiles.map((file) => file.relativePath))}>
           {t(selected ? "git.unstageAll" : "git.stageAll")}
         </button>}
       </div>
-      <div id={contentId}>
-      <Collapse open={open}>
-      {files.map((file) => <ContextMenu.Root key={file.relativePath}>
-        <Tooltip>
-        <ContextMenu.Trigger render={<TooltipTrigger render={<button type="button" className={styles.fileRow} aria-label={file.relativePath} disabled={!!busy}
-          onClick={() => {
-            onOpenFile?.(file.filePath, getFileName(file.filePath), {
-              modeHint: "diff", gitDiffMode: selected ? "staged" : "unstaged",
-            });
-          }} />} />}>
-          {getFileIcon(getFileName(file.filePath), 16)}
-          <span className={styles.fileName}>
-            <span className={styles.fileBaseName}>{getFileName(file.filePath)}</span>
-            {file.relativePath.includes("/") && <span className={styles.fileDirectory}>{file.relativePath.slice(0, file.relativePath.lastIndexOf("/"))}</span>}
-          </span>
-          <span className={styles.code} data-kind={file.status}>{file.status === "conflict" ? "!"
-            : selected ? file.indexStatus : file.worktreeStatus === "?" ? "U" : file.worktreeStatus}</span>
-        </ContextMenu.Trigger>
-        <TooltipContent side="right" className="break-all">{file.relativePath}</TooltipContent>
-        </Tooltip>
-        <ContextMenu.Portal>
-          <ContextMenu.Positioner className={styles.contextPositioner}>
-            <ContextMenu.Popup className={styles.contextMenu}>
-              <ContextMenu.Item className={styles.contextItem} disabled={!!busy || !!loadError || !file.canStage}
-                onClick={() => void mutate(selected ? "unstage" : "stage", [file.relativePath])}>
-                {t(selected ? "git.unstage" : "git.stage")}
-              </ContextMenu.Item>
-              <ContextMenu.Item className={styles.contextItem} disabled={!!busy || blocked || !file.canDiscard}
-                onClick={() => { setError(null); setDiscard({ file, revision: workspace!.revision }); }}>
-                {t("git.discard")}
-              </ContextMenu.Item>
-              <ContextMenu.Item className={styles.contextItem} disabled={!!busy || blocked || !file.canIgnore}
-                onClick={() => void mutate("ignore", [file.relativePath])}>
-                {t("git.ignore")}
-              </ContextMenu.Item>
-            </ContextMenu.Popup>
-          </ContextMenu.Positioner>
-        </ContextMenu.Portal>
-      </ContextMenu.Root>)}
-      </Collapse>
+      <div id={contentId} className={styles.groupBody}>
+        <Collapse open={open}>
+          {treeNodes
+            ? renderTreeNodes(treeNodes, selected, group, 0)
+            : filteredFiles.map((file) => renderFileRow(file, selected, { showDirectory: true }))}
+        </Collapse>
       </div>
-    </div>
+    </div>;
   };
+
+  const hasMatches = visibleStaged.length > 0 || visibleUnstaged.length > 0;
 
   return <section className={styles.panel} aria-label="Git" aria-busy={loading || !!busy}>
     {loading && <div className={styles.history} style={{ padding: "10px 12px" }}>
       <FileListSkeleton label={t("i18n.loading")} />
     </div>}
     {workspace && <>
+      {!showHistory && workspace.files.length > 0 && (
+        <div className={styles.toolbar}>
+          <div className={styles.filterBox}>
+            <SearchIcon size={14} strokeWidth={1.65} className={styles.filterIcon} aria-hidden="true" />
+            <input
+              type="text"
+              className={styles.filterInput}
+              value={filterQuery}
+              onChange={(event) => setFilterQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && filterQuery) {
+                  event.stopPropagation();
+                  setFilterQuery("");
+                }
+              }}
+              placeholder={t("git.filterFiles")}
+              aria-label={t("git.filterFiles")}
+            />
+            {filterQuery && (
+              <button
+                type="button"
+                className={styles.filterClear}
+                aria-label={t("git.clearFilter")}
+                onClick={() => setFilterQuery("")}
+              >
+                <XIcon size={14} strokeWidth={1.65} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <LabelTooltip content={t(viewMode === "tree" ? "git.viewList" : "git.viewTree")} side="top">
+            <button
+              type="button"
+              className={styles.viewToggle}
+              aria-pressed={viewMode === "tree"}
+              aria-label={t(viewMode === "tree" ? "git.viewList" : "git.viewTree")}
+              onClick={() => setViewMode((mode) => (mode === "flat" ? "tree" : "flat"))}
+            >
+              {viewMode === "tree"
+                ? <LayoutListIcon size={14} strokeWidth={1.65} aria-hidden="true" />
+                : <ListTreeIcon size={14} strokeWidth={1.65} aria-hidden="true" />}
+            </button>
+          </LabelTooltip>
+        </div>
+      )}
       {showHistory ? <div className={styles.history} aria-label={t("git.history")}>
         {workspace.commits.length ? <ol className={styles.commitList}>
           {workspace.commits.map((commit, index) => <li key={commit.hash} className={styles.commitRow}>
@@ -265,22 +454,30 @@ export function GitPanel({ cwd, refreshKey, onChanged, onOpenFile }: Props) {
           </li>)}
         </ol> : <div className={styles.empty}>{t("git.noHistory")}</div>}
       </div> : <div className={styles.history} aria-label={t("git.changes")}>
-        {workspace.files.length ? <>{renderGroup(staged, true)}{renderGroup(unstaged, false)}</>
-          : <div className={styles.empty}><CheckIcon size={15} />{t("git.clean")}</div>}
+        {workspace.files.length === 0
+          ? <div className={styles.empty}><CheckIcon size={16} strokeWidth={1.65} />{t("git.clean")}</div>
+          : hasMatches
+            ? <>{renderGroup(staged, visibleStaged, true)}{renderGroup(unstaged, visibleUnstaged, false)}</>
+            : <div className={styles.empty}>{t("git.noMatchingFiles")}</div>}
       </div>}
-      <LabelTooltip content={workspace.repositoryRoot}><div className={styles.branch}>
-        <GitBranchIcon size={14} /><span>{workspace.branch ?? "Detached HEAD"}</span>
+      <div className={styles.branch}>
+        <LabelTooltip content={workspace.repositoryRoot}>
+          <span className={styles.branchInfo}>
+            <GitBranchIcon size={14} strokeWidth={1.65} aria-hidden="true" />
+            <span>{workspace.branch ?? "Detached HEAD"}</span>
+          </span>
+        </LabelTooltip>
         <button type="button" className={styles.historyToggle} aria-pressed={showHistory}
           onClick={() => setShowHistory((value) => !value)}>{t("git.history")}</button>
         <DropdownMenu>
           <div className={styles.splitButton}>
             <button type="button" className={styles.splitMain} disabled={!!busy || !canCommit}
               onClick={() => openCommit("commit")}>
-              {busy ? <LoaderCircleIcon size={13} className={styles.spinner} /> : <CheckIcon size={13} />}
+              {busy ? <LoaderCircleIcon size={14} strokeWidth={1.65} className={styles.spinner} /> : <CheckIcon size={14} strokeWidth={1.65} />}
               {t("git.commit")}{commitCount > 0 ? ` (${commitCount})` : ""}
             </button>
             <DropdownMenuTrigger render={<button type="button" className={styles.splitToggle} disabled={!!busy || !!loadError}
-              aria-label={t("git.actions")}><ChevronDownIcon size={13} /></button>} />
+              aria-label={t("git.actions")}><ChevronDownIcon size={14} strokeWidth={1.65} /></button>} />
           </div>
           <DropdownMenuContent align="end" className={styles.commitMenu}>
             <DropdownMenuGroup>
@@ -303,14 +500,14 @@ export function GitPanel({ cwd, refreshKey, onChanged, onOpenFile }: Props) {
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
-      </div></LabelTooltip>
+      </div>
       <Dialog.Root open={commitOpen} onOpenChange={(open) => { if (!busyRef.current) setCommitOpen(open); }}>
         <Dialog.Portal>
           <Dialog.Backdrop className={styles.backdrop} />
           <Dialog.Popup className={`${styles.dialog} ${styles.commitDialog}`} initialFocus={messageRef}>
             <header className={styles.dialogHeader}>
               <Dialog.Title className={styles.dialogTitle}>{t("git.messageLabel")}</Dialog.Title>
-              <Dialog.Close className={styles.close} disabled={!!busy} aria-label={t("git.close")}><XIcon size={17} /></Dialog.Close>
+              <Dialog.Close className={styles.close} disabled={!!busy} aria-label={t("git.close")}><XIcon size={16} strokeWidth={1.65} /></Dialog.Close>
             </header>
             <form className={styles.dialogForm} onSubmit={(event) => { event.preventDefault(); if (!busy && canCommit && message.trim()) void mutate("commit"); }}>
               <div className={styles.composer}>
@@ -323,7 +520,7 @@ export function GitPanel({ cwd, refreshKey, onChanged, onOpenFile }: Props) {
                 <div className={styles.commitActions}>
                   <Dialog.Close render={<Button type="button" variant="outline" size="sm" />} disabled={!!busy}>{t("sidebar.cancel")}</Dialog.Close>
                   <Button type="submit" variant="outline" size="sm" className={styles.commitSubmit} disabled={!!busy || !canCommit || !message.trim()}>
-                    {busy === "commit" && <LoaderCircleIcon size={13} className={styles.spinner} />}
+                    {busy === "commit" && <LoaderCircleIcon size={14} strokeWidth={1.65} className={styles.spinner} />}
                     {t(commitMode === "commitPush" ? "git.commitPush" : "git.commit")}{commitCount > 0 ? ` (${commitCount})` : ""}
                   </Button>
                 </div>
@@ -345,7 +542,7 @@ export function GitPanel({ cwd, refreshKey, onChanged, onOpenFile }: Props) {
                   if (discard) void mutate("discard", [discard.file.relativePath], {
                     revision: discard.revision, expectedContentHash: discard.file.contentHash ?? undefined,
                   });
-                }}>{busy === "discard" && <LoaderCircleIcon size={13} className={styles.spinner} />}{t("git.discard")}</button>
+                }}>{busy === "discard" && <LoaderCircleIcon size={14} strokeWidth={1.65} className={styles.spinner} />}{t("git.discard")}</button>
               </div>
             </div>
           </Dialog.Popup>

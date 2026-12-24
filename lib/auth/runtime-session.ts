@@ -20,13 +20,13 @@ export function readRuntimeHazeSession(): AuthSession | null {
   return config ? readHazeRuntimeState(config)?.session ?? null : null;
 }
 
-export async function refreshRuntimeHazeSession(binding?: AuthSession, reportUnavailable = false): Promise<AuthSession | null> {
+export async function refreshRuntimeHazeSession(binding?: AuthSession, reportUnavailable = false, rejectedToken?: string): Promise<AuthSession | null> {
   const config = getRuntimeHazeConfig(), provider = getIdentityProvider();
   if (!config || !provider || (binding && !binding.runtimeId)) return null;
   try {
     return await refreshHazeRuntimeSession(config, binding ? {
       runtimeId: binding.runtimeId, subject: binding.principal.subject, providerId: binding.providerId,
-    } : {}, (token: string) => provider.refresh(token));
+    } : {}, (token: string) => provider.refresh(token), rejectedToken);
   } catch (error) {
     if (reportUnavailable && isIdentityProviderUnavailable(error)) throw error;
     return null;
@@ -36,5 +36,5 @@ export async function refreshRuntimeHazeSession(binding?: AuthSession, reportUna
 export async function clearRuntimeHazeSession(binding?: AuthSession | null) {
   const config = getRuntimeHazeConfig();
   if (!config || binding === null || (binding && !binding.runtimeId)) return false;
-  return clearHazeRuntimeSession(config, binding ? { runtimeId: binding.runtimeId, subject: binding.principal.subject } : {});
+  return clearHazeRuntimeSession(config, binding ? { runtimeId: binding.runtimeId, subject: binding.principal.subject } : {}, binding ? getIdentityProvider()?.revoke : undefined);
 }

@@ -16,7 +16,7 @@ export function ExtensionDetailsPanel({ name, icon, badge, tabs, tab, onTabChang
   const { t } = useI18n();
   return <div className="flex h-full min-h-0 flex-col bg-[var(--sidebar-bg)] text-[var(--text)]">
     <header className="shrink-0 border-b border-[var(--border)] bg-[var(--sidebar-bg)] p-4">
-      <div className="flex items-start gap-3">{icon}<div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><LabelTooltip content={name}><h2 className="truncate text-sm font-semibold">{name}</h2></LabelTooltip>{badge}</div></div>
+      <div className="flex items-center gap-3">{icon}<div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><LabelTooltip content={name}><h2 className="truncate text-sm font-semibold">{name}</h2></LabelTooltip>{badge}</div></div>
         <LabelTooltip content={t("common.close")}><Button variant="ghost" size="icon" onClick={onClose} aria-label={t("common.close")}><XIcon size={16} aria-hidden="true" /></Button></LabelTooltip>
       </div>
       <Tabs value={tab} onValueChange={onTabChange} className="mt-4"><TabsList className="grid h-8 w-full" style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}>{tabs.map(item => <TabsTrigger key={item.value} value={item.value} className="gap-1 text-xs">{item.icon}{item.label}</TabsTrigger>)}</TabsList></Tabs>

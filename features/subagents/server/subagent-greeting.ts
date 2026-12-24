@@ -8,7 +8,6 @@ import { resolveVisibleModels } from "@/server/models/model-scope";
 import { getProviderModelRuntime } from "@/server/models/provider-model-runtime";
 import type { SubagentDefinition } from "../shared/subagent";
 import { buildFallbackSubagentGreeting, normalizeGreetingLocale, type SubagentGreeting } from "../shared/subagent-greeting";
-import { listSubagentKnowledge } from "./subagent-knowledge";
 import { selectSubagentModel } from "./subagent-model";
 import { getSubagent } from "./subagent-store";
 import { ensureSubagentWorkspace } from "./subagent-workspace";
@@ -265,7 +264,7 @@ export async function getOrCreateSubagentGreeting(
 ): Promise<SubagentGreeting> {
   const locale = normalizeGreetingLocale(options.locale);
   const profile = getSubagent(agentDir, id);
-  const knowledgeNames = listSubagentKnowledge(agentDir, id).map(doc => doc.name);
+  const knowledgeNames: string[] = [];
   const sourceHash = computeGreetingSourceHash(profile, knowledgeNames, locale);
 
   const cached = readCachedSubagentGreeting(agentDir, id);

@@ -3,6 +3,20 @@ declare module "lucide-react" {
 
   type LucideIcon = ComponentType<SVGProps<SVGSVGElement> & { size?: number | string; strokeWidth?: number | string }>;
 
+  export const LibraryIcon: LucideIcon;
+  export const UploadIcon: LucideIcon;
+  export const Link2Icon: LucideIcon;
+  export const Unlink2Icon: LucideIcon;
+  export const SendIcon: LucideIcon;
+  export const Undo2Icon: LucideIcon;
+  export const MinusCircleIcon: LucideIcon;
+  export const RotateCcwIcon: LucideIcon;
+  export const FilePlusIcon: LucideIcon;
+  export const FileCode2Icon: LucideIcon;
+  export const FileSpreadsheetIcon: LucideIcon;
+  export const ExternalLinkIcon: LucideIcon;
+  export const UsersIcon: LucideIcon;
+  export const Share2Icon: LucideIcon;
   export const ArchiveIcon: LucideIcon;
   export const ArchiveRestoreIcon: LucideIcon;
   export const AppWindowIcon: LucideIcon;

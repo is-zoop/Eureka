@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
   try {
     const tokens = await provider.exchangeCode({ code, verifier: tx.verifier });
     const principal = await provider.userInfo(tokens.accessToken);
-    const session = { providerId: provider.id, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, expiresAt: Date.now() + tokens.expiresIn * 1000, principal };
+    const session = { providerId: provider.id, accessToken: tokens.accessToken, scope: tokens.scope, refreshToken: tokens.refreshToken, expiresAt: Date.now() + tokens.expiresIn * 1000, principal };
     if (tx.desktopRequestId) {
       if (!desktopLogins.complete(tx.desktopRequestId, tx.state, session)) return fail("invalid_grant");
       const response = desktopOnly ? desktopLoginResult(request, true) : NextResponse.redirect(new URL("/login?desktop=success", appOrigin));

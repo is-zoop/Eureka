@@ -60,7 +60,7 @@ export function NavigationSubagentsIcon({ selected, replayOnMount, className }: 
       <MorphIcon
         icon={selected ? AWAKE : SLEEPING}
         size={20}
-        strokeWidth={1.75}
+        strokeWidth={1.5}
         spring="bouncy"
         className={className}
         aria-hidden="true"

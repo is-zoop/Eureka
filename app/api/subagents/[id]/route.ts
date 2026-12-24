@@ -18,7 +18,8 @@ export function PATCH(request: Request, { params }: Context) {
     const agentDir = getAgentDir();
     const previous = getSubagent(agentDir, (await params).id);
     if (body.updatedAt !== previous.updatedAt) throw new SubagentError("editConflict", 409);
-    const save = () => saveSubagent(agentDir, input, previous);
+    const save = () => saveSubagent(agentDir, input, previous,
+      body.knowledge === undefined ? undefined : { request, change: body.knowledge });
     if (!input.capabilities?.length) return { subagent: await save() };
     const { withSubagentIdentity } = await import("@/features/subagents/server/subagent-capability-identity");
     return { subagent: await withSubagentIdentity(await (await import("@/lib/auth/session")).readAuthSession(), save) };

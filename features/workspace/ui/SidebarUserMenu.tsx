@@ -37,15 +37,15 @@ function UserAvatar({ src, name }: { src?: string | null; name: string }) {
 }
 
 function SettingsIcon() {
-  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.51a2 2 0 0 1 1-1.72l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z" /><circle cx="12" cy="12" r="3" /></svg>;
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.51a2 2 0 0 1 1-1.72l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z" /><circle cx="12" cy="12" r="3" /></svg>;
 }
 
 function ModelsIcon() {
-  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" /><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" /></svg>;
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" /><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" /></svg>;
 }
 
 function LogoutIcon() {
-  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="m16 17 5-5-5-5" /><path d="M21 12H9" /></svg>;
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="m16 17 5-5-5-5" /><path d="M21 12H9" /></svg>;
 }
 
 export function SidebarUserMenu({ user, guest = false, loading = false, avatarOnly = false, onOpenSettings, onOpenModels, onOpenSubscription }: { user: SidebarUser | null; guest?: boolean; loading?: boolean; avatarOnly?: boolean; onOpenSettings?: () => void; onOpenModels?: () => void; onOpenSubscription?: () => void }) {
@@ -104,7 +104,7 @@ export function SidebarUserMenu({ user, guest = false, loading = false, avatarOn
             <LabelTooltip content={name}><span className={`${styles.accountName} block truncate`}>{name}</span></LabelTooltip>
             <LabelTooltip content={email}><span className={`${styles.accountEmail} block truncate`}>{email}</span></LabelTooltip>
           </span>
-          <svg width="16" height="16" className="size-4 shrink-0 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+          <svg width="16" height="16" className="size-4 shrink-0 text-[var(--text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
         </>}
       </>}
     </SidebarMenuButton>} />
@@ -130,11 +130,11 @@ export function SidebarUserMenu({ user, guest = false, loading = false, avatarOn
                   <DropdownMenuItem onClick={() => {
                     void setDesktopPetVisibility(!petVisible).catch(() => notify({ type: "error", message: t("pets.updateFailed") }));
                   }}>
-                    <CatIcon strokeWidth={1.75} aria-hidden="true" />{t(petVisible ? "pets.hide" : "pets.show")}
+                    <CatIcon strokeWidth={1.65} aria-hidden="true" />{t(petVisible ? "pets.hide" : "pets.show")}
                   </DropdownMenuItem>
                 )}
                 {onOpenSubscription && <DropdownMenuSub open={subscriptionOpen} onOpenChange={handleSubscriptionOpen}>
-                  <DropdownMenuSubTrigger><ChartLineIcon aria-hidden="true" />{t("subscriptions.title")}</DropdownMenuSubTrigger>
+                  <DropdownMenuSubTrigger><ChartLineIcon strokeWidth={1.65} aria-hidden="true" />{t("subscriptions.title")}</DropdownMenuSubTrigger>
                   <DropdownMenuSubContent side="right" sideOffset={5} className="w-[350px] max-w-[calc(100vw-24px)] bg-[var(--bg-panel)] text-[var(--text)]">
                     {subscriptionOpen && <SubscriptionQuotaPreview onJump={onOpenSubscription} />}
                   </DropdownMenuSubContent>
