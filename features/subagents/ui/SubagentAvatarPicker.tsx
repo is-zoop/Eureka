@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { PlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { Popover, PopoverContent, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { notify } from "@/features/workspace/shared/notification-store";
 import { useI18n } from "@/hooks/useI18n";
@@ -107,23 +108,29 @@ export function SubagentAvatarPicker({ initial, draft, disabled, onChange, onBus
         <PopoverHeader className="mb-3"><PopoverTitle>{t("subagents.avatarPresets")}</PopoverTitle></PopoverHeader>
         <div className="grid grid-cols-5 gap-1.5" role="group" aria-label={t("subagents.avatarPresets")}>
           <div className="group relative grid min-w-0">
-            <Button type="button" variant="ghost" size="icon" className={avatarOptionClass} disabled={disabled || busy}
-              aria-label={t("subagents.avatarDefault")} title={t("subagents.avatarDefault")} aria-pressed={!avatar} onClick={() => { onChange(null); setOpen(false); }}>
-              <SubagentAvatar className="size-full bg-[var(--bg-subtle)]" />
-            </Button>
-            <Button type="button" variant="outline" size="icon" disabled={disabled || busy}
-              aria-label={t("subagents.avatarUpload")} title={t("subagents.avatarUpload")} onClick={() => inputRef.current?.click()}
-              className="pointer-events-none absolute top-1/2 left-1/2 size-7 -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-sm)] bg-[var(--bg-panel)] opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-[var(--text-muted)] [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 motion-reduce:transition-none">
-              <PlusIcon size={15} strokeWidth={1.75} aria-hidden="true" />
-            </Button>
+            <LabelTooltip content={t("subagents.avatarDefault")}>
+              <Button type="button" variant="ghost" size="icon" className={avatarOptionClass} disabled={disabled || busy}
+                aria-label={t("subagents.avatarDefault")} aria-pressed={!avatar} onClick={() => { onChange(null); setOpen(false); }}>
+                <SubagentAvatar className="size-full bg-[var(--bg-subtle)]" />
+              </Button>
+            </LabelTooltip>
+            <LabelTooltip content={t("subagents.avatarUpload")}>
+              <Button type="button" variant="outline" size="icon" disabled={disabled || busy}
+                aria-label={t("subagents.avatarUpload")} onClick={() => inputRef.current?.click()}
+                className="pointer-events-none absolute top-1/2 left-1/2 size-7 -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-sm)] bg-[var(--bg-panel)] opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-[var(--text-muted)] [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 motion-reduce:transition-none">
+                <PlusIcon size={15} strokeWidth={1.75} aria-hidden="true" />
+              </Button>
+            </LabelTooltip>
           </div>
           {SUBAGENT_AVATAR_PRESETS.map(id => {
             const preset = { kind: "preset", id } as const;
             const name = t("subagents.avatarPresetOption", { number: Number(id.slice(0, 2)) });
-            return <Button key={id} type="button" variant="ghost" size="icon" className={avatarOptionClass} disabled={disabled || busy}
-              aria-label={name} title={name} aria-pressed={avatar?.kind === "preset" && avatar.id === id} onClick={() => { onChange(preset); setOpen(false); }}>
-              <SubagentAvatar src={subagentPresetAvatarUrl(id)} className="size-full" />
-            </Button>;
+            return <LabelTooltip key={id} content={name}>
+              <Button type="button" variant="ghost" size="icon" className={avatarOptionClass} disabled={disabled || busy}
+                aria-label={name} aria-pressed={avatar?.kind === "preset" && avatar.id === id} onClick={() => { onChange(preset); setOpen(false); }}>
+                <SubagentAvatar src={subagentPresetAvatarUrl(id)} className="size-full" />
+              </Button>
+            </LabelTooltip>;
           })}
         </div>
       </PopoverContent>

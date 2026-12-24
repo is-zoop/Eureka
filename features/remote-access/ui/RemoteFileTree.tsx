@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { FolderIcon, getFileIcon } from "@/features/files/ui/FileIcons";
 import sidebarStyles from "@/features/workspace/ui/Sidebar.module.css";
 import { useI18n } from "@/hooks/useI18n";
@@ -59,16 +60,18 @@ function RemoteDirectory({ path, depth, ...tree }: Parameters<typeof RemoteFileT
       const pick = () => onPick?.({ path: relative, isDir: entry.directory });
       return <li key={entry.name}>
         <div className={`${sidebarStyles.sessionRow} flex min-w-0`} data-selected={selected === relative}>
-          <button type="button" aria-expanded={entry.directory ? opened : undefined} title={entry.name}
-            className={`${sidebarStyles.sessionTitle} flex min-h-9 min-w-0 flex-1 items-center gap-1.5 px-1 text-start`}
-            style={{ paddingInlineStart: 6 + Math.min(depth, 12) * 12 }}
-            onClick={() => entry.directory ? onToggle(relative) : onPick ? pick() : onOpen(relative)}>
-            <span className="flex w-3 shrink-0 items-center justify-center text-[var(--text-dim)]" aria-hidden="true">
-              {entry.directory ? opened ? "⌄" : "›" : ""}
-            </span>
-            <span className="flex shrink-0" aria-hidden="true">{entry.directory ? <FolderIcon open={opened} /> : getFileIcon(entry.name)}</span>
-            <span className="min-w-0 truncate">{entry.name}</span>
-          </button>
+          <LabelTooltip content={entry.name}>
+            <button type="button" aria-expanded={entry.directory ? opened : undefined}
+              className={`${sidebarStyles.sessionTitle} flex min-h-9 min-w-0 flex-1 items-center gap-1.5 px-1 text-start`}
+              style={{ paddingInlineStart: 6 + Math.min(depth, 12) * 12 }}
+              onClick={() => entry.directory ? onToggle(relative) : onPick ? pick() : onOpen(relative)}>
+              <span className="flex w-3 shrink-0 items-center justify-center text-[var(--text-dim)]" aria-hidden="true">
+                {entry.directory ? opened ? "⌄" : "›" : ""}
+              </span>
+              <span className="flex shrink-0" aria-hidden="true">{entry.directory ? <FolderIcon open={opened} /> : getFileIcon(entry.name)}</span>
+              <span className="min-w-0 truncate">{entry.name}</span>
+            </button>
+          </LabelTooltip>
           {onPick && entry.directory && <Button type="button" variant="ghost" size="icon"
             aria-label={t("remote.referenceFolder", { folder: entry.name })} onClick={pick}>+</Button>}
         </div>

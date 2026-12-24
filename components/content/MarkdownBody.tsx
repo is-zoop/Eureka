@@ -32,6 +32,32 @@ interface MarkdownBodyProps {
 }
 
 const InsideMarkdownLink = createContext(false);
+export const MarkdownCitations = createContext<ReadonlyMap<string, ReactNode> | null>(null);
+
+function markCitations(citations: ReadonlyMap<string, ReactNode>) {
+  return (tree: Root) => {
+    function visit(parent: Root | Extract<RootContent, { type: "element" }>) {
+      if (parent.type === "element" && ["a", "code", "pre", "math", "button"].includes(parent.tagName)) return;
+      parent.children = parent.children.flatMap((node): RootContent[] => {
+        if (node.type === "element") visit(node);
+        if (node.type !== "text" || !node.value.includes("《")) return [node];
+        const parts: RootContent[] = [];
+        let offset = 0;
+        for (const match of node.value.matchAll(/《([^《》\n]+)》/gu)) {
+          if (!citations.has(match[1])) continue;
+          if (match.index > offset) parts.push({ type: "text", value: node.value.slice(offset, match.index) });
+          parts.push({ type: "element", tagName: "span", properties: { dataCitation: match[1] },
+            children: [{ type: "text", value: match[0] }] });
+          offset = match.index + match[0].length;
+        }
+        if (!offset) return [node];
+        if (offset < node.value.length) parts.push({ type: "text", value: node.value.slice(offset) });
+        return parts;
+      }) as typeof parent.children;
+    }
+    visit(tree);
+  };
+}
 const LOCAL_FILE_MARKER = "#eureka-local-file=";
 const INLINE_FILE_EXTENSIONS =
   "cjs|cpp|css|csv|docx?|gif|hpp|html?|java|jpe?g|jsonl?|jsx?|kt|md|mjs|pdf|png|pptx?|py|rs|scss|sh|sql|svelte|svg|swift|toml|tsv|tsx?|txt|vue|webp|xlsx?|xml|ya?ml|zip";
@@ -88,8 +114,8 @@ function renderFileLinkContent(icon: ReactNode, label: ReactNode): ReactNode {
 function InlineFilePath({ path, sessionId, onOpen, children }: { path: string; sessionId?: string; onOpen: () => void; children: ReactNode }) {
   if (useContext(InsideMarkdownLink)) return children;
   return (
-    <FileContextMenu target={{ path, sessionId }} onPreview={onOpen}>
-      <button type="button" className="markdown-file-link" title={path} onClick={onOpen}>
+    <FileContextMenu target={{ path, sessionId }} tooltip={path} onPreview={onOpen}>
+      <button type="button" className="markdown-file-link" onClick={onOpen}>
         {renderFileLinkContent(getFileIcon(getFileName(path), FILE_LINK_ICON_SIZE), children)}
       </button>
     </FileContextMenu>
@@ -130,16 +156,21 @@ export function RevealedPlainText({ children, revealKey }: { children: string; r
 
 export const MarkdownBody = memo(function MarkdownBody({ children, className, isStreaming, cwd, sessionId, onOpenFile, remote = false, revealKey, revealPart, revealStructured = false, deferIncompleteTable = false, pacedReveal = false }: MarkdownBodyProps) {
   const normalizedMarkdown = useMemo(() => normalizeDisplayMath(children), [children]);
+  const citations = useContext(MarkdownCitations);
   const reveal = useTextReveal(normalizedMarkdown, Boolean(isStreaming), revealKey, revealPart, pacedReveal);
   const rehypePlugins = useMemo<NonNullable<Options["rehypePlugins"]>>(() => {
     const plugins = remote ? markdownSafeRehypePlugins : markdownRehypePlugins ?? [];
     const withLocalFiles: NonNullable<Options["rehypePlugins"]> = !remote && onOpenFile
       ? [...plugins.slice(0, 1), [preserveLocalFileLinks, cwd], ...plugins.slice(1)] : plugins;
-    return reveal.batches.length ? [...withLocalFiles, [rehypeStreamReveal, reveal, revealStructured || pacedReveal]] : withLocalFiles;
-  }, [cwd, onOpenFile, remote, reveal, revealStructured, pacedReveal]);
+    const linked: NonNullable<Options["rehypePlugins"]> = citations?.size
+      ? [...withLocalFiles, [markCitations, citations]] : withLocalFiles;
+    return reveal.batches.length ? [...linked, [rehypeStreamReveal, reveal, revealStructured || pacedReveal]] : linked;
+  }, [cwd, onOpenFile, remote, reveal, revealStructured, pacedReveal, citations]);
   // Stable renderer identities keep stateful blocks mounted across message hover updates.
   const components = useMemo<Components>(() => ({
     span({ node, children, ...props }) {
+      const title = node?.properties.dataCitation;
+      if (typeof title === "string" && citations?.has(title)) return citations.get(title);
       const bornAt = node?.properties.dataStreamBornAt;
       const delay = node?.properties.dataStreamDelay;
       if (typeof bornAt === "number" && typeof delay === "number") {
@@ -234,13 +265,13 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
         ? <FolderIcon size={FILE_LINK_ICON_SIZE} />
         : getFileIcon(getFileName(filePath), FILE_LINK_ICON_SIZE);
 
+      const { title: linkTitle, ...anchorProps } = props;
       return (
-        <FileContextMenu target={{ path: filePath, sessionId }} onPreview={() => openFile(filePath)}>
+        <FileContextMenu target={{ path: filePath, sessionId }} tooltip={linkTitle ?? filePath} onPreview={() => openFile(filePath)}>
           <a
             href={safeHref}
-            {...props}
+            {...anchorProps}
             className={fileLinkClassName}
-            title={props.title ?? filePath}
             onClick={handleClick}
           >
             {hasImage ? label : renderFileLinkContent(icon, label)}
@@ -274,7 +305,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
       }
       return <tr {...props}>{children}</tr>;
     },
-  }), [cwd, isStreaming, onOpenFile, remote, sessionId]);
+  }), [cwd, isStreaming, onOpenFile, remote, sessionId, citations]);
 
   return (
     <div className={["markdown-body", className].filter(Boolean).join(" ")} data-streaming={Boolean(isStreaming)}>

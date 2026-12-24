@@ -31,23 +31,28 @@ test("only explicit installation follows a download, and progress survives closi
   f.api.getDesktopUpdateState = async () => state("downloaded", { version: "0.8.9", readyToInstall: true });
   const closeAgain = f.controller.connect(); await tick();
   assert.equal(f.controller.getSnapshot().state.readyToInstall, true);
-  await f.controller.run("install");
+  await f.controller.confirmInstall("0.8.9");
   assert.deepEqual(f.calls.at(-1), ["install", "0.8.9"]);
   closeAgain(); assert.equal(f.stopped(), 2);
 });
 
 test("download completion waits for a separate explicit install action", async () => {
   const f = fixture(); const close = f.controller.connect(); await tick();
-  await f.controller.runPrimary(); assert.deepEqual(f.calls, [], "no action before discovering a newer version");
+  await f.controller.run("download"); assert.deepEqual(f.calls, [], "no action before discovering a newer version");
   await f.controller.run("check"); assert.deepEqual(f.calls, ["check"], "checking does not download");
   const downloaded = deferred();
   f.api.downloadDesktopUpdate = version => { f.calls.push(["download", version]); return downloaded.promise; };
-  const first = f.controller.runPrimary();
-  await f.controller.runPrimary();
+  const first = f.controller.run("download");
+  await f.controller.run("download");
   assert.deepEqual(f.calls, ["check", ["download", "0.8.9"]], "clicks during download cannot install or start another download");
   downloaded.resolve(state("downloaded", { version: "0.8.9", readyToInstall: true })); await first;
   assert.deepEqual(f.calls, ["check", ["download", "0.8.9"]], "download completion waits for another click");
-  await f.controller.runPrimary();
+  await f.controller.run("download");
+  await f.controller.run("install");
+  await f.controller.confirmInstall("0.8.8");
+  f.controller.requestCheck();
+  assert.deepEqual(f.calls, ["check", ["download", "0.8.9"]], "only confirmation for this exact version may install");
+  await f.controller.confirmInstall("0.8.9");
   assert.deepEqual(f.calls.at(-1), ["install", "0.8.9"]);
   close();
 });
@@ -55,11 +60,11 @@ test("download completion waits for a separate explicit install action", async (
 test("retrying a failed download never installs unverified bytes", async () => {
   const f = fixture(state("available", { version: "0.8.9" })); const close = f.controller.connect(); await tick();
   f.api.downloadDesktopUpdate = async () => { throw new Error("Signature verification failed"); };
-  await f.controller.runPrimary();
+  await f.controller.run("download");
   assert.equal(f.controller.getSnapshot().failedAction, "download");
   assert.equal(f.controller.getSnapshot().state.readyToInstall, false);
   f.api.downloadDesktopUpdate = async version => { f.calls.push(["download", version]); return state("downloaded", { version, readyToInstall: true }); };
-  await f.controller.runPrimary();
+  await f.controller.run("download");
   assert.deepEqual(f.calls, [["download", "0.8.9"]]);
   assert.equal(f.controller.getSnapshot().error, null);
   close();
@@ -74,7 +79,7 @@ test("late snapshots cannot replace newer progress and duplicate actions are ign
   f.emit(state("available", { version: "0.8.9" }));
   const downloaded = deferred(); let calls = 0;
   f.api.downloadDesktopUpdate = () => { calls++; return downloaded.promise; };
-  const first = f.controller.run("download"); await f.controller.run("download"); await f.controller.run("install");
+  const first = f.controller.run("download"); await f.controller.run("download"); await f.controller.confirmInstall("0.8.9");
   assert.equal(calls, 1);
   f.emit(state("downloaded", { version: "0.8.9", readyToInstall: true }));
   downloaded.resolve(state("available", { version: "0.8.9" })); await first;
@@ -86,7 +91,7 @@ test("failed busy-task installation remains ready to retry without re-downloadin
   const f = fixture(state("downloaded", { version: "0.8.9", readyToInstall: true }));
   const close = f.controller.connect(); await tick();
   f.api.installDesktopUpdate = async () => { throw new Error("仍有聊天或自动化任务正在运行"); };
-  await f.controller.run("install");
+  await f.controller.confirmInstall("0.8.9");
   const view = f.controller.getSnapshot();
   assert.equal(view.state.readyToInstall, true); assert.equal(view.failedAction, "install");
   assert.equal(updateErrorKey(view.error), "updates.errorTasks");
@@ -165,7 +170,7 @@ test("native retries remain busy and do not issue duplicate checks or installs",
   const response = deferred(); f.api.checkDesktopUpdate = () => { f.calls.push("check"); return response.promise; };
   const checking = f.controller.run("check");
   f.emit(state("checking", { retryAttempt: 1 }));
-  f.controller.requestCheck(); await f.controller.runPrimary();
+  f.controller.requestCheck(); await f.controller.run("download");
   assert.deepEqual(f.calls, ["check"]);
   assert.equal(f.controller.getSnapshot().error, null);
   const available = state("available", { version: "0.8.9", retryAttempt: 0 });

@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AutomationSchedules } from "../../automation/ui/AutomationSchedules";
-import { AutomationPublicationAiSettings } from "../../automation/ui/AutomationPublicationAiSettings";
-import { RefreshCwIcon } from "lucide-react";
+import { RefreshCwIcon, SearchIcon } from "lucide-react";
+import { Input } from "@/components/ui/input";
 import type { AutomationAppIndex } from "@/features/automation/shared/automation-app";
 import { useI18n } from "@/hooks/useI18n";
 import { Button } from "../../../components/ui/button";
@@ -15,6 +15,7 @@ type Target = { id: string; name: string; ownerKey: string; runtimeId: string };
 
 export function AutomationSettings() {
   const { t } = useI18n();
+  const [toolQuery, setToolQuery] = useState("");
   const [index, setIndex] = useState<AutomationAppIndex | null>(null), [loading, setLoading] = useState(true), [busy, setBusy] = useState(false);
   const [error, setError] = useState(""), [target, setTarget] = useState<Target | null>(null);
   const retainedList = useRef<HTMLDivElement>(null);
@@ -65,8 +66,16 @@ export function AutomationSettings() {
   const retained = index?.data.filter(item => !item.installed) ?? [];
   return <SettingsLayout title={t("settings.automation")} description={t("automationSettings.description")} actions={<Button variant="outline" size="icon" disabled={loading || busy} onClick={() => void load()} aria-label={t("automationSettings.refresh")}><RefreshCwIcon size={15} /></Button>}>
     {error && !target && <p role="alert" className="m-0 text-sm text-[var(--danger,#b42318)]">{error}</p>}
-    <AutomationPublicationAiSettings />
-    {index && <SettingsSection title={t("automationSchedule.title")} description={t("automationSchedule.manageHint")}><SettingsCard className="px-4"><AutomationSchedules index={index}/></SettingsCard></SettingsSection>}
+    {index && <SettingsSection title={t("automationSchedule.title")} description={t("automationSchedule.manageHint")}
+      actions={<div className="relative w-[220px] max-w-[70cqw]">
+        <SearchIcon size={15} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+        <Input type="search" className="h-9 pl-9" aria-label={t("automationSchedule.searchTools")}
+          placeholder={t("automationSchedule.searchTools")} value={toolQuery} onChange={event => setToolQuery(event.target.value)} />
+      </div>}>
+      <SettingsCard className="px-4">
+        <AutomationSchedules key={JSON.stringify([index.ownerKey, index.runtimeId])} index={index} toolQuery={toolQuery} />
+      </SettingsCard>
+    </SettingsSection>}
     <SettingsSection title={t("automationSettings.retained")} description={t("automationSettings.retainedDescription")} meta={index ? retained.length : undefined}>
       <SettingsCard>
       <div ref={retainedList} className="divide-y divide-[var(--border)] overflow-y-auto overscroll-contain [&>div]:mx-4" style={{ maxHeight: retainedHeight }} role="region" aria-label={t("automationSettings.retained")} tabIndex={retained.length > 5 ? 0 : undefined}>

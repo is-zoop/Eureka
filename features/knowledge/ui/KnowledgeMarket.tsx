@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { FilterMenu, ViewToggle, type Filter, type ViewMode } from "@/features/extensions/ui/MarketControls";
 import { browserPreferenceStorage } from "@/features/settings/client/browser-preference-storage";
 import { useI18n } from "@/hooks/useI18n";
@@ -196,9 +197,11 @@ export function KnowledgeMarket({ market }: { market: KnowledgeMarketState }) {
                   <div className="flex min-w-0 items-start gap-3">
                     <KnowledgeIcon size={40} />
                     <div className="min-w-0 flex-1">
-                      <h2 className="truncate text-sm font-semibold text-[var(--text)]" title={item.name}>
-                        {item.name}
-                      </h2>
+                      <LabelTooltip content={item.name}>
+                        <h2 className="truncate text-sm font-semibold text-[var(--text)]">
+                          {item.name}
+                        </h2>
+                      </LabelTooltip>
                       <KnowledgeBadge label={t("extensions.knowledge")} className="mt-1" />
                     </div>
                     {favorite(item)}
@@ -221,9 +224,11 @@ export function KnowledgeMarket({ market }: { market: KnowledgeMarketState }) {
                   </CardContent>
 
                   <div className="mt-auto flex items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
-                    <span className="min-w-0 truncate text-xs text-[var(--text-muted)]" title={authorText}>
-                      {authorText}
-                    </span>
+                    <LabelTooltip content={authorText}>
+                      <span className="min-w-0 truncate text-xs text-[var(--text-muted)]">
+                        {authorText}
+                      </span>
+                    </LabelTooltip>
                     {actions(item)}
                   </div>
                 </Card>
@@ -254,15 +259,19 @@ export function KnowledgeMarket({ market }: { market: KnowledgeMarketState }) {
                       <td className="whitespace-nowrap px-4 py-2">
                         <div className="flex items-center gap-2">
                           <KnowledgeIcon size={40} />
-                          <span className="max-w-56 truncate font-medium text-[var(--text)]" title={item.name}>
-                            {item.name}
-                          </span>
+                          <LabelTooltip content={item.name}>
+                            <span className="max-w-56 truncate font-medium text-[var(--text)]">
+                              {item.name}
+                            </span>
+                          </LabelTooltip>
                         </div>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-[var(--text-muted)]">
-                        <p className="max-w-80 truncate" title={item.description || undefined}>
-                          {item.description || t("extensions.marketNoDescription")}
-                        </p>
+                        <LabelTooltip content={item.description || null}>
+                          <p className="max-w-80 truncate">
+                            {item.description || t("extensions.marketNoDescription")}
+                          </p>
+                        </LabelTooltip>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2">
                         <div className="flex max-w-48 flex-nowrap gap-1 overflow-hidden">
@@ -276,8 +285,10 @@ export function KnowledgeMarket({ market }: { market: KnowledgeMarketState }) {
                           ))}
                         </div>
                       </td>
-                      <td className="max-w-44 truncate whitespace-nowrap px-3 py-2 text-[var(--text-muted)]" title={authorText}>
-                        {authorText}
+                      <td className="max-w-44 whitespace-nowrap px-3 py-2 text-[var(--text-muted)]">
+                        <LabelTooltip content={authorText}>
+                          <span className="block truncate">{authorText}</span>
+                        </LabelTooltip>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-[var(--text-muted)]">
                         {item.subscription_count}

@@ -36,5 +36,11 @@
 .projects { width: 280px; }
 .projectName { flex: 0 0 auto; max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
 .projectPath { flex: 1; min-width: 0; margin-left: 6px; overflow: hidden; color: var(--text-muted); font-size: 11px; text-overflow: ellipsis; }
-.aboutLogo { width: 40px; height: 40px; background: var(--text); mask: url('/icons/logo-black-transparent.png') center / contain no-repeat; }
-.version { margin-top: 6px; color: var(--text-muted); font-size: 12px; }
+.aboutLogo {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  margin-left: -4px;
+  background: url('/icons/logo-black-transparent.png') center / contain no-repeat;
+}
+:global(html.dark) .aboutLogo { background-image: url('/icons/logo-white-transparent.png'); }

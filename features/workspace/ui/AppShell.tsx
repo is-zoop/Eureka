@@ -173,6 +173,8 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
   const [initialKnowledge] = useState(() => searchParams.get("panel") === "knowledge");
   const [restoreKnowledge, setRestoreKnowledge] = useState(initialKnowledge);
   const [organizationPluginsRequest, setOrganizationPluginsRequest] = useState(0);
+  const [organizationKnowledgeRequest, setOrganizationKnowledgeRequest] = useState(0);
+  const [createKnowledgeFor, setCreateKnowledgeFor] = useState<string>();
   const [extensionPanelOpen, setExtensionPanelOpen] = useState(false);
   const [installedCapabilitiesRevision, setInstalledCapabilitiesRevision] = useState(0);
   const refreshInstalledCapabilities = useCallback(() => setInstalledCapabilitiesRevision(value => value + 1), []);
@@ -1318,21 +1320,32 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
     setMainView(view);
     if (isMobile) setSidebarOpen(false);
   }, [effectiveNewSessionCwd, isMobile, mainView, newSessionDraftId, projectTrustCwd, selectedSession, settingsOpen, settingsSection, subagentsVisited]);
-  const openingOrganizationMarket = useRef(false);
-  const openOrganizationPluginMarket = async () => {
-    if (openingOrganizationMarket.current || guest) return;
-    openingOrganizationMarket.current = true;
+  const openingExtensions = useRef(false);
+  const openExtensionEntry = async (entry?: { kind: "createKnowledge"; account: string } | { kind: "subscribeKnowledge" }) => {
+    if (openingExtensions.current || guest) return;
+    openingExtensions.current = true;
     try {
       if (!projectTrustCwd) {
         const response = await fetch("/api/default-cwd", { method: "POST" }), data = await response.json();
         if (!response.ok || typeof data.cwd !== "string" || !data.cwd.trim()) throw new Error(translate("automationUi.marketEntryProjectFailed"));
         handleCwdChange(data.cwd);
       }
-      setOrganizationPluginsRequest(value => value + 1); setExtensionsVisited(true);
+      if (entry?.kind === "createKnowledge") {
+        setCreateKnowledgeFor(entry.account);
+      } else if (entry?.kind === "subscribeKnowledge") {
+        setCreateKnowledgeFor(undefined);
+        setOrganizationKnowledgeRequest(value => value + 1);
+      } else {
+        setCreateKnowledgeFor(undefined);
+        setOrganizationPluginsRequest(value => value + 1);
+      }
+      setExtensionsVisited(true);
       setActiveTopPanel(null); setMobileToolbarMoreOpen(false); setMainView("extensions");
       if (isMobile) setSidebarOpen(false);
-    } catch (error) { notify({ type: "error", message: error instanceof Error ? error.message : translate("automationUi.marketEntryFailed") }); }
-    finally { openingOrganizationMarket.current = false; }
+    } catch (error) {
+      notify({ type: "error", message: entry ? translate("subagents.openKnowledgeFailed")
+        : error instanceof Error ? error.message : translate("automationUi.marketEntryFailed") });
+    } finally { openingExtensions.current = false; }
   };
   useEffect(()=>{const open=(event:Event)=>{const id=(event as CustomEvent<{id:string}>).detail?.id;if(!/^[a-f0-9-]{36}$/.test(id??""))return;sessionStorage.setItem("eureka:open-automation-app",id);handleNavigate("automation");};const saved=()=>{if(automationNativeBrowser?.applicationTaskId){setAutomationNativeBrowser(null);setAutomationBrowserOpen(false);}};window.addEventListener("eureka:open-automation-app",open);window.addEventListener("eureka:authoring-saved",saved);return()=>{window.removeEventListener("eureka:open-automation-app",open);window.removeEventListener("eureka:authoring-saved",saved);};},[handleNavigate,automationNativeBrowser]);
 
@@ -2380,7 +2393,7 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
         </div>
         {automationVisited && (
           <div data-app-page="automation" inert={mainView !== "automation"} style={{ display: mainView === "automation" ? "flex" : "none", flex: 1, minHeight: 0, overflow: "hidden" }}>
-            <AutomationWorkspace active={mainView === "automation" && !authenticatedUserLoading} guest={guest} cwd={projectTrustCwd??undefined} onOpenMarket={() => void openOrganizationPluginMarket()} onOpenDetails={request => { setAutomationDetails(request); setExtensionPanelOpen(true); if (isMobile) setSidebarOpen(false); }} onCloseDetails={() => setAutomationDetails(null)} taskState={automationTaskState} browserControls={automationBrowserControls} nativeSpec={automationNativeBrowser} nativeVisible={Boolean(automationNativeBrowser) && automationBrowserOpen && !settingsOpen && !projectTrustDialogOpen} onOpenBrowser={(id, native) => {
+            <AutomationWorkspace active={mainView === "automation" && !authenticatedUserLoading} guest={guest} cwd={projectTrustCwd??undefined} onOpenMarket={() => void openExtensionEntry()} onOpenDetails={request => { setAutomationDetails(request); setExtensionPanelOpen(true); if (isMobile) setSidebarOpen(false); }} onCloseDetails={() => setAutomationDetails(null)} taskState={automationTaskState} browserControls={automationBrowserControls} nativeSpec={automationNativeBrowser} nativeVisible={Boolean(automationNativeBrowser) && automationBrowserOpen && !settingsOpen && !projectTrustDialogOpen} onOpenBrowser={(id, native) => {
               const reuseNative = sameNativeBrowser(native, automationNativeBrowser);
               const needsRestart = ["stopped", "error"].includes(automationTaskState.phase);
               if (reuseNative && needsRestart) automationBrowserControls.current?.restart();
@@ -2394,6 +2407,8 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
             {isMobile && <div className="flex h-[calc(48px+env(safe-area-inset-top))] shrink-0 items-center border-b border-[var(--border)] pt-[env(safe-area-inset-top)]">{sidebarOpenButton}</div>}
             <div className="min-h-0 flex-1 overflow-hidden"><SubagentsWorkspace
               active={mainView === "subagents"}
+              onCreateKnowledge={workspaceIdentity ? account => void openExtensionEntry({ kind: "createKnowledge", account }) : undefined}
+              onSubscribeKnowledge={workspaceIdentity ? () => void openExtensionEntry({ kind: "subscribeKnowledge" }) : undefined}
               openRequest={subagentOpenRequest}
               homeSessionId={selectedSession?.id}
               runningSessionIds={runningSessionIds}
@@ -2417,13 +2432,14 @@ export function AppShell({ initialGuest = false }: { initialGuest?: boolean }) {
           <div data-app-page="extensions" inert={mainView !== "extensions"} style={{ display: mainView === "extensions" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
             <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
               <ExtensionsCenter initialKnowledge={initialKnowledge}
+                createKnowledgeFor={createKnowledgeFor} onKnowledgeEntryHandled={() => setCreateKnowledgeFor(undefined)}
                 key={projectTrustCwd}
                 cwd={projectTrustCwd}
                 guest={guest}
                 workspaceIdentity={workspaceIdentity}
                 active={mainView === "extensions"}
                 sidebarOpen={sidebarOpen}
-                installedRevision={installedCapabilitiesRevision} organizationPluginsRequest={organizationPluginsRequest}
+                installedRevision={installedCapabilitiesRevision} organizationPluginsRequest={organizationPluginsRequest} organizationKnowledgeRequest={organizationKnowledgeRequest}
                 sessionId={selectedSession?.id ?? null}
                 onInstalledChange={refreshInstalledCapabilities}
                 onReloaded={() => { refreshInstalledCapabilities(); setSessionKey((key) => key + 1); }}

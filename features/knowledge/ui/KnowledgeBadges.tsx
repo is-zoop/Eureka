@@ -3,6 +3,7 @@
 import * as React from "react";
 import { RefreshCwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 const statusStyles: Record<string, string> = {
@@ -42,9 +43,8 @@ export function StatusBadge({ status, label, className }: { status: string; labe
 }
 
 export function PillBadge({ children, title, className }: { children: React.ReactNode; title?: string; className?: string }) {
-  return (
+  const badge = (
     <span
-      title={title}
       className={cn(
         "inline-flex max-w-48 items-center rounded-md bg-[var(--bg-hover)] px-2.5 py-0.5 text-xs font-medium text-[var(--text)]",
         className,
@@ -53,6 +53,7 @@ export function PillBadge({ children, title, className }: { children: React.Reac
       <span className="truncate">{children}</span>
     </span>
   );
+  return title ? <LabelTooltip content={title}>{badge}</LabelTooltip> : badge;
 }
 
 type RefreshButtonProps = Omit<React.ComponentProps<typeof Button>, "children"> & {

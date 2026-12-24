@@ -27,7 +27,7 @@ export function SubagentSettingsPage({ section, onSectionChange, onSubmit, onCan
 }) {
   const { t } = useI18n();
   const formId = useId();
-  const scrollInChildren = section === "skills" || section === "connectors" || section === "plugins";
+  const scrollInChildren = section === "skills" || section === "connectors" || section === "plugins" || section === "knowledge";
   return <SettingsLayout
     scrollKey={section}
     scrollInChildren={scrollInChildren}

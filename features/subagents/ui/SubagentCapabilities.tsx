@@ -84,8 +84,8 @@ function CapabilityCard({ name, icon, meta, selection, action, expanded, onToggl
   const detailId = useId();
   const heading = <>
     <span className="inline-flex size-[18px] shrink-0 items-center justify-center text-[var(--text-muted)]" aria-hidden="true">{icon}</span>
-    <span className="min-w-0 flex-1 truncate text-sm font-medium" title={name}>{name}</span>
-    {meta && <span className="min-w-0 max-w-[45%] truncate text-xs text-[var(--text-muted)]" title={meta}>{meta}</span>}
+    <LabelTooltip content={name}><span className="min-w-0 flex-1 truncate text-sm font-medium">{name}</span></LabelTooltip>
+    {meta && <LabelTooltip content={meta}><span className="min-w-0 max-w-[45%] truncate text-xs text-[var(--text-muted)]">{meta}</span></LabelTooltip>}
   </>;
   const headingClass = "flex min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-sm)] text-left";
   return <div className="rounded-[var(--radius-control)] border border-[var(--border)] px-3 py-2">

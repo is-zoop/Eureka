@@ -12,6 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { useI18n } from "@/hooks/useI18n";
 import { haze, type KnowledgeDocument } from "../client/haze";
 import { formatIntervalLabel, intervals, sourceError, sourcePath, working, type Source } from "../client/sources";
@@ -190,7 +191,9 @@ export function SourceTasks({
                           <StatusBadge status={row.status} label={t("kb." + row.status)} />
                         </div>
                         {linkedDocNames && (
-                          <p className="truncate text-xs text-[var(--text-muted)]" title={linkedDocNames}>{linkedDocNames}</p>
+                          <LabelTooltip content={linkedDocNames}>
+                            <p className="truncate text-xs text-[var(--text-muted)]">{linkedDocNames}</p>
+                          </LabelTooltip>
                         )}
                         <p className="tabular-nums text-xs text-[var(--text-muted)]">
                           {t("kb.lastSync")} <span className="text-[var(--text)]">{row.last_success_at ? new Date(row.last_success_at).toLocaleString() : "—"}</span>

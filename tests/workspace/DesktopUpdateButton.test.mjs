@@ -21,7 +21,7 @@ const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 const { getLocalePlugin } = await jiti.import("@/lib/i18n/registry");
 const initial = { enabled: true, currentVersion: "0.8.8", phase: "idle", version: null, notes: null, downloadedBytes: 0, totalBytes: null, readyToInstall: false, error: null };
 const render = (state, extra = {}) => renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(DesktopUpdateContent, {
-  view: { host: true, state: { ...initial, ...state }, loading: false, pending: null, error: null, failedAction: null, ...extra }, run() {}, close() {},
+  view: { host: true, state: { ...initial, ...state }, loading: false, pending: null, error: null, failedAction: null, ...extra }, run() {}, confirmInstall() {}, close() {},
 })));
 const renderTrigger = (state, extra = {}) => renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(DesktopUpdateTrigger, {
   view: { host: true, state: { ...initial, ...state }, loading: false, pending: null, error: null, failedAction: null, ...extra }, onClick() {},
@@ -45,12 +45,12 @@ test("a discovered release opens with notes and a download action, without anoth
   assert.match(html, /A smaller, scrollable release note/);
 });
 
-test("the rail button exposes download progress and the explicit quit-and-update action", () => {
+test("the rail button exposes download progress and opens verified updates for review", () => {
   const progress = renderTrigger({ phase: "downloading", version: "0.8.9", downloadedBytes: 50, totalBytes: 100 });
   assert.match(progress, /aria-label="Downloading update… 50%"/);
   assert.match(progress, /aria-busy="true"/);
   const ready = renderTrigger({ phase: "downloaded", version: "0.8.9", readyToInstall: true });
-  assert.match(ready, /aria-label="Close Eureka and update to 0.8.9"/);
+  assert.match(ready, /aria-label="View version 0.8.9"/);
 });
 
 test("download progress is accessible and never presents an install action before verification", () => {
@@ -58,6 +58,12 @@ test("download progress is accessible and never presents an install action befor
   assert.match(html, /role="progressbar"/); assert.match(html, /aria-valuenow="50"/);
   assert.doesNotMatch(html, />Close Eureka and update</);
   assert.match(html, /continue in the background/);
+});
+test("ready updates omit the explanatory paragraph and release notes until the user asks to install", () => {
+  const html = render({ phase: "downloaded", version: "0.8.9", readyToInstall: true, notes: "Long notes" });
+  assert.match(html, /Update ready/);
+  assert.match(html, /aria-haspopup="dialog"/);
+  assert.doesNotMatch(html, /Long notes|Finish any running tasks|Confirm update/);
 });
 test("a verified update presents explicit installation and retains busy-task retry guidance", () => {
   const html = render({ phase: "error", version: "0.8.9", readyToInstall: true }, { error: "仍有聊天或自动化任务正在运行", failedAction: "install" });
@@ -72,7 +78,7 @@ test("development status explains the restriction and offers no update action", 
 test("automatic retry explains restarted progress without offering premature installation", () => {
   const checking = render({ phase: "checking", retryAttempt: 1 });
   assert.match(checking, /Retrying automatically \(1\/2\)/);
-  assert.match(checking, /disabled=""/);
+  assert.doesNotMatch(checking, /<button/);
   const downloading = render({ phase: "downloading", version: "0.8.9", retryAttempt: 2 });
   assert.match(downloading, /Restarting the download \(2\/2\)/);
   assert.doesNotMatch(downloading, />Close Eureka and update</);

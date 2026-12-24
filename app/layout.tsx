@@ -8,6 +8,7 @@ import { ThemeAwareFavicon } from "@/features/workspace/ui/ThemeAwareFavicon";
 import "katex/dist/katex.min.css";
 import "./globals.css";
 import { I18nProvider } from "@/hooks/useI18n";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { NotificationProvider } from "@/features/workspace/ui/Notifications";
 import { FontSizePreference } from "@/features/workspace/ui/FontSizePreference";
 import { FONT_SIZE_BOOTSTRAP_SCRIPT } from "@/features/settings/shared/font-size-preference";
@@ -90,12 +91,14 @@ export default async function RootLayout({
         <ThemeAwareFavicon />
         <DesktopNativeBridge />
         <I18nProvider>
-          <NotificationProvider>
-            <DesktopPetVisibilityProvider>
-              <DesktopMenus />
-              <div className="eureka-desktop-content">{children}</div>
-            </DesktopPetVisibilityProvider>
-          </NotificationProvider>
+          <TooltipProvider>
+            <NotificationProvider>
+              <DesktopPetVisibilityProvider>
+                <DesktopMenus />
+                <div className="eureka-desktop-content">{children}</div>
+              </DesktopPetVisibilityProvider>
+            </NotificationProvider>
+          </TooltipProvider>
         </I18nProvider>
         <PwaRegistration />
       </body>

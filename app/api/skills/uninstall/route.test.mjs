@@ -35,4 +35,13 @@ test("skill uninstall validates requests and exact scoped identity before removi
   assert.equal(response.status, 200); assert.deepEqual(await response.json(), { success: true });
   assert.equal(existsSync(filePath), false);
   assert.equal((await POST(request(payload))).status, 404);
+
+  // Local skill without lockfile entry can be uninstalled via local: true
+  const localFilePath = join(cwd, ".agents", "skills", "local-only", "SKILL.md");
+  mkdirSync(dirname(localFilePath), { recursive: true });
+  writeFileSync(localFilePath, "---\nname: local-only\ndescription: Local skill\n---\nInstructions\n");
+  assert.equal((await POST(request({ cwd, scope: "global", local: true, filePath: localFilePath }))).status, 404);
+  const localResponse = await POST(request({ cwd, scope: "project", local: true, filePath: localFilePath }));
+  assert.equal(localResponse.status, 200); assert.deepEqual(await localResponse.json(), { success: true });
+  assert.equal(existsSync(localFilePath), false);
 });

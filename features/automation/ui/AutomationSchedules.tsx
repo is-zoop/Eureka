@@ -13,7 +13,19 @@ import { LabelTooltip } from "../../workspace/ui/LabelTooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 type Plan = AppSchedule & { run?: { id: string; status: string; waiting: boolean; error?: string } };
-export function AutomationSchedules({ index, detail, getValues, disabled = false }: { index: Pick<AutomationAppIndex, "ownerKey" | "runtimeId">; detail?: AutomationAppDetail; getValues?: () => Record<string, AppJson>; disabled?: boolean }) {
+
+export function filterSchedules<T extends Pick<AppSchedule, "appName">>(plans: T[], query: string) {
+  const term = query.trim().toLowerCase();
+  return term ? plans.filter(plan => plan.appName.toLowerCase().includes(term)) : plans;
+}
+
+export function AutomationSchedules({ index, detail, getValues, disabled = false, toolQuery = "" }: {
+  index: Pick<AutomationAppIndex, "ownerKey" | "runtimeId">;
+  detail?: AutomationAppDetail;
+  getValues?: () => Record<string, AppJson>;
+  disabled?: boolean;
+  toolQuery?: string;
+}) {
   const { t, locale } = useI18n(), [plans, setPlans] = useState<Plan[]>([]), [error, setError] = useState(""), [busy, setBusy] = useState(false), [loaded, setLoaded] = useState(false), [reload, setReload] = useState(0);
   const [kind, setKind] = useState<ScheduleTiming["kind"]>("daily"), [time, setTime] = useState("09:00"), [day, setDay] = useState(() => relativeAppDate("tomorrow")), [minutes, setMinutes] = useState(60), [days, setDays] = useState([1]);
   const [dates, setDates] = useState<Partial<Record<string, RelativeDate>>>(() => Object.fromEntries((detail?.ui.fields ?? []).filter(f => f.type === "date" && f.default && typeof f.default === "object" && "relative" in f.default).map(f => [f.id, (f.default as { relative: RelativeDate }).relative])));
@@ -33,6 +45,7 @@ export function AutomationSchedules({ index, detail, getValues, disabled = false
     } catch (cause) { setError((cause as Error).message); }
   }
   const locked = disabled || busy || !loaded;
+  const visible = filterSchedules(plans, toolQuery);
   const kinds = ["once", "daily", "weekly", "interval"].map(value => ({ value, label: t(`automationSchedule.${value}`) }));
   const dateItems = ["fixed", "today", "yesterday", "tomorrow"].map(value => ({ value, label: t(`automationSchedule.${value}`) }));
   const status = (value: string) => t(`automationSchedule.status.${value}`);
@@ -52,15 +65,20 @@ export function AutomationSchedules({ index, detail, getValues, disabled = false
       {detail.ui.fields.some(f => f.type === "date") && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{detail.ui.fields.filter(f => f.type === "date").map(field => <div key={field.id} className="flex min-w-0 flex-col gap-2 text-sm"><label htmlFor={`schedule-field-${field.id}`}>{field.label}</label><Select items={dateItems} value={dates[field.id] ?? "fixed"} disabled={locked} onValueChange={value => { if (!value) return; setDates(old => { const next = { ...old }; if (value === "fixed") delete next[field.id]; else next[field.id] = value as RelativeDate; return next; }); }}><SelectTrigger id={`schedule-field-${field.id}`}><SelectValue/></SelectTrigger><SelectContent>{dateItems.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent></Select></div>)}</div>}
     </div>}
     {error && <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>}
-    <div role="region" aria-label={t("automationSchedule.title")} tabIndex={0} className="max-h-64 overflow-y-auto overscroll-contain rounded-[var(--radius-card)] border border-[var(--border)]">
-      <div className="divide-y divide-[var(--border)]">{plans.map(plan => {
+    <div key={toolQuery} role="region" aria-label={t("automationSchedule.title")} tabIndex={detail || visible.length > 6 ? 0 : undefined}
+      className={`overflow-y-auto rounded-[var(--radius-card)] border border-[var(--border)] ${detail
+        ? "max-h-64 overscroll-contain"
+        : "[--schedule-row:5.5rem] @min-[640px]/settings:[--schedule-row:3.25rem] max-h-[calc(6*var(--schedule-row)+2px)]"}`}>
+      <div className="divide-y divide-[var(--border)]">{visible.map(plan => {
         const last = plan.history[0];
         const next = `${t("automationSchedule.next")}：${plan.nextAt ? new Date(plan.nextAt).toLocaleString(locale, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "—"}`;
         const information = [plan.timeZone,
           last && `${t("automationSchedule.last")}：${new Date(last.at).toLocaleString(locale)} · ${status(last.status)}${last.message ? ` · ${last.message}` : ""}`,
           plan.run && `${t("automationSchedule.run")}：${status(plan.run.status)}${plan.run.waiting ? ` · ${t("automationSchedule.openApp")}` : ""}${plan.run.error ? ` · ${plan.run.error}` : ""}`,
         ].filter(Boolean).join("\n");
-        return <div key={plan.id} className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-3 py-2 sm:grid-cols-[auto_minmax(0,1fr)_auto]">
+        return <div key={plan.id} className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-3 py-2 ${detail
+          ? "sm:grid-cols-[auto_minmax(0,1fr)_auto]"
+          : "h-[var(--schedule-row)] @min-[640px]/settings:grid-cols-[auto_minmax(0,1fr)_auto]"}`}>
           <LabelTooltip content={information} contentClassName="whitespace-pre-line"><span tabIndex={0} className={`shrink-0 whitespace-nowrap rounded-[var(--radius-control)] px-2 py-1 text-xs font-medium ${plan.enabled ? "bg-[var(--status-success-bg)] text-[var(--status-success)]" : "bg-[var(--danger-hover)] text-[var(--danger)]"}`}>{t(plan.enabled ? "automationSchedule.enabled" : "automationSchedule.paused")}</span></LabelTooltip>
           <div className="flex min-w-0 items-center gap-3 text-xs">
             {!detail && <LabelTooltip content={`${plan.appName} · ${plan.actionLabel}`}><span className="max-w-28 truncate">{plan.appName}</span></LabelTooltip>}
@@ -68,10 +86,12 @@ export function AutomationSchedules({ index, detail, getValues, disabled = false
             <LabelTooltip content={next}><span className="min-w-0 truncate text-[var(--text-muted)]">{next}</span></LabelTooltip>
             {plan.run && (plan.run.waiting || ["starting", "running", "failed"].includes(plan.run.status)) && <LabelTooltip content={information} contentClassName="whitespace-pre-line"><span tabIndex={0} className="max-w-24 shrink-0 truncate text-[var(--text-muted)]">{status(plan.run.status)}</span></LabelTooltip>}
           </div>
-          <div className="col-span-2 flex justify-end gap-2 sm:col-span-1"><Button size="sm" variant="outline" disabled={locked} onClick={() => void post(plan.enabled ? "pause" : "enable", { id: plan.id, revision: plan.revision })}>{t(plan.enabled ? "automationSchedule.pause" : "automationSchedule.enable")}</Button><Button size="sm" variant="destructive" disabled={locked} onClick={() => void post("delete", { id: plan.id, revision: plan.revision })}>{t("automationSchedule.delete")}</Button></div>
+          <div className={`col-span-2 flex justify-end gap-2 ${detail ? "sm:col-span-1" : "@min-[640px]/settings:col-span-1"}`}><Button size="sm" variant="outline" disabled={locked} onClick={() => void post(plan.enabled ? "pause" : "enable", { id: plan.id, revision: plan.revision })}>{t(plan.enabled ? "automationSchedule.pause" : "automationSchedule.enable")}</Button><Button size="sm" variant="destructive" disabled={locked} onClick={() => void post("delete", { id: plan.id, revision: plan.revision })}>{t("automationSchedule.delete")}</Button></div>
         </div>;
       })}</div>
-      {loaded && !plans.length && <p className="px-3 py-4 text-xs text-[var(--text-muted)]">{t("automationSchedule.empty")}</p>}
+      {loaded && !visible.length && <p role="status" className="px-3 py-4 text-xs text-[var(--text-muted)]">
+        {t(plans.length ? "automationSchedule.noMatches" : "automationSchedule.empty")}
+      </p>}
     </div>
   </div>;
 }

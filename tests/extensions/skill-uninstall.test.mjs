@@ -6,7 +6,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
-const { uninstallMarketSkill } = await jiti.import("../../server/extensions/skill-uninstall.ts");
+const { uninstallLocalSkill, uninstallMarketSkill } = await jiti.import("../../server/extensions/skill-uninstall.ts");
 const { readInstalledSkillInventory } = await jiti.import("../../server/extensions/skill-inventory.ts");
 const { annotateSkillsWithInstallInfo } = await jiti.import("../../server/extensions/skill-lock.ts");
 
@@ -78,4 +78,58 @@ test("concurrent uninstalls preserve each other's metadata changes", async t => 
   const keep = annotateSkillsWithInstallInfo(readInstalledSkillInventory([], options), options).find(s => s.name === "keep");
   await Promise.all([uninstallMarketSkill(browser, { ...options, scope: "project" }), uninstallMarketSkill(keep, { ...options, scope: "project" })]);
   assert.deepEqual(JSON.parse(readFileSync(options.projectLockPath, "utf8")).skills, {});
+});
+
+test("uninstallLocalSkill removes local directory skills, external links without touching targets, and standalone .md skills safely", async t => {
+  const { root, options, writeSkill, link } = fixture(t);
+  // Global local directory skill with alias symlink
+  const globalCanonical = join(options.homeDir, ".agents", "skills", "local-ops");
+  const globalAlias = join(options.agentDir, "skills", "local-ops");
+  const globalSkillFile = writeSkill(globalCanonical, "local-ops");
+  link(globalCanonical, globalAlias);
+  const keepDir = join(options.homeDir, ".agents", "skills", "keep-local");
+  writeSkill(keepDir, "keep-local");
+
+  await uninstallLocalSkill(
+    { name: "local-ops", description: "Local ops", filePath: globalSkillFile, sourceInfo: { scope: "user", source: "user" } },
+    { cwd: options.cwd, scope: "global", agentDir: options.agentDir, homeDir: options.homeDir },
+  );
+  assert.equal(existsSync(globalCanonical), false);
+  assert.equal(existsSync(globalAlias), false);
+  assert.ok(existsSync(keepDir));
+
+  // External junction/symlink preserves external source
+  const externalDir = join(root, "external", "linked-local");
+  const externalSource = writeSkill(externalDir, "linked-local");
+  const projectLink = join(options.cwd, ".agents", "skills", "linked-local");
+  link(externalDir, projectLink);
+  await uninstallLocalSkill(
+    { name: "linked-local", description: "Linked", filePath: join(projectLink, "SKILL.md"), sourceInfo: { scope: "project", source: "project" } },
+    { cwd: options.cwd, scope: "project", agentDir: options.agentDir, homeDir: options.homeDir },
+  );
+  assert.equal(existsSync(projectLink), false);
+  assert.ok(existsSync(externalSource));
+
+  // Standalone .md skill deletes only that file and keeps sibling skills
+  const soloPath = join(options.cwd, ".agents", "skills", "solo.md");
+  const siblingPath = join(options.cwd, ".agents", "skills", "sibling.md");
+  writeFileSync(soloPath, "---\nname: solo\ndescription: Solo\n---\nInstructions\n");
+  writeFileSync(siblingPath, "---\nname: sibling\ndescription: Sibling\n---\nInstructions\n");
+  await uninstallLocalSkill(
+    { name: "solo", description: "Solo", filePath: soloPath, sourceInfo: { scope: "project", source: "project" } },
+    { cwd: options.cwd, scope: "project", agentDir: options.agentDir, homeDir: options.homeDir },
+  );
+  assert.equal(existsSync(soloPath), false);
+  assert.ok(existsSync(siblingPath));
+
+  // Rejects managed/org/installed/cross-scope/outside-root
+  const outsideFile = writeSkill(join(root, "outside", "bad"), "bad");
+  await assert.rejects(
+    uninstallLocalSkill(
+      { name: "bad", description: "Bad", filePath: outsideFile, sourceInfo: { scope: "project", source: "project" } },
+      { cwd: options.cwd, scope: "project", agentDir: options.agentDir, homeDir: options.homeDir },
+    ),
+    /cannot be uninstalled/,
+  );
+  assert.ok(existsSync(outsideFile));
 });

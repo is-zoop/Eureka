@@ -27,6 +27,7 @@ import { extractTurnWrittenFiles, type OpenTurnChanges, type WrittenFile } from 
 import { MessageView, ProcessMessageMetadata } from "./MessageView";
 import { TaskTurnView } from "./TaskTurnView";
 import { SubagentGreetingBubble, SubagentReply, SubagentReplyPending } from "./SubagentReply";
+import { KnowledgeCitations } from "./KnowledgeCitations";
 import { AgentActivityStatus } from "./AgentActivity";
 import { PlanCard } from "./PlanCard";
 import { PlanQuestionCard } from "./PlanQuestionCard";
@@ -1053,7 +1054,10 @@ export function ChatWindow({ userName, subagentTarget, onOpenSubagentSchedules, 
                   keyPrefix: "final-answer", replyAppendix: replayResults.length ? replayResults : undefined,
                 }) : null;
                 const waitingForInput = isLiveTail && agentPhase?.kind === "waiting_user";
-                const subagentContent = subagent ? answerView ?? (isLiveTail && <SubagentReplyPending
+                const linkedAnswer = subagent && answerView ? (
+                  <KnowledgeCitations key={messageKeys[userIdx]} messages={messages} start={userIdx} end={endIdx}>{answerView}</KnowledgeCitations>
+                ) : answerView;
+                const subagentContent = subagent ? linkedAnswer ?? (isLiveTail && <SubagentReplyPending
                   request={getUserInputText(msg)} previousTurn={previousUserTurn(userIdx)} turn={turn}
                   runningToolIds={runningToolIds} toolResults={toolResultsMap} ack={subagentAck} waitingForInput={waitingForInput} />) : undefined;
                 let taskView: ReactNode;
@@ -1115,7 +1119,7 @@ export function ChatWindow({ userName, subagentTarget, onOpenSubagentSchedules, 
                     waitingForInput={waitingForInput}>
                     {taskView}
                   </SubagentReply>);
-                } else if (answerView) rendered.push(answerView);
+                } else if (linkedAnswer) rendered.push(linkedAnswer);
                 if (!answer && writtenFiles.length > 0) {
                   rendered.push(
                     <div key={`turn-files-${entryIds[userIdx] ?? userIdx}`} className="mb-4">

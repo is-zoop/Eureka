@@ -5,6 +5,7 @@ import { CircleHelpIcon, FileTextIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { useI18n } from "@/hooks/useI18n";
 import { haze, KnowledgeError, type Library } from "../client/haze";
 import { basePath, knowledgeError, publicationChange, publicationState, type Publication, type PublicationAction } from "../client/management";
@@ -184,7 +185,9 @@ export function PublicationDialog({ account, library, ids, canSubmit, onClose, o
                       <div key={doc.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                         <div className="flex min-w-0 items-center gap-2">
                           <FileTextIcon size={14} className="shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                          <span className="truncate font-medium text-[var(--text)]" title={doc.title}>{doc.title}</span>
+                          <LabelTooltip content={doc.title}>
+                            <span className="truncate font-medium text-[var(--text)]">{doc.title}</span>
+                          </LabelTooltip>
                           <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">v{doc.revision}</span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">

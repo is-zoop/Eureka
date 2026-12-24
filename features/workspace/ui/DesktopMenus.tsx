@@ -12,9 +12,10 @@ import {
   type DesktopMenuCommand, type DesktopMenuId,
 } from "@/features/workspace/platform/desktop-menu";
 import { captureDesktopEditTarget, executeDesktopEdit, restoreDesktopEditTarget, type DesktopEditCommand, type DesktopEditTarget } from "@/features/workspace/platform/desktop-edit";
-import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { LabelTooltip } from "./LabelTooltip";
+import { AlertDialog, AlertDialogContent } from "@/components/ui/alert-dialog";
 import packageInfo from "@/package.json";
+import { LabelTooltip } from "./LabelTooltip";
+import { DesktopAboutDetails } from "./DesktopAboutDetails";
 import { DESKTOP_UPDATE_OPEN_EVENT } from "@/features/workspace/platform/desktop-update-controller";
 import styles from "./DesktopMenus.module.css";
 
@@ -34,6 +35,7 @@ export function DesktopMenus() {
   const openRef = useRef<MenuLocation | null>(null);
   const targetRef = useRef<DesktopEditTarget>(EMPTY_EDIT_TARGET);
   const popupRef = useRef<HTMLDivElement>(null);
+  const aboutRef = useRef<HTMLDivElement>(null);
   const labels = useMemo(() => DESKTOP_MENU_IDS.map((id) => t(`desktop.menu.${id}`)), [t]);
 
   const report = useCallback((error: unknown) => {
@@ -159,6 +161,11 @@ export function DesktopMenus() {
     </Menu.Item>
   );
   const separator = (key: string) => <Menu.Separator key={`separator-${key}`} className={styles.separator} />;
+  const helpLink = (label: string, href: string) => (
+    <Menu.LinkItem className={styles.item} href={href} target="_blank" rel="noopener noreferrer" closeOnClick>
+      {label}
+    </Menu.LinkItem>
+  );
   const edit = targetRef.current;
 
   return <>
@@ -218,8 +225,10 @@ export function DesktopMenus() {
               {item("fullscreen", t("desktop.fullscreen"), "F11")}
             </>}
             {location?.menu === "help" && <>
+              {helpLink(t("desktop.feedback"), packageInfo.bugs.url)}
+              {helpLink(t("desktop.whatsNew"), new URL("releases", packageInfo.bugs.url).href)}
+              {separator("updates")}
               {item("check-updates", t("updates.check"), undefined, !context.ready)}
-              {separator("about")}
               {item("about", t("desktop.about"))}
             </>}
           </Menu.Popup>
@@ -227,12 +236,12 @@ export function DesktopMenus() {
       </Menu.Portal>
     </Menu.Root>
     <AlertDialog open={aboutOpen} onOpenChange={setAboutOpen}>
-      <AlertDialogContent className="gap-3 p-6">
-        <div className={styles.aboutLogo} aria-hidden="true" />
-        <AlertDialogTitle>{t("desktop.about")}</AlertDialogTitle>
-        <div className={styles.version}>Eureka {packageInfo.version}</div>
-        <AlertDialogDescription>{t("desktop.aboutDescription")}</AlertDialogDescription>
-        <div className="mt-4 flex"><AlertDialogCancel>{t("i18n.close")}</AlertDialogCancel></div>
+      <AlertDialogContent
+        ref={aboutRef}
+        initialFocus={aboutRef}
+        className="max-h-[calc(100dvh-2rem)] w-[min(352px,calc(100vw-2rem))] overflow-y-auto p-[23px]"
+      >
+        <DesktopAboutDetails />
       </AlertDialogContent>
     </AlertDialog>
   </>;

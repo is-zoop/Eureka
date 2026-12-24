@@ -107,16 +107,15 @@ export class DesktopUpdateController {
     // The page's explicit check action can still refresh an up-to-date result.
     if (!hasDesktopUpdate(this.value) && !this.value.state?.readyToInstall) void this.run("check");
   };
-  // Each click performs one action; completing a download never starts installation.
-  runPrimary = async () => {
-    if (!hasDesktopUpdate(this.value) || updateBusy(this.value)) return;
-    await this.run(this.value.state?.readyToInstall ? "install" : "download");
-  };
-  run = async (action: UpdateAction) => {
+  run = (action: "check" | "download") => this.execute(action);
+  confirmInstall = (version: string) => this.execute("install", version);
+
+  private async execute(action: UpdateAction, confirmedVersion?: string) {
     if (!this.value.host || updateBusy(this.value) || this.value.state?.enabled === false) return;
     const version = this.value.state?.version;
-    if (action !== "check" && !version) return;
-    if (action === "install" && !this.value.state?.readyToInstall) return;
+    if (action !== "check" && !hasDesktopUpdate(this.value)) return;
+    if (action === "download" && this.value.state?.readyToInstall) return;
+    if (action === "install" && (!this.value.state?.readyToInstall || confirmedVersion !== version)) return;
     // An explicit check replaces the startup check, preventing a second request.
     clearTimeout(this.timer);
     this.autoChecked = true;
@@ -128,7 +127,7 @@ export class DesktopUpdateController {
     } catch (error) {
       this.set({ error: String(error), failedAction: action });
     } finally { this.set({ pending: null }); }
-  };
+  }
 }
 
 export const desktopUpdateController = new DesktopUpdateController();

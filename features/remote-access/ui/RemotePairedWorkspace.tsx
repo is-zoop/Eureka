@@ -3,6 +3,7 @@
 import { lazy, startTransition, Suspense, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { ComposerActionButton, ComposerSurface } from "@/features/chat/ui/ChatComposerParts";
 import { composerReferenceText } from "@/features/chat/shared/composer-references";
 import { JumpToLatestButton } from "@/features/chat/ui/JumpToLatestButton";
@@ -644,9 +645,11 @@ function PhoneSession({ id, project, unauthorized, onCreated, onBrowseFiles, onR
             {(selectedCommand || references.length > 0) && <div className="flex max-w-full flex-wrap gap-1">
               {selectedCommand && <button type="button" aria-label={t("chat.removeCommand", { name: selectedCommand })}
                 onClick={() => setSelectedCommand("")} className="rounded bg-[var(--bg-hover)] px-2 py-1 text-xs">/{selectedCommand} ×</button>}
-              {references.map(reference => <button type="button" key={reference.path} title={reference.path}
-                onClick={() => setReferences(items => items.filter(item => item !== reference))}
-                className="max-w-full truncate rounded bg-[var(--bg-hover)] px-2 py-1 text-xs">{reference.path.split("/").at(-1)} ×</button>)}
+              {references.map(reference => <LabelTooltip key={reference.path} content={reference.path}>
+                <button type="button"
+                  onClick={() => setReferences(items => items.filter(item => item !== reference))}
+                  className="max-w-full truncate rounded bg-[var(--bg-hover)] px-2 py-1 text-xs">{reference.path.split("/").at(-1)} ×</button>
+              </LabelTooltip>)}
             </div>}
             <textarea aria-label={t("remote.message")} placeholder={t(selectedCommand === "name" ? "remote.namePlaceholder" : "chat.messagePlaceholder")}
               value={input} onChange={event => setInput(event.target.value)}

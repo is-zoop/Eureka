@@ -42,7 +42,7 @@ export function hazePublishFailure(status: number, payload: unknown, path: strin
 }
 export interface HazePublishingClient {
   request<T>(path: string, method?: string, body?: Record<string, unknown>, key?: string): Promise<T>;
-  upload(kind: "package" | "documentation" | "icon", bytes: Buffer, name: string, mime: string): Promise<{ upload_token: string; sha256?: string; compatibility?: { compatible: boolean; errors?: string[] } }>;
+  upload(kind: "package" | "documentation" | "icon", bytes: Buffer, name: string, mime: string, capabilityType?: "plugin" | "skill"): Promise<{ upload_token: string; sha256?: string; compatibility?: { compatible: boolean; errors?: string[] } }>;
 }
 
 /** No credential is persisted or returned to the browser/model. OAuth remains read-only. */
@@ -72,9 +72,9 @@ export async function hazePublishingClient(issuer: string, subject: string, chec
     request: <T>(path: string, method = "GET", body?: Record<string, unknown>, key?: string) => fetchData<T>(path, {
       method, headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(key ? { "Idempotency-Key": key } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
     }, credential),
-    upload: async (kind, bytes, name, mime) => {
+    upload: async (kind, bytes, name, mime, capabilityType = "plugin") => {
       const upload = await hazeUploadBody(bytes, name, mime);
-      return fetchData(`/api/developer/uploads/${kind}${kind === "package" ? "?type=plugin&target=eureka" : ""}`, { method: "POST", ...upload }, credential);
+      return fetchData(`/api/developer/uploads/${kind}${kind === "package" ? `?type=${capabilityType}&target=eureka` : ""}`, { method: "POST", ...upload }, credential);
     },
   };
 }

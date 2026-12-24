@@ -29,6 +29,28 @@ const { AutomationApplication } = await jiti.import("../../features/automation/u
 const { RemovalDialog } = await jiti.import("../../features/extensions/ui/RemovalDialog.tsx");
 const render = component => renderToStaticMarkup(React.createElement(I18nProvider, null, component));
 const noop = () => {};
+
+test("scheduled runs match partial tool names and list at most six rows before scrolling", async () => {
+  const { filterSchedules, AutomationSchedules } = await jiti.import("../../features/automation/ui/AutomationSchedules.tsx");
+  const plans = ["文本处理", "Orders", "Text", "文本统计"].map(appName => ({ appName }));
+  assert.deepEqual(filterSchedules(plans, " 文本 "), [plans[0], plans[3]]);
+  assert.deepEqual(filterSchedules(plans, "ORD"), [plans[1]]);
+  assert.deepEqual(filterSchedules(plans, "missing"), []);
+  assert.deepEqual(filterSchedules(plans, "  "), plans);
+  const html = render(React.createElement(AutomationSchedules, { index }));
+  assert.match(html, /max-h-\[calc\(6\*var\(--schedule-row\)/);
+  assert.doesNotMatch(html, /role="combobox"/);
+});
+
+test("publication controls have separate labeled rows with visible descriptions", async () => {
+  const { AutomationPublicationAiSettings } = await jiti.import("../../features/automation/ui/AutomationPublicationAiSettings.tsx");
+  const html = render(React.createElement(AutomationPublicationAiSettings));
+  for (const id of ["model", "thinking", "timeout", "tokens"]) {
+    assert.match(html, new RegExp('for="publication-ai-' + id + '"'));
+  }
+  assert.match(html, /aria-describedby="publication-ai-timeout-hint"/);
+  assert.match(html, /aria-describedby="publication-ai-tokens-hint"/);
+});
 const index = { ownerKey: "owner", runtimeId: "runtime", apps: [], data: [] };
 const detail = {
   manifest: { name: "example", displayName: "Example app", version: "1.0.0", description: "User description", automation: { capabilities: ["files.read"] } },

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { LabelTooltip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DirectoryPicker } from "@/features/workspace/ui/DirectoryPicker";
 import { useI18n } from "@/hooks/useI18n";
 import { KnowledgeError } from "../client/haze";
@@ -246,9 +246,11 @@ export function LocalFolderSyncDialog({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2">
-                          <span className="truncate text-sm font-bold text-[var(--text)]" title={folderName}>
-                            {folderName}
-                          </span>
+                          <LabelTooltip content={folderName}>
+                            <span className="truncate text-sm font-bold text-[var(--text)]">
+                              {folderName}
+                            </span>
+                          </LabelTooltip>
                           <StatusBadge status={badgeStatus} label={t("kb.localStatus_" + plan.status)} />
                         </div>
 
@@ -296,9 +298,11 @@ export function LocalFolderSyncDialog({
                         </ButtonGroup>
                       </div>
 
-                      <p className="truncate font-mono text-xs text-[var(--text-muted)]" title={plan.folderPath}>
-                        {plan.folderPath}
-                      </p>
+                      <LabelTooltip content={plan.folderPath}>
+                        <p className="truncate font-mono text-xs text-[var(--text-muted)]">
+                          {plan.folderPath}
+                        </p>
+                      </LabelTooltip>
 
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums text-xs text-[var(--text-muted)]">
                         <span>{t("kb.localSyncedCount", { count: plan.summary.syncedFiles })}</span>
