@@ -231,7 +231,7 @@ test("local skills use the installed capability header and keep automatic invoca
   assert.match(html, /data-installed-management/);
   assert.match(html, /data-capability-type="Skill"/);
   assert.match(html, /Edit skill/);
+  assert.match(html, /Publish to Haze/);
   assert.match(html, /Allow automatic invocation/);
   assert.match(html, /reports\/SKILL\.md/);
-  assert.doesNotMatch(html, /Publish to Haze/);
 });

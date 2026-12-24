@@ -6,5 +6,5 @@ import { desktopUpdateController } from "@/features/workspace/platform/desktop-u
 export function useDesktopUpdater() {
   const view = useSyncExternalStore(desktopUpdateController.subscribe, desktopUpdateController.getSnapshot, desktopUpdateController.getServerSnapshot);
   useEffect(() => desktopUpdateController.connect(), []);
-  return { ...view, run: desktopUpdateController.run, runPrimary: desktopUpdateController.runPrimary };
+  return { ...view, run: desktopUpdateController.run, confirmInstall: desktopUpdateController.confirmInstall };
 }

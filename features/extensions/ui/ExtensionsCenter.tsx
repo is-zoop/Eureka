@@ -56,7 +56,10 @@ type LoadState = "loading" | "ready" | "empty" | "unauthenticated" | "forbidden"
 type OrganizationCache = Partial<Record<OrganizationSection, { items: OrganizationExtension[] }>>;
 type InstalledCapability = { capabilityId: string; name: string; type: "Skill" | "MCP" | "Plugin"; version: string; scope: InstallScope; installedAt: string; disabled: boolean; plugin?: { state: string }; lifecycle?: McpRuntimeOptions["lifecycle"]; idleTimeout?: number; exposure?: McpRuntimeOptions["exposure"] };
 type ListedCapability = OrganizationExtension & { installation?: InstalledCapability; marketUnavailable?: boolean; installedAt?: string; disabled?: boolean; marketVersion?: string; plugin?: { state: string }; lifecycle?: McpRuntimeOptions["lifecycle"]; idleTimeout?: number; exposure?: McpRuntimeOptions["exposure"] };
-type Props = { initialKnowledge?: boolean; active?: boolean; sidebarOpen?: boolean; installedRevision?: number; organizationPluginsRequest?: number; cwd: string; sessionId: string | null; guest?: boolean; workspaceIdentity?: string | null; onReloaded?: () => void; onInstalledChange?: () => void; onTrustProject?: () => void; onShowSidebar?: () => void; onCloseExtensionDetails?: () => void; onOpenExtensionDetails: (item: OrganizationExtensionDetailItem, onFavoriteChange: (id: string, isFavorite: boolean) => void) => void };
+type Props = {
+  createKnowledgeFor?: string;
+  onKnowledgeEntryHandled?: () => void;
+  initialKnowledge?: boolean; active?: boolean; sidebarOpen?: boolean; installedRevision?: number; organizationPluginsRequest?: number; organizationKnowledgeRequest?: number; cwd: string; sessionId: string | null; guest?: boolean; workspaceIdentity?: string | null; onReloaded?: () => void; onInstalledChange?: () => void; onTrustProject?: () => void; onShowSidebar?: () => void; onCloseExtensionDetails?: () => void; onOpenExtensionDetails: (item: OrganizationExtensionDetailItem, onFavoriteChange: (id: string, isFavorite: boolean) => void) => void };
 
 function ExtensionIcon({ kind }: { kind: OrganizationSection }) {
   const common = { width: 16, height: 16, "aria-hidden": true };
@@ -393,7 +396,7 @@ function OrganizationExtensionsPage({ kind, scope, onManage, cwd, sessionId, vie
 
   return <><div className="flex h-full min-h-0 flex-col bg-[var(--chat-bg)]">{!showInstalled && <div className="shrink-0 border-b border-[var(--border)] bg-[var(--bg-panel)] px-4 py-3"><div className="flex flex-col gap-3 sm:flex-row sm:items-center">{!showInstalled && <><FilterMenu filter={filter} categories={availableCategories} items={items} onChange={setFilter} /><div className="relative min-w-0 flex-1 sm:max-w-md"><SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" /><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("extensions.search")} className="h-8 bg-[var(--bg-panel)] pl-9 pr-3 text-[13px] text-[var(--text)] placeholder:text-[13px] focus-visible:border-[var(--border)]" /></div></>}<div className="flex items-center gap-2 sm:ml-auto"><ViewToggle viewMode={viewMode} onChange={setViewMode} /></div></div></div>}<div className={`min-h-0 flex-1 overflow-y-auto px-4 pt-4 ${showInstalled ? "pb-6" : "pb-4"}`}>{!showInstalled && installedState === "error" ? <div role="alert" className="mb-4 flex items-center gap-3"><p className="text-sm text-[var(--text-muted)]">{t("extensions.installedLoadFailed")}</p><Button variant="outline" size="sm" onClick={() => setInstallationRevision(current => current + 1)}>{t("context.retry")}</Button></div> : null}{showInstalled && installedState === "loading" ? <div className="grid min-h-72 place-items-center text-sm text-[var(--text-muted)]">{t("extensions.installedLoading")}</div> : showInstalled && installedState === "error" ? <NotificationNotice type="error" message={t("extensions.installedLoadFailed")} />  : showInstalled ? visibleItems[0] ? <InstalledCapabilityManagement item={visibleItems[0]} scope={installedScope} busy={installedActionBusyId === visibleItems[0].id || toggleBusyId === visibleItems[0].id || installBusyId === visibleItems[0].id} onAction={handleInstalledAction} onSetDisabled={setDisabled} /> : <div className="grid min-h-72 place-items-center text-sm text-[var(--text-muted)]">{emptyText}</div> : viewMode === "cards" ? <CapabilityCards items={visibleItems} onOpenDetails={item => onOpenDetails({ ...item, installScope: installedScope, ...(showInstalled ? { installedScope, isInstalled: true } : {}) })} installBusyId={installBusyId} installSuccessId={installSuccessId} onInstall={beginInstall} installationsReady={installedState === "ready"} onManage={onManage} /> : <CapabilityTable items={visibleItems} onOpenDetails={item => onOpenDetails({ ...item, installScope: installedScope, ...(showInstalled ? { installedScope, isInstalled: true } : {}) })} installBusyId={installBusyId} installSuccessId={installSuccessId} onInstall={beginInstall} installationsReady={installedState === "ready"} onManage={onManage} />}</div></div><RemovalDialog open={Boolean(uninstallTarget)} name={uninstallTarget?.item.name ?? ""} allowDeleteData={uninstallTarget?.item.type === "Plugin"} busy={Boolean(installedActionBusyId)} error={uninstallError} onClose={() => { setUninstallTarget(null); setUninstallError(""); }} onConfirm={async deleteData => uninstallTarget ? Boolean(await runInstalledAction(uninstallTarget.item, "uninstall", deleteData, uninstallTarget.scope)) : false} />{installTarget ? <HazeCapabilityInstallDialog operation={pluginOperation} fixedScope={installTargetScope} item={installTarget} cwd={cwd} busy={installBusyId === installTarget.id} onClose={() => setInstallTarget(null)} onConfirm={async (scope, runtime, plugin) => { const installed = await install(installTarget, scope, runtime, plugin); if (installed) setInstallTarget(null); return Boolean(installed); }} /> : null}{mcpConfigTarget ? <HazeMcpConfigDialog item={mcpConfigTarget} initial={{ exposure: mcpConfigTarget.exposure }} busy={installedActionBusyId === mcpConfigTarget.id} onClose={() => setMcpConfigTarget(null)} onConfirm={async (runtime) => { const configured = await configureMcp(mcpConfigTarget, runtime); if (configured) setMcpConfigTarget(null); return configured; }} /> : null}</>;
 }
-export function ExtensionsCenter({ initialKnowledge = false, active = true, sidebarOpen = true, installedRevision = 0, cwd, sessionId, guest = false, workspaceIdentity, organizationPluginsRequest = 0, onReloaded, onInstalledChange, onTrustProject, onShowSidebar, onCloseExtensionDetails, onOpenExtensionDetails }: Props) {
+export function ExtensionsCenter({ initialKnowledge = false, createKnowledgeFor, onKnowledgeEntryHandled, active = true, sidebarOpen = true, installedRevision = 0, cwd, sessionId, guest = false, workspaceIdentity, organizationPluginsRequest = 0, organizationKnowledgeRequest = 0, onReloaded, onInstalledChange, onTrustProject, onShowSidebar, onCloseExtensionDetails, onOpenExtensionDetails }: Props) {
   const { t } = useI18n();
   const [group, setGroup] = useState<ExtensionGroup>(initialKnowledge ? "local" : guest ? "market" : "organization");
   const [showKnowledge, setShowKnowledge] = useState(initialKnowledge);
@@ -421,6 +424,28 @@ export function ExtensionsCenter({ initialKnowledge = false, active = true, side
     setShowKnowledge(false);
     onCloseExtensionDetails?.(); setGroup("organization"); setSections(current => ({ ...current, organization: "plugins" })); setView("market");
   }, [organizationPluginsRequest, guest, onCloseExtensionDetails]);
+  const handledKnowledgeMarketRequest = useRef(0);
+  useEffect(() => {
+    if (guest || !organizationKnowledgeRequest || handledKnowledgeMarketRequest.current === organizationKnowledgeRequest) return;
+    handledKnowledgeMarketRequest.current = organizationKnowledgeRequest;
+    if (!knowledgeEnabled) return;
+    onCloseExtensionDetails?.();
+    market.openSubscribed(undefined);
+    setGroup("organization");
+    setShowKnowledge(true);
+    setView("market");
+  }, [organizationKnowledgeRequest, guest, knowledgeEnabled, onCloseExtensionDetails, market]);
+  useEffect(() => {
+    if (!createKnowledgeFor) return;
+    if (!active || !knowledgeEnabled) {
+      onKnowledgeEntryHandled?.();
+      return;
+    }
+    onCloseExtensionDetails?.();
+    setGroup("local");
+    setShowKnowledge(true);
+    setView("market");
+  }, [active, createKnowledgeFor, knowledgeEnabled, onKnowledgeEntryHandled, onCloseExtensionDetails]);
   const section = sections[activeGroup];
   const browsingLocalSkills = activeGroup === "local" && section === "skills";
   const installedScope = browsingLocalSkills ? localSkillScope : selectedScope;
@@ -514,7 +539,8 @@ export function ExtensionsCenter({ initialKnowledge = false, active = true, side
       </header>
       {knowledgeOpen && active && (marketOpen
         ? <KnowledgeMarket key={workspaceIdentity} market={market} />
-        : <KnowledgeCenter key={workspaceIdentity} catalogState={knowledgeCatalog} headerSlot={kbHeaderSlot} />)}
+        : <KnowledgeCenter key={workspaceIdentity} catalogState={knowledgeCatalog} headerSlot={kbHeaderSlot}
+            createFor={createKnowledgeFor} onEntryHandled={onKnowledgeEntryHandled} />)}
       {visited.map(key => {
         const [source, kind, contentView, scope] = key.split(":") as [ExtensionGroup, OrganizationSection, ExtensionView, InstallScope?];
         const selection = contentView === "installed" ? installedSelections[`${source}:${kind}:${scope}`] : undefined;
@@ -529,7 +555,7 @@ export function ExtensionsCenter({ initialKnowledge = false, active = true, side
               items={kind === "plugins" ? [...directory.items, ...automationPlugins.items] : directory.items}
               loading={directory.loading || (kind === "plugins" && installedScope === "global" && automationPlugins.loading)}
               failed={kind === "skills" ? directory.skillsFailed : directory.pluginsFailed || (installedScope === "global" && automationPlugins.failed)} />
-            : kind === "skills" ? <SkillsConfig cwd={cwd} onTrustProject={onTrustProject} fixedInstallScope={scope ?? installedScope} embedded view={contentView} localManagement={source === "local"} active={!knowledgeOpen && active && key === pageKey} revision={installedRevision + installedRefresh + reloadRevision} selection={selection?.skill} onInstalledChange={refreshInstalled} onManageSkill={skill => { const item = mergeInstalledCapabilities({ skills: [skill] })[0]; if (item) openInstalled(item); }} onClose={() => undefined} />
+            : kind === "skills" ? <SkillsConfig cwd={cwd} onTrustProject={onTrustProject} fixedInstallScope={scope ?? installedScope} embedded view={contentView} localManagement={source === "local"} active={!knowledgeOpen && active && key === pageKey} revision={installedRevision + installedRefresh + reloadRevision} selection={selection?.skill} onInstalledChange={refreshInstalled} onUninstalled={source === "local" ? () => setView("market") : undefined} onManageSkill={skill => { const item = mergeInstalledCapabilities({ skills: [skill] })[0]; if (item) openInstalled(item); }} onClose={() => undefined} />
             : automationSelected ? automationItem?.target.type === "automation"
               ? <LocalAutomationPluginDetails key={`${automationItem.key}:${automationItem.target.identity.runtimeId}:${workspaceIdentity ?? ""}`} name={automationItem.name} disabled={automationItem.disabled} target={automationItem.target}
                 active={!knowledgeOpen && active && key === pageKey} onChanged={refreshInstalled} onUninstalled={() => setView("market")} />

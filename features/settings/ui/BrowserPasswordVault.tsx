@@ -13,6 +13,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { useI18n } from "@/hooks/useI18n";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { notify } from "@/features/workspace/shared/notification-store";
 import { DEFAULT_BROWSER_ID, type WebsiteAccount } from "@/features/automation/runtime/automation-accounts";
 import {
@@ -523,23 +524,23 @@ export function BrowserPasswordVault({
                             >
                               <div className="min-w-0 flex-1">
                                 <div className="flex min-w-0 items-center gap-1.5">
-                                  <span
-                                    className="truncate font-mono text-xs text-[var(--text)]"
-                                    title={entry.username}
-                                  >
-                                    {entry.username}
-                                  </span>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon"
-                                    className="size-6 shrink-0"
-                                    aria-label={t("browserPasswords.copyUsername")}
-                                    title={t("browserPasswords.copyUsername")}
-                                    onClick={() => void handleCopyUsername(entry.username)}
-                                  >
-                                    <CopyIcon size={12} strokeWidth={1.75} aria-hidden="true" />
-                                  </Button>
+                                  <LabelTooltip content={entry.username}>
+                                    <span className="truncate font-mono text-xs text-[var(--text)]">
+                                      {entry.username}
+                                    </span>
+                                  </LabelTooltip>
+                                  <LabelTooltip content={t("browserPasswords.copyUsername")}>
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon"
+                                      className="size-6 shrink-0"
+                                      aria-label={t("browserPasswords.copyUsername")}
+                                      onClick={() => void handleCopyUsername(entry.username)}
+                                    >
+                                      <CopyIcon size={12} strokeWidth={1.75} aria-hidden="true" />
+                                    </Button>
+                                  </LabelTooltip>
                                   {group.hasMultipleHosts && (
                                     <span className="truncate font-mono text-[11px] text-[var(--text-muted)]">
                                       {displayOriginHost(entry.origin)}
@@ -575,44 +576,47 @@ export function BrowserPasswordVault({
                                     {t("browserPasswords.autoHideCountdown", { seconds: secret.secondsLeft })}
                                   </span>
                                 )}
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon"
-                                  className="size-7"
-                                  disabled={isRevealing}
-                                  aria-label={secret ? t("browserPasswords.hidePassword") : t("browserPasswords.revealPassword")}
-                                  title={secret ? t("browserPasswords.hidePassword") : t("browserPasswords.revealPassword")}
-                                  onClick={() => void handleToggleReveal(entry)}
-                                >
-                                  {secret ? (
-                                    <EyeOffIcon size={13} strokeWidth={1.75} aria-hidden="true" />
-                                  ) : (
-                                    <EyeIcon size={13} strokeWidth={1.75} aria-hidden="true" />
-                                  )}
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon"
-                                  className="size-7"
-                                  aria-label={t("browserPasswords.edit")}
-                                  title={t("browserPasswords.edit")}
-                                  onClick={() => openEditModal(entry)}
-                                >
-                                  <PencilIcon size={13} strokeWidth={1.75} aria-hidden="true" />
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon"
-                                  className="size-7 text-[var(--danger)] hover:text-[var(--danger)]"
-                                  aria-label={t("browserPasswords.delete")}
-                                  title={t("browserPasswords.delete")}
-                                  onClick={() => setDeleteTarget(entry)}
-                                >
-                                  <Trash2Icon size={13} strokeWidth={1.75} aria-hidden="true" />
-                                </Button>
+                                <LabelTooltip content={secret ? t("browserPasswords.hidePassword") : t("browserPasswords.revealPassword")}>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="size-7"
+                                    disabled={isRevealing}
+                                    aria-label={secret ? t("browserPasswords.hidePassword") : t("browserPasswords.revealPassword")}
+                                    onClick={() => void handleToggleReveal(entry)}
+                                  >
+                                    {secret ? (
+                                      <EyeOffIcon size={13} strokeWidth={1.75} aria-hidden="true" />
+                                    ) : (
+                                      <EyeIcon size={13} strokeWidth={1.75} aria-hidden="true" />
+                                    )}
+                                  </Button>
+                                </LabelTooltip>
+                                <LabelTooltip content={t("browserPasswords.edit")}>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="size-7"
+                                    aria-label={t("browserPasswords.edit")}
+                                    onClick={() => openEditModal(entry)}
+                                  >
+                                    <PencilIcon size={13} strokeWidth={1.75} aria-hidden="true" />
+                                  </Button>
+                                </LabelTooltip>
+                                <LabelTooltip content={t("browserPasswords.delete")}>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="size-7 text-[var(--danger)] hover:text-[var(--danger)]"
+                                    aria-label={t("browserPasswords.delete")}
+                                    onClick={() => setDeleteTarget(entry)}
+                                  >
+                                    <Trash2Icon size={13} strokeWidth={1.75} aria-hidden="true" />
+                                  </Button>
+                                </LabelTooltip>
                               </div>
                             </div>
                           );

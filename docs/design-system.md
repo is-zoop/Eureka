@@ -22,10 +22,14 @@ sticky cells too, e.g. `group` on the row and
 `group-hover:bg-[var(--bg-hover)]` on the cell.
 
 Reuse `components/ui/` buttons, inputs, textareas, dialogs, alert dialogs,
-popovers, menus, selects and tooltips. Keep the composer free of heavy focus
-rings while preserving visible keyboard focus on controls. Frame structured
-pickers with the panel surface and a hairline border. Use quiet neutral
-contrast for selected appearance and font cards.
+popovers, menus, selects and tooltips. Never use native HTML `title=`
+attributes for hover tooltips (except `<iframe title=...>` for accessibility);
+wrap elements with `LabelTooltip` (or `Tooltip` / `TooltipTrigger` /
+`TooltipContent`) from `components/ui/tooltip.tsx` instead (enforced by ESLint).
+Keep the composer free of heavy focus rings while preserving visible keyboard
+focus on controls. Frame structured pickers with the panel surface and a
+hairline border. Use quiet neutral contrast for selected appearance and font
+cards.
 
 Follow [SettingsLayout](settings-layout.md) for headers, spacing, cards and the
 single scroll container, including the desktop overlay. Follow [i18n](i18n.md)

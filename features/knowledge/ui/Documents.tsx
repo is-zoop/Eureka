@@ -41,7 +41,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { LabelTooltip, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n } from "@/hooks/useI18n";
 import { haze, KnowledgeError, type KnowledgeDocument, type KnowledgeInfo, type Library } from "../client/haze";
 import { basePath, publicationChange } from "../client/management";
@@ -281,9 +281,11 @@ export function Documents({
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex min-w-0 items-center gap-2">
             <FolderOpenIcon size={16} className="shrink-0 text-[var(--text)]" aria-hidden="true" />
-            <h2 className="max-w-[55%] truncate text-base font-bold tracking-tight text-[var(--text)]" title={library.name}>
-              {library.name}
-            </h2>
+            <LabelTooltip content={library.name}>
+              <h2 className="max-w-[55%] truncate text-base font-bold tracking-tight text-[var(--text)]">
+                {library.name}
+              </h2>
+            </LabelTooltip>
             {isSharedView && <PillBadge>{t("kb.sharedReadOnly")}</PillBadge>}
             {library.description && (
               <Tooltip>
@@ -429,7 +431,9 @@ export function Documents({
                         <td className="px-4 py-3 font-medium">
                           <div className="flex min-w-0 items-center gap-2.5">
                             <DocumentTypeIcon title={doc.title} sourceId={doc.provider ? 1 : null} provider={doc.provider} />
-                            <span className="truncate font-semibold text-[var(--text)]" title={doc.title}>{doc.title}</span>
+                            <LabelTooltip content={doc.title}>
+                              <span className="truncate font-semibold text-[var(--text)]">{doc.title}</span>
+                            </LabelTooltip>
                           </div>
                         </td>
                         <td className="whitespace-nowrap px-3 py-3 tabular-nums text-[var(--text-muted)]">
@@ -726,9 +730,11 @@ export function Documents({
                               <div className="flex min-w-0 items-center gap-2.5">
                                 <DocumentTypeIcon title={doc.title} sourceId={doc.source_id} provider={source?.provider} />
                                 <div className="min-w-0 flex-1 space-y-0.5">
-                                  <div className="truncate font-semibold text-[var(--text)]" title={doc.title}>
-                                    {doc.title}
-                                  </div>
+                                  <LabelTooltip content={doc.title}>
+                                    <div className="truncate font-semibold text-[var(--text)]">
+                                      {doc.title}
+                                    </div>
+                                  </LabelTooltip>
                                   {doc.error && (
                                     <p role="alert" className="whitespace-normal break-words text-xs text-[var(--danger)]">
                                       {doc.error}

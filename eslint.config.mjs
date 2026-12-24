@@ -10,6 +10,15 @@ const eslintConfig = [
       "react-hooks/immutability": "off",
       "react-hooks/refs": "off",
       "react-hooks/set-state-in-effect": "off",
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "JSXOpeningElement[name.type='JSXIdentifier'][name.name=/^(?!iframe$)(?:[a-z][a-z0-9-]*|Button)$/] > JSXAttribute[name.name='title']",
+          message:
+            "Do not use native HTML `title` for tooltips. Use `LabelTooltip` or `Tooltip` from `@/components/ui/tooltip` instead.",
+        },
+      ],
     },
   },
 ];

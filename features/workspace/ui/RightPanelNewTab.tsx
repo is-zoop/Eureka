@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { FolderOpenIcon, GlobeIcon, SearchIcon } from "lucide-react";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { useI18n } from "@/hooks/useI18n";
 import { FolderIcon, getFileIcon } from "@/features/files/ui/FileIcons";
 import { buildEntriesFromFiles, type FileIndexEntry } from "@/features/files/shared/file-fuzzy";
@@ -188,8 +189,8 @@ export function RightPanelNewTab({ cwd, historyKey, focusRequest, artifacts, onV
             {suggestions.map((item, index) => <li key={item.kind === "page" ? item.url : item.entry.path} role="option"
               id={`${fieldId}-${index}`} aria-selected={index === highlight} className={styles.row}
               onMouseDown={(event) => event.preventDefault()} onClick={() => void choose(item)}>
-              {item.kind === "page" ? <><GlobeIcon size={15} aria-hidden="true" /><span className={styles.rowLabel} title={item.title}>{item.title}</span>{showHistory && <small className={styles.rowDetail}>{new URL(item.url).hostname}</small>}</>
-                : <>{item.entry.isDir ? <FolderIcon /> : getFileIcon(item.entry.path)}<span className={styles.rowLabel} title={item.entry.path}>{item.entry.path}</span></>}
+              {item.kind === "page" ? <><GlobeIcon size={15} aria-hidden="true" /><LabelTooltip content={item.title}><span className={styles.rowLabel}>{item.title}</span></LabelTooltip>{showHistory && <small className={styles.rowDetail}>{new URL(item.url).hostname}</small>}</>
+                : <>{item.entry.isDir ? <FolderIcon /> : getFileIcon(item.entry.path)}<LabelTooltip content={item.entry.path}><span className={styles.rowLabel}>{item.entry.path}</span></LabelTooltip></>}
             </li>)}
           </ul>
           {suggestions.length === 0 && <p className={styles.status} role="status">{status}</p>}
@@ -200,21 +201,24 @@ export function RightPanelNewTab({ cwd, historyKey, focusRequest, artifacts, onV
       {artifacts.length > 0 && <section className={styles.group} aria-label={t("rightPanel.artifacts")}>
         <div className={styles.groupHeader}>
           <h3>{t("rightPanel.artifacts")}</h3>
-          {artifacts.length > RIGHT_PANEL_FILE_LIMIT && <span className={styles.groupCount}
-            title={t("rightPanel.artifactCount", { shown: RIGHT_PANEL_FILE_LIMIT, total: artifacts.length })}>
-            {RIGHT_PANEL_FILE_LIMIT} / {artifacts.length}
-          </span>}
+          {artifacts.length > RIGHT_PANEL_FILE_LIMIT && <LabelTooltip content={t("rightPanel.artifactCount", { shown: RIGHT_PANEL_FILE_LIMIT, total: artifacts.length })}>
+            <span className={styles.groupCount}>
+              {RIGHT_PANEL_FILE_LIMIT} / {artifacts.length}
+            </span>
+          </LabelTooltip>}
           {onViewChanges && <button type="button" className={styles.groupAction} onClick={onViewChanges}>{t("rightPanel.changes")}</button>}
         </div>
         {artifacts.slice(0, RIGHT_PANEL_FILE_LIMIT).map((item) => <button type="button" className={styles.row} key={item.id} onClick={item.open}>
-          {item.icon ?? getFileIcon(item.label)}<span className={styles.rowLabel} title={item.label}>{item.label}</span>
-          {item.detail && <small className={styles.rowDetail} title={item.detail}>{item.detail}</small>}
+          {item.icon ?? getFileIcon(item.label)}<LabelTooltip content={item.label}><span className={styles.rowLabel}>{item.label}</span></LabelTooltip>
+          {item.detail && <LabelTooltip content={item.detail}><small className={styles.rowDetail}>{item.detail}</small></LabelTooltip>}
         </button>)}
       </section>}
       {recents.files.length > 0 && <section className={styles.group} aria-label={t("rightPanel.recentFiles")}>
         <h3>{t("rightPanel.recentFiles")}</h3>
-        {recents.files.map((file) => <button type="button" className={styles.row} key={file.path} title={file.path}
-          onClick={() => onOpenFile(file.path, file.label)}>{getFileIcon(file.label)}<span className={styles.rowLabel}>{file.label}</span></button>)}
+        {recents.files.map((file) => <LabelTooltip key={file.path} content={file.path}>
+          <button type="button" className={styles.row}
+            onClick={() => onOpenFile(file.path, file.label)}>{getFileIcon(file.label)}<span className={styles.rowLabel}>{file.label}</span></button>
+        </LabelTooltip>)}
       </section>}
     </div>
   </section>;

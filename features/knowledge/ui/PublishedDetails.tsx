@@ -7,6 +7,7 @@ import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTi
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { ExtensionDetailField as DetailField } from "@/features/extensions/ui/ExtensionDetailsPanel";
 import { browserPreferenceStorage } from "@/features/settings/client/browser-preference-storage";
 import { useI18n } from "@/hooks/useI18n";
@@ -283,9 +284,11 @@ export function PublishedDetails({ item, account, onClose, children }: {
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <DialogTitle className="truncate text-sm font-semibold text-[var(--text)]" title={item.name}>
-                  {item.name}
-                </DialogTitle>
+                <LabelTooltip content={item.name}>
+                  <DialogTitle className="truncate text-sm font-semibold text-[var(--text)]">
+                    {item.name}
+                  </DialogTitle>
+                </LabelTooltip>
                 <span
                   data-capability-type="Knowledge"
                   className="capability-type-badge inline-flex rounded-md px-1.5 py-0.5 text-xs font-semibold"

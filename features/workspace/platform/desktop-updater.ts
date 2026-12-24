@@ -4,6 +4,7 @@ export interface DesktopUpdateState {
   currentVersion: string;
   phase: DesktopUpdatePhase;
   version: string | null;
+  publishedAtMs?: number | null;
   notes: string | null;
   downloadedBytes: number;
   totalBytes: number | null;

@@ -3,7 +3,7 @@ import { CacheWarmingSettings } from "./CacheWarmingSettings";
 
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
-import { ArchiveIcon, ArrowLeftIcon, CatIcon, ChartLineIcon, CpuIcon, DatabaseIcon, GlobeIcon, SettingsIcon as GearIcon, SmartphoneIcon, TrendingUpIcon, WorkflowIcon } from "lucide-react";
+import { ArchiveIcon, ArrowLeftIcon, CatIcon, ChartLineIcon, CpuIcon, DatabaseIcon, GlobeIcon, SettingsIcon as GearIcon, SmartphoneIcon, TrendingUpIcon, UploadIcon, WorkflowIcon } from "lucide-react";
 import { ModelsConfig } from "@/features/settings/ui/ModelsConfig";
 import { SubscriptionQuotasPage } from "@/features/settings/ui/SubscriptionQuotas";
 import { UsageStatisticsPage } from "@/features/settings/ui/UsageStatistics";
@@ -16,6 +16,7 @@ import { CommandEnvironmentSettings } from "./CommandEnvironmentSettings";
 import { ClarificationSettings } from "./ClarificationSettings";
 import { CompletionSoundSettings } from "./CompletionSoundSettings";
 import { AutomationSettings } from "./AutomationSettings";
+import { AutomationPublicationAiSettings } from "@/features/automation/ui/AutomationPublicationAiSettings";
 import { BrowserSettings } from "./BrowserSettings";
 import { SessionArchiveSettings, type SessionArchiveSettingsActions } from "./SessionArchiveSettings";
 import { DeviceStorageSettings } from "./DeviceStorageSettings";
@@ -25,7 +26,7 @@ import { isDesktopBrowserHost } from "@/features/workspace/platform/native-brows
 import { useDesktopPetVisibility } from "@/features/pets/client/desktop-pet-visibility";
 import { PetSettings } from "@/features/pets/ui/PetSettings";
 
-export type SettingsSection = "system" | "models" | "browser" | "automation" | "remote" | "usage" | "subscription" | "storage" | "data" | "pet";
+export type SettingsSection = "system" | "models" | "browser" | "automation" | "publication" | "remote" | "usage" | "subscription" | "storage" | "data" | "pet";
 
 const subscribeDesktop = () => () => {};
 
@@ -33,6 +34,7 @@ function SettingsIcon({ section }: { section: SettingsSection }) {
   const props = { size: 16, strokeWidth: 1.75, className: "shrink-0", "aria-hidden": true as const };
   if (section === "browser") return <GlobeIcon {...props} />;
   if (section === "automation") return <WorkflowIcon {...props} />;
+  if (section === "publication") return <UploadIcon {...props} />;
   if (section === "remote") return <SmartphoneIcon {...props} />;
   if (section === "subscription") return <ChartLineIcon {...props} />;
   if (section === "storage") return <DatabaseIcon {...props} />;
@@ -66,6 +68,7 @@ export function SettingsPage({ onBack, initialSection = "system", onRestoreArchi
         { id: "system", label: t("settings.system") },
         { id: "browser", label: t("settings.browser") },
         { id: "automation", label: t("settings.automation") },
+        { id: "publication", label: t("settings.publication") },
         ...(desktop ? [{ id: "remote" as const, label: t("remote.title") }] : []),
         ...(petAvailable ? [{ id: "pet" as const, label: t("settings.pets") }] : []),
       ],
@@ -124,6 +127,10 @@ export function SettingsPage({ onBack, initialSection = "system", onRestoreArchi
                     <CompletionSoundSettings />
                   </SettingsCard>
                 </SettingsGroup>
+            </SettingsLayout>
+          ) : activeSection === "publication" ? (
+            <SettingsLayout title={t("settings.publication")} description={t("automationSettings.aiDescription")}>
+              <AutomationPublicationAiSettings />
             </SettingsLayout>
           ) : activeSection === "pet" ? <PetSettings /> : activeSection === "models" ? <ModelsConfig embedded onClose={() => setSection("system")} /> : activeSection === "browser" ? <BrowserSettings /> : activeSection === "automation" ? <AutomationSettings /> : activeSection === "remote" ? <RemoteAccessSettings /> : activeSection === "subscription" ? <SubscriptionQuotasPage /> : activeSection === "storage" ? <DeviceStorageSettings onOpenArchive={() => setSection("data")} onSessionDeleted={onSessionDeleted} /> : activeSection === "data" ? <SessionArchiveSettings onRestoreArchive={onRestoreArchive} onSessionDeleted={onSessionDeleted} /> : <UsageStatisticsPage />}
         </div>

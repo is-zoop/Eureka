@@ -16,6 +16,7 @@ import { appCredentialCommand } from "@/features/automation/runtime/automation-a
 import { SettingsCard, SettingsLayout, SettingsRow, SettingsSection } from "../../../components/SettingsLayout";
 import { Button } from "../../../components/ui/button";
 import { Checkbox } from "../../../components/ui/checkbox";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../../components/ui/collapsible";
 import {
   Dialog,
@@ -506,12 +507,12 @@ export function DeviceStorageSettings({ onOpenArchive, onSessionDeleted }: Devic
                 if (value <= 0) return null;
                 const pct = (value / snapshot.totalBytes) * 100;
                 return (
-                  <div
-                    key={cat.key}
-                    style={{ width: `${pct}%`, backgroundColor: cat.color }}
-                    className="h-full min-w-[3px] transition-[width] duration-300"
-                    title={`${t(cat.labelKey)}: ${formatStorageBytes(value)} (${pct.toFixed(1)}%)`}
-                  />
+                  <LabelTooltip key={cat.key} content={`${t(cat.labelKey)}: ${formatStorageBytes(value)} (${pct.toFixed(1)}%)`}>
+                    <div
+                      style={{ width: `${pct}%`, backgroundColor: cat.color }}
+                      className="h-full min-w-[3px] transition-[width] duration-300"
+                    />
+                  </LabelTooltip>
                 );
               })}
             </div>
@@ -562,9 +563,11 @@ export function DeviceStorageSettings({ onOpenArchive, onSessionDeleted }: Devic
                           <div key={project.key} className="flex items-center gap-3 text-xs">
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="truncate font-medium text-[var(--text)]" title={project.path || displayName}>
-                                  {displayName}
-                                </span>
+                                <LabelTooltip content={project.path || displayName}>
+                                  <span className="truncate font-medium text-[var(--text)]">
+                                    {displayName}
+                                  </span>
+                                </LabelTooltip>
                                 <span className="shrink-0 tabular-nums text-[var(--text-muted)]">
                                   {t("storage.sessionCount", { count: project.sessionCount })} · {formatStorageBytes(project.bytes)}
                                 </span>
@@ -763,9 +766,11 @@ export function DeviceStorageSettings({ onOpenArchive, onSessionDeleted }: Devic
                                 {wt.dirty ? t("storage.worktreeDirty") : t("storage.worktreeClean")}
                               </span>
                             </div>
-                            <p className="mt-1 truncate font-mono text-xs text-[var(--text-muted)]" title={wt.path}>
-                              {wt.path}
-                            </p>
+                            <LabelTooltip content={wt.path}>
+                              <p className="mt-1 truncate font-mono text-xs text-[var(--text-muted)]">
+                                {wt.path}
+                              </p>
+                            </LabelTooltip>
                           </div>
                           <div className="flex shrink-0 items-center gap-2.5">
                             <span className="text-xs font-medium tabular-nums text-[var(--text-muted)]">

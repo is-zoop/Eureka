@@ -46,7 +46,7 @@ Keep changes scoped to the requested behavior. Preserve unrelated working-tree e
 
 ## UI and desktop
 
-- Follow the [design system](docs/design-system.md). Use semantic tokens in `app/globals.css`, shared `components/ui/` controls and local font stacks. Keep `desktop/ui/titlebar.css` aligned with sidebar and text tokens. Preserve Windows PerMonitorV2.
+- Follow the [design system](docs/design-system.md). Use semantic tokens in `app/globals.css`, shared `components/ui/` controls and local font stacks. Never use native HTML `title=` attributes for tooltips (except `<iframe title=...>`); always use `LabelTooltip` or `Tooltip` from `components/ui/tooltip.tsx`. Keep `desktop/ui/titlebar.css` aligned with sidebar and text tokens. Preserve Windows PerMonitorV2.
 - Use `components/SettingsLayout.tsx` and its section, card and row components for every settings page. The layout owns the only page scroll container (see [settings layout](docs/settings-layout.md)).
 - Update both English and Simplified Chinese UI strings (see [i18n](docs/i18n.md)). Use existing preference helpers so writes participate in sync. Unlock completion audio from a user gesture.
 - Preserve message sizes (13/14/16px), tabular numerals, stable tab weights, distinct hover and selection, and sticky-cell hover. Use Base UI transition states, respect reduced motion and stop shimmer on completion or user wait.

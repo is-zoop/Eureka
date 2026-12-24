@@ -13,7 +13,7 @@ import type { SubagentAvatarInput } from "../shared/subagent-avatar";
 import { isToolPreset, TOOL_PRESET_VALUES } from "@/features/chat/shared/tool-presets";
 import { SUBAGENT_TOOL_PERMISSION_KEYS, SUBAGENT_TOOL_PRESETS, subagentToolPermissions, subagentToolPreset } from "../shared/subagent-capabilities";
 import { SubagentAvatarPicker } from "./SubagentAvatarPicker";
-import { HazeLibraryBindings } from "./HazeLibraryBindings";
+import { HazeLibraryBindings, type LibraryBindingsHandle } from "./HazeLibraryBindings";
 import type { BindingChange } from "../shared/subagent-knowledge";
 import { SubagentCapabilities } from "./SubagentCapabilities";
 import { SubagentSettingsPage } from "./SubagentSettingsPage";
@@ -35,7 +35,10 @@ export interface SubagentEditorHandle {
   requestLeave: (next: () => void) => void;
 }
 
-export function SubagentEditor({ ref, initial, onCancel, onSaved }: {
+export function SubagentEditor({ ref, initial, onCancel, onSaved, active = true, onCreateKnowledge, onSubscribeKnowledge }: {
+  active?: boolean;
+  onCreateKnowledge?: (account: string) => void;
+  onSubscribeKnowledge?: () => void;
   ref: Ref<SubagentEditorHandle>;
   initial?: SubagentDefinition;
   onCancel: () => void;
@@ -47,6 +50,7 @@ export function SubagentEditor({ ref, initial, onCancel, onSaved }: {
   const [section, setSection] = useState("basics");
   const [saving, setSaving] = useState(false);
   const [knowledge, setKnowledge] = useState<BindingChange>();
+  const bindingsRef = useRef<LibraryBindingsHandle>(null);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [discardAction, setDiscardAction] = useState<(() => void) | null>(null);
   const inFlight = useRef(false);
@@ -83,6 +87,7 @@ export function SubagentEditor({ ref, initial, onCancel, onSaved }: {
       const data = await response.json().catch(() => null);
       if (response.ok && data?.subagent) {
         const saved = getFormValues(data.subagent);
+        if (knowledge) bindingsRef.current?.commit(knowledge);
         setKnowledge(undefined);
         setOriginal(saved);
         setForm(saved);
@@ -155,10 +160,12 @@ export function SubagentEditor({ ref, initial, onCancel, onSaved }: {
           onChange={capabilities => setForm(current => ({ ...current, capabilities }))}
           onConnectorIdsChange={connectorIds => setForm(current => ({ ...current, connectorIds }))}
           onSkillIdsChange={skillIds => setForm(current => ({ ...current, skillIds }))} />
-        <div role="tabpanel" id="subagent-knowledge-settings" aria-labelledby="subagent-knowledge-tab" hidden={section !== "knowledge"}>
-          {section === "knowledge" && <>
-            {toolPreset === "none" && <p className="mb-3 text-xs text-[var(--text-muted)]">{t("subagents.noToolsKnowledge")}</p>}
-            <HazeLibraryBindings key={initial?.id} id={initial?.id} disabled={saving} draft={knowledge} onChange={setKnowledge} />
+        <div role="tabpanel" id="subagent-knowledge-settings" aria-labelledby="subagent-knowledge-tab" hidden={section !== "knowledge"}
+          className={section === "knowledge" ? "flex min-h-0 flex-1 flex-col" : undefined}>
+          {active && section === "knowledge" && <>
+            {toolPreset === "none" && <p className="mb-3 shrink-0 text-xs text-[var(--text-muted)]">{t("subagents.noToolsKnowledge")}</p>}
+            <HazeLibraryBindings ref={bindingsRef} key={initial?.id} id={initial?.id} disabled={saving} draft={knowledge}
+              onChange={setKnowledge} onCreate={onCreateKnowledge} onSubscribe={onSubscribeKnowledge} />
           </>}
         </div>
       </SubagentSettingsPage>

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ChartLineIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { SubscriptionQuotas } from "@/features/settings/shared/subscription-quotas";
 import { QuotaWindow } from "@/features/settings/ui/SubscriptionQuotaWindow";
@@ -63,7 +64,7 @@ export function RemoteAccount({ unauthorized }: { unauthorized: () => void }) {
     </span>
     <span className="min-w-0 flex-1 text-start">
       <span className={`${sidebarStyles.accountName} block truncate`}>{name}</span>
-      {status && <span className={`${sidebarStyles.accountEmail} block truncate`} title={profile?.email ?? undefined}>{status}</span>}
+      {status && <LabelTooltip content={profile?.email ?? null}><span className={`${sidebarStyles.accountEmail} block truncate`}>{status}</span></LabelTooltip>}
     </span>
   </>;
 

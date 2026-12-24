@@ -488,7 +488,7 @@ const AutomationActionApplication = forwardRef<AutomationApplicationHandle, Appl
                   {focusedStep.durationMs !== null && <span className={styles.focusDuration}>{formatDuration(focusedStep.durationMs)}</span>}
                 </div>
                 <div className={styles.focusSubtitleRow}>
-                  <span className={styles.focusSubtitle} title={focusedSubtitle}>{focusedSubtitle}</span>
+                  <LabelTooltip content={focusedSubtitle}><span className={styles.focusSubtitle}>{focusedSubtitle}</span></LabelTooltip>
                   {focusedProgressPct !== null && <span className={styles.focusProgressWrap}>
                     <span className={styles.focusProgressBar} aria-hidden="true"><span className={styles.focusProgressFill} style={{ width: `${focusedProgressPct}%` }} /></span>
                     <span className={styles.focusProgressCount}>{focusedProgress!.current}/{focusedProgress!.total}</span>

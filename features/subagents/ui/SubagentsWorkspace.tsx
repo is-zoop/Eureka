@@ -27,6 +27,8 @@ type ChatState = { botId: string; session: SessionInfo | null; cwd: string; inst
 
 interface Props {
   active: boolean;
+  onCreateKnowledge?: (account: string) => void;
+  onSubscribeKnowledge?: () => void;
   openRequest: { id: string } | null;
   homeSessionId?: string;
   runningSessionIds: ReadonlySet<string>;
@@ -45,7 +47,7 @@ interface Props {
   unlockAudio: () => void;
 }
 
-export function SubagentsWorkspace({ active, openRequest, homeSessionId, runningSessionIds, sessionRevision, onBotSelected, onSessionOwnershipChange, onSessionsChanged, onRestoreArchive, onAttentionNeeded, browserRecording, rightPanelOpen = false, onToggleRightPanel, onOpenFile, onOpenChanges, playDoneSound, unlockAudio }: Props) {
+export function SubagentsWorkspace({ active, onCreateKnowledge, onSubscribeKnowledge, openRequest, homeSessionId, runningSessionIds, sessionRevision, onBotSelected, onSessionOwnershipChange, onSessionsChanged, onRestoreArchive, onAttentionNeeded, browserRecording, rightPanelOpen = false, onToggleRightPanel, onOpenFile, onOpenChanges, playDoneSound, unlockAudio }: Props) {
   const { t, locale } = useI18n();
   const [subagents, setSubagents] = useState<SubagentSummary[] | null>(null);
   const [listFailed, setListFailed] = useState(false);
@@ -202,7 +204,8 @@ export function SubagentsWorkspace({ active, openRequest, homeSessionId, running
 
   const renderChat = resolvedChat !== null && (active || !session || session.id !== homeSessionId);
   const configEditor = editor && configVisited ? (
-    <SubagentEditor key={bot?.id ?? "new"} ref={editorRef} initial={bot} onCancel={closeEditor} onSaved={onSaved} />
+    <SubagentEditor key={bot?.id ?? "new"} ref={editorRef} initial={bot} onCancel={closeEditor} onSaved={onSaved}
+      active={active} onCreateKnowledge={onCreateKnowledge} onSubscribeKnowledge={onSubscribeKnowledge} />
   ) : null;
 
   return (

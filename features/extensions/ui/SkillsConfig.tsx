@@ -740,6 +740,7 @@ export function SkillsConfig({
   embedded = false,
   selection,
   onInstalledChange,
+  onUninstalled,
   onTrustProject,
   view,
   localManagement = false,
@@ -757,6 +758,7 @@ export function SkillsConfig({
   revision?: number;
   selection?: { filePath: string; requestId: number };
   onInstalledChange?: () => void;
+  onUninstalled?: () => void;
   onTrustProject?: () => void;
 }) {
   const isMobile = useIsMobile();
@@ -912,8 +914,17 @@ export function SkillsConfig({
     }
   }, [cwd, loadSkills, onInstalledChange]);
 
+  const localUninstallScope = useCallback((skill: Skill): SkillInstallScope | null => {
+    const scope = skill.sourceInfo?.scope ?? skill.sourceInfo?.source;
+    if (scope === "project") return "project";
+    if (scope === "user" || scope === "global") return "global";
+    return null;
+  }, []);
+
   const uninstallSkill = useCallback(async (skill: Skill) => {
-    if (!skill.install || skill.managedPlugin || skill.organizationCapability || uninstallingSkill) return false;
+    if (skill.managedPlugin || skill.organizationCapability || uninstallingSkill) return false;
+    const localScope = skill.install ? null : localUninstallScope(skill);
+    if (!skill.install && !localScope) return false;
     setUninstallingSkill(skill.filePath);
     setUninstallError(null);
     setUninstallMessage(null);
@@ -921,7 +932,11 @@ export function SkillsConfig({
       const response = await fetch("/api/skills/uninstall", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd, scope: skill.install.scope, package: skill.install.package, filePath: skill.filePath }),
+        body: JSON.stringify(
+          skill.install
+            ? { cwd, scope: skill.install.scope, package: skill.install.package, filePath: skill.filePath }
+            : { cwd, scope: localScope, local: true, filePath: skill.filePath },
+        ),
       });
       const payload = await response.json() as { success?: boolean; error?: string };
       if (!response.ok || !payload.success || payload.error) throw new Error(payload.error ?? `HTTP ${response.status}`);
@@ -929,6 +944,7 @@ export function SkillsConfig({
       setUpdateStatuses(current => { const next = { ...current }; const key = updateKey(skill); if (key) delete next[key]; return next; });
       await loadSkills();
       onInstalledChange?.();
+      onUninstalled?.();
       setUninstallMessage(t("extensions.marketSkillUninstalled", { name: skill.name }));
       return true;
     } catch (error) {
@@ -937,7 +953,7 @@ export function SkillsConfig({
     } finally {
       setUninstallingSkill(null);
     }
-  }, [cwd, loadSkills, onInstalledChange, t, uninstallingSkill]);
+  }, [cwd, loadSkills, localUninstallScope, onInstalledChange, onUninstalled, t, uninstallingSkill]);
 
   const toggle = useCallback(async (skill: Skill) => {
     if (skill.managedPlugin) return;
@@ -1377,7 +1393,7 @@ export function SkillsConfig({
                 busy={toggling.has(selectedSkill.filePath) || uninstallingSkill === selectedSkill.filePath}
                 saveError={saveError} uninstallError={uninstallError}
                 onToggle={() => void toggle(selectedSkill)} onSaved={() => { if (onInstalledChange) onInstalledChange(); else void loadSkills(); }}
-                onUninstall={selectedSkill.install && !selectedSkill.managedPlugin && !selectedSkill.organizationCapability ? () => uninstallSkill(selectedSkill) : undefined} />
+                onUninstall={!selectedSkill.managedPlugin && !selectedSkill.organizationCapability && (selectedSkill.install || localUninstallScope(selectedSkill)) ? () => uninstallSkill(selectedSkill) : undefined} />
             ) : selectedSkill ? (
               <SkillDetail
                 compact={embedded && view === "installed"}

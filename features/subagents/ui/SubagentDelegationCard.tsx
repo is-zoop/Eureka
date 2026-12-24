@@ -91,9 +91,11 @@ export function SubagentDelegationCard({ delegation }: { delegation: Delegation 
           {delegation.name}
         </span>
         {activityText && (
-          <span className="subagent-delegation-activity agent-activity-text-shimmer min-w-0 flex-1 truncate text-xs" title={activityText}>
-            {activityText}
-          </span>
+          <LabelTooltip content={activityText}>
+            <span className="subagent-delegation-activity agent-activity-text-shimmer min-w-0 flex-1 truncate text-xs">
+              {activityText}
+            </span>
+          </LabelTooltip>
         )}
       </div>
       <span role="status" className="inline-flex shrink-0 items-center gap-1.5 text-xs text-[var(--text-muted)]">

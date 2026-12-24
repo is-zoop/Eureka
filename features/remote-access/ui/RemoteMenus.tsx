@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { LabelTooltip } from "@/components/ui/tooltip";
 import { FolderIcon } from "@/features/files/ui/FileIcons";
 import { useI18n } from "@/hooks/useI18n";
 import styles from "./RemoteWorkspace.module.css";
@@ -38,7 +39,7 @@ export function RemoteChoiceMenu({ label, value, choices, triggerText, disabled,
     keywords={[choice.label, choice.detail ?? "", choice.group ?? ""]}
     className={styles.menuRow} onSelect={() => { changeOpen(false); onChange(choice.value); }}>
     <span className="min-w-0 flex-1 truncate">{choice.label}</span>
-    {choice.detail && <span className="min-w-0 max-w-[65%] truncate text-[11px] text-[var(--text-muted)]" title={choice.detail}>{choice.detail}</span>}
+    {choice.detail && <LabelTooltip content={choice.detail}><span className="min-w-0 max-w-[65%] truncate text-[11px] text-[var(--text-muted)]">{choice.detail}</span></LabelTooltip>}
     {choice.value === value && <span aria-hidden="true" className="text-[var(--text-muted)]">✓</span>}
   </CommandItem>;
   return <Popover open={open} onOpenChange={changeOpen} modal={false}>

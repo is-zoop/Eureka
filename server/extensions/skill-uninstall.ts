@@ -7,6 +7,7 @@ import type { SkillInfo, SkillInstallScope } from "../../lib/api-types";
 import { annotateSkillsWithInstallInfo, getGlobalSkillsLockPath } from "./skill-lock";
 import { readInstalledSkillInventory } from "./skill-inventory";
 import { samePath } from "../../lib/paths";
+import { isPathWithinRoots } from "../../lib/path-security";
 
 type Options = {
   cwd: string; scope: SkillInstallScope; agentDir: string; homeDir?: string;
@@ -82,4 +83,98 @@ export async function uninstallMarketSkill(skill: SkillInfo, options: Options): 
   } finally {
     try { await rm(temporaryLock, { force: true }); } finally { await release(); }
   }
+}
+
+function resolveLocalSkillScope(skill: SkillInfo): SkillInstallScope | null {
+  const scope = skill.sourceInfo?.scope ?? skill.sourceInfo?.source;
+  if (scope === "project") return "project";
+  if (scope === "user" || scope === "global") return "global";
+  return null;
+}
+
+/** Uninstall a local (non-lockfile) skill from the standard skill roots for its scope.
+ * Directory symlinks/junctions are unlinked without deleting external targets, and
+ * standalone `.md` skills remove only their own file.
+ */
+export async function uninstallLocalSkill(skill: SkillInfo, options: Pick<Options, "cwd" | "scope" | "agentDir" | "homeDir">): Promise<void> {
+  const { cwd, scope, agentDir, homeDir = homedir() } = options;
+  if (skill.install || skill.managedPlugin || skill.organizationCapability) {
+    throw new Error("This skill cannot be uninstalled here");
+  }
+  if (resolveLocalSkillScope(skill) !== scope) {
+    throw new Error("This skill cannot be uninstalled here");
+  }
+  const roots = scope === "global"
+    ? [join(agentDir, "skills"), join(homeDir, ".agents", "skills")]
+    : [join(cwd, ".pi", "skills"), join(cwd, ".agents", "skills")];
+  const rootSet = new Set(roots);
+  const realRoots = new Set<string>();
+  for (const root of roots) {
+    try { realRoots.add(await realpath(root)); } catch { /* root may not exist */ }
+  }
+  const resolvedFile = resolve(skill.filePath);
+  if (!isPathWithinRoots(resolvedFile, rootSet) || roots.some(root => samePath(resolvedFile, root))) {
+    throw new Error("This skill cannot be uninstalled here");
+  }
+  const fileStat = await lstat(resolvedFile).catch(() => null);
+  if (!fileStat || (!fileStat.isFile() && !fileStat.isSymbolicLink())) {
+    throw new Error("Installed skill not found");
+  }
+
+  const fileNameLower = basename(resolvedFile).toLowerCase();
+  if (fileNameLower === "skill.md") {
+    const directory = dirname(resolvedFile);
+    if (!isPathWithinRoots(directory, rootSet) || roots.some(root => samePath(directory, root))) {
+      throw new Error("This skill cannot be uninstalled here");
+    }
+    const parentReal = await realpath(dirname(directory)).catch(() => null);
+    if (!parentReal || !isPathWithinRoots(parentReal, realRoots)) {
+      throw new Error("This skill cannot be uninstalled here");
+    }
+    const dirStat = await lstat(directory).catch(() => null);
+    if (!dirStat || (!dirStat.isDirectory() && !dirStat.isSymbolicLink())) {
+      throw new Error("Installed skill not found");
+    }
+    const plan: string[] = [];
+    if (roots.some(root => samePath(dirname(directory), root))) {
+      const selectedTarget = await realpath(directory);
+      const physicalEntries: string[] = [];
+      for (const root of roots) {
+        let entries;
+        try { entries = await readdir(root, { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
+        const physicalRoot = await realpath(root);
+        for (const entry of entries) {
+          if (entry.name.startsWith(".") || (!entry.isDirectory() && !entry.isSymbolicLink())) continue;
+          const candidate = resolve(root, entry.name);
+          if (!samePath(dirname(candidate), resolve(root))) throw new Error("This skill cannot be uninstalled here");
+          let target: string;
+          try { target = await realpath(candidate); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
+          if (!samePath(target, selectedTarget)) continue;
+          const physicalEntry = join(physicalRoot, entry.name);
+          if (physicalEntries.some(previous => samePath(previous, physicalEntry))) continue;
+          physicalEntries.push(physicalEntry);
+          plan.push(candidate);
+        }
+      }
+    }
+    if (!plan.length) plan.push(directory);
+    for (const target of plan) {
+      if (!isPathWithinRoots(target, rootSet) || roots.some(root => samePath(target, root))) {
+        throw new Error("This skill cannot be uninstalled here");
+      }
+      await rm(target, { recursive: true, force: true });
+    }
+    return;
+  }
+
+  if (fileNameLower.endsWith(".md")) {
+    const parentReal = await realpath(dirname(resolvedFile)).catch(() => null);
+    if (!parentReal || !isPathWithinRoots(parentReal, realRoots)) {
+      throw new Error("This skill cannot be uninstalled here");
+    }
+    await rm(resolvedFile, { force: true });
+    return;
+  }
+
+  throw new Error("This skill cannot be uninstalled here");
 }

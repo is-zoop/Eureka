@@ -19,6 +19,7 @@ pub struct Snapshot {
     current_version: String,
     phase: String,
     version: Option<String>,
+    published_at_ms: Option<i64>,
     notes: Option<String>,
     downloaded_bytes: u64,
     total_bytes: Option<u64>,
@@ -45,6 +46,7 @@ impl UpdaterState {
                 current_version: version,
                 phase: if enabled { "idle" } else { "disabled" }.into(),
                 version: None,
+                published_at_ms: None,
                 notes: None,
                 downloaded_bytes: 0,
                 total_bytes: None,
@@ -183,6 +185,7 @@ pub async fn desktop_update_check(webview: tauri::Webview) -> Result<Snapshot, S
         s.phase = "checking".into();
         s.error = None;
         s.version = None;
+        s.published_at_ms = None;
         s.notes = None;
         s.downloaded_bytes = 0;
         s.total_bytes = None;
@@ -244,11 +247,13 @@ pub async fn desktop_update_check(webview: tauri::Webview) -> Result<Snapshot, S
                 return Err(state.fail(&app, "Update downloads must use HTTPS."));
             }
             let version = update.version.clone();
+            let published_at_ms = update.date.map(|date| date.unix_timestamp() * 1000);
             let notes = update.body.clone();
             *state.pending.lock().unwrap() = Some((update, None));
             Ok(state.publish(&app, |s| {
                 s.phase = "available".into();
                 s.version = Some(version);
+                s.published_at_ms = published_at_ms;
                 s.notes = notes;
                 s.retry_attempt = 0;
             }))

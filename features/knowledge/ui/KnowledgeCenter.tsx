@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { LibraryIcon, Link2Icon, PlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -18,7 +18,11 @@ import { SourceProfiles } from "./SourceProfiles";
 export function KnowledgeCenter({
   catalogState,
   headerSlot,
+  createFor,
+  onEntryHandled,
 }: {
+  createFor?: string;
+  onEntryHandled?: () => void;
   catalogState?: KnowledgeCatalogState;
   headerSlot?: HTMLElement | null;
 }) {
@@ -29,6 +33,13 @@ export function KnowledgeCenter({
 
   const [modal, setModal] = useState<{ mode: "create" | "edit" | "delete"; id?: number; account: string }>();
   const [profileAccount, setProfileAccount] = useState<string>();
+
+  useEffect(() => {
+    if (!createFor) return;
+    selectGroup("owned");
+    setModal({ mode: "create", account: createFor });
+    onEntryHandled?.();
+  }, [createFor, onEntryHandled, selectGroup]);
 
   if (!catalog) {
     return (
@@ -153,7 +164,8 @@ export function KnowledgeCenter({
         />
       )}
 
-      {modal && modal.account === catalog.account && (modal.mode === "create" || (selected?.can_edit && selected.id === modal.id)) && (
+      {modal && modal.account === catalog.account && (modal.mode === "create"
+        ? catalog.info.permissions.can_create : selected?.can_edit && selected.id === modal.id) && (
         <LibraryDialog
           mode={modal.mode}
           account={catalog.account}

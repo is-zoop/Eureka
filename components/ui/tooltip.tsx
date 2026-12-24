@@ -51,4 +51,31 @@ function TooltipContent({
   )
 }
 
-export { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger }
+function LabelTooltip({
+  content,
+  children,
+  disabled = false,
+  side = "top",
+  contentClassName,
+  container,
+}: {
+  content?: string | null
+  children: React.ReactElement
+  disabled?: boolean
+  side?: "top" | "right" | "bottom" | "left"
+  contentClassName?: string
+  container?: React.ComponentProps<typeof TooltipContent>["container"]
+}) {
+  return (
+    <Tooltip disabled={disabled || !content}>
+      <TooltipTrigger render={children} />
+      {content && (
+        <TooltipContent container={container} side={side} className={cn("break-all", contentClassName)}>
+          {content}
+        </TooltipContent>
+      )}
+    </Tooltip>
+  )
+}
+
+export { LabelTooltip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger }

@@ -4,6 +4,28 @@ import { createJiti } from "jiti";
 import { allowedKnowledgePath } from "../../features/knowledge/server/paths.ts";
 import { readFileSync } from "node:fs";
 
+test("a successful partner save commits the displayed scopes before dropping the draft", () => {
+  const editor = readFileSync("features/subagents/ui/SubagentEditor.tsx", "utf8");
+  const picker = readFileSync("features/subagents/ui/HazeLibraryBindings.tsx", "utf8");
+  assert.match(editor, /<HazeLibraryBindings ref=\{bindingsRef\}/);
+  assert.match(editor, /if \(response.ok && data\?\.subagent\) \{[^}]*bindingsRef.current\?\.commit\(knowledge\);\s*setKnowledge\(undefined\)/);
+  assert.match(picker, /if \(catalog.account === account\) setCatalog\(\{ \.\.\.catalog, scopes \}\)/);
+  assert.match(picker, /const expected = active\?\.expected \?\? catalog.scopes/);
+});
+
+test("the subagent empty state opens the existing owned-library dialog for the same account", () => {
+  const picker = readFileSync("features/subagents/ui/HazeLibraryBindings.tsx", "utf8");
+  const center = readFileSync("features/knowledge/ui/KnowledgeCenter.tsx", "utf8");
+  const extensions = readFileSync("features/extensions/ui/ExtensionsCenter.tsx", "utf8");
+  assert.match(picker, /!term && source === "owned" && catalog.canCreate/);
+  assert.match(picker, /type="button"[^>]*onClick=\{\(\) => onCreate\(catalog.account\)/);
+  assert.match(picker, /!term && source === "subscribed" && onSubscribe/);
+  assert.match(picker, /type="button"[^>]*onClick=\{\(\) => onSubscribe\(\)/);
+  assert.match(center, /selectGroup\("owned"\);\s*setModal\(\{ mode: "create", account: createFor \}\)/);
+  assert.match(center, /modal.account === catalog.account[\s\S]*?catalog.info.permissions.can_create/);
+  assert.match(extensions, /organizationKnowledgeRequest[\s\S]*?setGroup\("organization"\);\s*setShowKnowledge\(true\);\s*setView\("market"\)/);
+});
+
 test("knowledge is disabled without a signed-in workspace and has no login action", () => {
   const client = readFileSync("features/knowledge/client/haze.ts", "utf8");
   const center = readFileSync("features/knowledge/ui/KnowledgeCenter.tsx", "utf8");

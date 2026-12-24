@@ -66,7 +66,7 @@ function McpStatusRow({ name, server, configured, hasRuntime, onToggle, locked }
       <div className="flex flex-wrap gap-x-3 gap-y-1">
         <span>{t("mcpStatus.tools")}: {server.toolCount}</span>
         <span>{t("mcpStatus.directTools")}: {server.directToolCount ?? "—"}</span>
-        {showResources && <span title={t("mcpStatus.resourceHint")}>{t("mcpStatus.resources")}: {server.resourceCount ?? "—"}</span>}
+        {showResources && <LabelTooltip content={t("mcpStatus.resourceHint")}><span>{t("mcpStatus.resources")}: {server.resourceCount ?? "—"}</span></LabelTooltip>}
         {server.listenState && <span>{t("mcpStatus.listen")}: {t(`mcpStatus.listen.${server.listenState}`)}</span>}
         {server.failedAgoSeconds !== undefined && <span>{t("mcpStatus.failureAge", { seconds: server.failedAgoSeconds })}</span>}
       </div>

@@ -64,7 +64,7 @@ export function BrowserPanel({ sessionId, onHide, automation = false, onTaskStat
   };
   const downloadPrompt = !desktop && pendingDownload && downloadUrl && (
     <div className="browser-notice flex items-center gap-2">
-      <span className="min-w-0 flex-1 truncate" title={pendingDownload.filename}>{pendingDownload.filename}</span>
+      <LabelTooltip content={pendingDownload.filename}><span className="min-w-0 flex-1 truncate">{pendingDownload.filename}</span></LabelTooltip>
       <Button size="sm" variant="outline" disabled={choosingDownload} onClick={async () => {
         setChoosingDownload(true);
         try {

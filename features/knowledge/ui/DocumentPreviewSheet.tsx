@@ -16,6 +16,7 @@ export function DocumentPreviewSheet({
   baseName,
   revision,
   content,
+  passages,
   blockImages = false,
   busy,
   error,
@@ -28,6 +29,7 @@ export function DocumentPreviewSheet({
   baseName: string;
   revision?: number;
   content?: string;
+  passages?: { label: string; text: string }[];
   blockImages?: boolean;
   busy: boolean;
   error?: string;
@@ -63,6 +65,15 @@ export function DocumentPreviewSheet({
             </p>
           ) : busy ? (
             <p className="py-10 text-center text-xs text-[var(--text-muted)]">{t("kb.loading")}</p>
+          ) : passages?.length ? (
+            <div className="space-y-6">
+              {passages.map(({ label, text }, index) => (
+                <section key={index}>
+                  <h3 className="mb-2 text-xs font-medium text-[var(--text-muted)] tabular-nums">{label}</h3>
+                  <KnowledgePreview content={text} raw={mode === "raw"} blockImages={blockImages} />
+                </section>
+              ))}
+            </div>
           ) : !content ? (
             <p className="py-10 text-center text-xs text-[var(--text-muted)]">{statusLabel}</p>
           ) : (
